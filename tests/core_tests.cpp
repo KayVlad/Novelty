@@ -72,6 +72,12 @@ void testLanGameManifest() {
     rejects([&] { validateLanGameManifest(unsafeDescriptor, valid, 4); }, "LAN install rejects unsafe save mapping before import");
     unsafeDescriptor = descriptor; unsafeDescriptor["executable"] = "missing.exe";
     rejects([&] { validateLanGameManifest(unsafeDescriptor, valid, 4); }, "LAN install requires declared executable");
+    for (const auto &key : {QJsonValue(QString(257, 'x')), QJsonValue(QString("unsafe\nkey")), QJsonValue(42)}) {
+        unsafeDescriptor = descriptor; unsafeDescriptor["server_game_key"] = key;
+        rejects([&] { validateLanGameManifest(unsafeDescriptor, valid, 4); }, "LAN install validates server game links before import");
+    }
+    unsafeDescriptor = descriptor; unsafeDescriptor["server_game_key"] = "explicit-portable-link";
+    validateLanGameManifest(unsafeDescriptor, valid, 4); ++assertions;
 
     QTemporaryDir transferRoot;
     require(transferRoot.isValid(), "LAN transfer fixture root exists");

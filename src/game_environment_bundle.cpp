@@ -28,6 +28,31 @@ bool safe(const QString &p) {
     for (const auto &part : p.split('/')) if (part.isEmpty() || part == "." || part == "..") return false;
     return true;
 }
+void validateTransferLauncher(const QString &path) {
+    QFile launcher(path);
+    if (!launcher.open(QIODevice::ReadOnly)) fail("Cannot read source umu launcher.");
+    const auto header = launcher.read(8192);
+    if (!header.startsWith("#!")) fail("Transfer requires an umu zipapp or a launcher using a standard shell.");
+    const auto interpreter = QString::fromUtf8(header.mid(2).split('\n').first()).simplified();
+    const bool shell = QStringList{"/bin/sh", "/usr/bin/sh", "/bin/bash", "/usr/bin/bash",
+                                  "/usr/bin/env sh", "/usr/bin/env bash"}.contains(interpreter);
+    const bool python = QStringList{"/usr/bin/python3", "/usr/bin/env python3"}.contains(interpreter);
+    if (!shell && !python)
+        fail("Cannot reproduce the umu launcher's uncaptured interpreter: " + interpreter);
+    if (python && !header.contains(QByteArray("PK\3\4", 4)))
+        fail("The source umu launcher depends on uncaptured host Python modules. Choose a self-contained umu zipapp.");
+    const auto executable = interpreter.startsWith("/usr/bin/env ") ? interpreter.mid(13) : interpreter;
+    if (resolveProgram(executable).isEmpty())
+        fail("The umu launcher's required interpreter is unavailable: " + executable);
+}
+bool supportedSystemFont(const QFileInfo &info) {
+    // Resolve the entire link chain: a font-looking link into a home directory
+    // must never authorize reading that directory's contents.
+    const auto target = info.canonicalFilePath();
+    const auto suffix = QFileInfo(target).suffix().toLower();
+    return info.isFile() && target.startsWith("/usr/share/fonts/") &&
+        (QStringList{"ttf", "otf", "ttc", "fon", "pfb", "pcf"}.contains(suffix) || target.endsWith(".pcf.gz"));
+}
 void checkCancelled(std::stop_token stop) { if (stop.stop_requested()) fail("Environment capture cancelled."); }
 void writeAll(QIODevice &out, const QByteArray &data) {
     if (out.write(data) != data.size()) fail("Cannot write game environment.");
@@ -131,13 +156,7 @@ void writeGameEnvironment(const Library &lib, const Game &original, const QStrin
     };
     for (auto it = game.environment.begin(); it != game.environment.end(); ++it) checkValue(it.value(), "environment " + it.key());
     for (const auto &argument : game.arguments) checkValue(argument, "game arguments");
-    QFile launcher(tool);
-    if (!launcher.open(QIODevice::ReadOnly)) fail("Cannot read source umu launcher.");
-    const auto launcherHeader = launcher.read(8192); launcher.close();
-    static const QRegularExpression systemUmu(R"((?:from|import)\s+umu(?:[.\s]|$))");
-    if (launcherHeader.startsWith("#!") && !launcherHeader.contains(QByteArray("PK\3\4", 4)) &&
-        systemUmu.match(QString::fromUtf8(launcherHeader)).hasMatch())
-        fail("The source umu launcher depends on uncaptured host Python modules; its environment cannot be reproduced.");
+    validateTransferLauncher(tool);
 
     QSet<QString> exclusions;
     for (const auto &mapping : loadSaveConfig(lib, game.id).mappings) {
@@ -169,8 +188,8 @@ void writeGameEnvironment(const Library &lib, const Game &original, const QStrin
             if (path == "prefix/dosdevices/z:" && target == "/") {
                 add({{"path", path}, {"type", "link"}, {"target", "@host-root"}}); return;
             }
-            // System-provided leaf files (fonts, libraries) are captured by value.
-            if (!info.isFile()) fail("Cannot reproduce external environment link: " + absolute + " -> " + target);
+            if (!supportedSystemFont(info))
+                fail("Cannot transfer an external host-file or directory link: " + absolute + " -> " + target);
         }
         if (info.isDir()) {
             add({{"path", path}, {"type", "directory"}});
@@ -198,7 +217,8 @@ void writeGameEnvironment(const Library &lib, const Game &original, const QStrin
     const auto receipt = readJson(lib.gamePath(game.id, "recipe.lock.json"));
     const auto applied = receipt["prefix_identity"].toString() == folderIdentity(prefix) ? receipt["winetricks_applied"].toArray() : QJsonArray{};
     QJsonObject manifest{{"schema", 1}, {"architecture", QSysInfo::currentCpuArchitecture()}, {"sources", sources}, {"game", config}, {"entries", entries},
-        {"bytes", double(total)}, {"prefix_present", hasPrefix}, {"winetricks_applied", applied}};
+        {"bytes", double(total)}, {"prefix_present", hasPrefix}, {"winetricks_applied", applied},
+        {"runner_name", QFileInfo(runner).fileName()}};
     const auto metadata = QJsonDocument(manifest).toJson(QJsonDocument::Compact);
     if (metadata.size() > maxMetadata) fail("Game environment metadata is too large.");
     requireAvailableSpace(QFileInfo(archive).absolutePath(), total + metadata.size() + 12);
@@ -236,8 +256,17 @@ Game restoreGameEnvironment(const Library &lib, const Game &local, const QString
         if (!QDir::isAbsolutePath(source) || source == "/" || source.contains(QChar::Null)) fail("Invalid source environment root.");
     }
     const auto destination = lib.gamePath(local.id, "environment");
+    const auto runnerName = manifest["runner_name"].toString();
+    if (manifest.contains("runner_name") && (!safe(runnerName) || runnerName.contains('/') || runnerName.size() > 200))
+        fail("Invalid source Proton directory name.");
+    // Older archives keep their original storage layout. New transfers retain
+    // the runner's name, which Proton's component integration also relies on.
+    const auto runnerRelative = QString("runner") + (runnerName.isEmpty() ? QString() : '/' + runnerName);
+    const auto storagePath = [&](const QString &entry) {
+        return entry == "runner" || entry.startsWith("runner/") ? runnerRelative + entry.mid(6) : entry;
+    };
     QJsonObject targets{{"game", local.folder}, {"library", lib.root()}, {"prefix", lib.prefix(local.id)},
-        {"runner", destination + "/runner"}, {"tool", destination + "/tool"}, {"runtime", destination + "/runtime/umu"}};
+        {"runner", destination + '/' + runnerRelative}, {"tool", destination + "/tool"}, {"runtime", destination + "/runtime/umu"}};
     const auto roots = rootsFrom(sources, targets);
     auto config = rebaseJson(manifest["game"], roots).toObject();
     config["id"] = local.id; config["folder"] = local.folder; config["folder_identity"] = local.folderIdentity;
@@ -300,7 +329,7 @@ Game restoreGameEnvironment(const Library &lib, const Game &local, const QString
         if (!temporary.isValid()) fail("Cannot stage received environment.");
         const auto stage = temporary.path();
         for (const auto &value : entries) {
-            const auto entry = value.toObject(); const auto path = stage + '/' + entry["path"].toString();
+            const auto entry = value.toObject(); const auto path = stage + '/' + storagePath(entry["path"].toString());
             const auto type = entry["type"].toString();
             if (type == "directory") { if (!QDir().mkpath(path)) fail("Cannot create environment directory."); }
             else if (type == "file") {
@@ -327,8 +356,9 @@ Game restoreGameEnvironment(const Library &lib, const Game &local, const QString
                 if (!QFile::setPermissions(path, QFile::Permissions(entry["mode"].toInt()) | QFile::ReadOwner | QFile::WriteOwner)) fail("Cannot restore environment permissions.");
             }
         }
+        validateTransferLauncher(stage + "/tool");
         if (!types.contains("runner/version")) {
-            QFile version(stage + "/runner/version");
+            QFile version(stage + '/' + runnerRelative + "/version");
             if (!version.open(QIODevice::WriteOnly | QIODevice::NewOnly)) fail("Cannot preserve source Proton version.");
             writeAll(version, game.runnerRevision.toUtf8()); version.close();
         }
@@ -339,10 +369,10 @@ Game restoreGameEnvironment(const Library &lib, const Game &local, const QString
             auto target = reference == "@host-root" ? QString("/") : targets[reference.section('/', 0, 0).mid(1)].toString() +
                 (reference.contains('/') ? '/' + reference.section('/', 1) : QString());
             const auto relative = entry["path"].toString();
-            const auto finalPath = relative.startsWith("prefix/") ? lib.prefix(local.id) + relative.mid(6) : destination + '/' + relative;
+            const auto finalPath = relative.startsWith("prefix/") ? lib.prefix(local.id) + relative.mid(6) : destination + '/' + storagePath(relative);
             if (target == lib.root() || target.startsWith(lib.root() + '/'))
                 target = QDir(QFileInfo(finalPath).absolutePath()).relativeFilePath(target);
-            const auto path = stage + '/' + relative;
+            const auto path = stage + '/' + storagePath(relative);
             if (!QDir().mkpath(QFileInfo(path).absolutePath()) || ::symlink(QFile::encodeName(target).constData(), QFile::encodeName(path).constData()) != 0) fail("Cannot recreate received environment link.");
         }
         auto publishedOwnership = ownership;
@@ -352,6 +382,7 @@ Game restoreGameEnvironment(const Library &lib, const Game &local, const QString
         if (!QDir().rename(stage, destination)) fail("Cannot publish received environment.");
         temporary.setAutoRemove(false); persistParent(destination);
     }
+    validateTransferLauncher(game.umuResolved);
     if (!runnerInstallationReady(lib.root(), game.runner) || resolveProgram(game.umuResolved).isEmpty() ||
         !QFileInfo(game.workingDirectory).isDir()) fail("Received environment has unavailable tools or working directory.");
     if (manifest["prefix_present"].toBool()) {

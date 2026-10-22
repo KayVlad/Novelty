@@ -118,6 +118,7 @@ QJsonObject descriptor(const Library &lib, const Game &game) {
             {"locale", game.locale.left(80)}, {"game_identity", config.gameIdentity},
             {"release_identity", config.releaseIdentity},
             {"save_compatibility", config.saveCompatibility}, {"mappings", mappings},
+            {"server_game_key", config.serverGameKey},
             {"arguments", QJsonArray::fromStringList(game.arguments)}, {"metadata", metadata}};
 }
 QJsonObject summary(const QJsonObject &full) {
@@ -134,6 +135,12 @@ bool validSummary(const QJsonObject &item) {
     return true;
 }
 bool validDescriptor(const QJsonObject &item) {
+    if (item.contains("server_game_key")) {
+        if (!item["server_game_key"].isString() || item["server_game_key"].toString().toUtf8().size() > 256)
+            return false;
+        for (const auto c : item["server_game_key"].toString())
+            if (c.isNull() || c.category() == QChar::Other_Control) return false;
+    }
     if ((item.contains("environment_schema") && (item["environment_schema"] != 1 || !safeName(item["folder_name"].toString()))) ||
         !validSummary(item) ||
         item["engine"].toString().size() > 60 || item["locale"].toString().size() > 80 ||
@@ -263,8 +270,8 @@ static QString finalizeReceivedGame(Library &library, QString stage, const QJson
     local.name = descriptor["name"].toString(); local.backend = "umu";
     local.locale = descriptor["locale"].toString();
     local.metadata = descriptor["metadata"].toObject();
-    local.arguments.clear();
-    for (const auto &argument : descriptor["arguments"].toArray()) local.arguments.append(argument.toString());
+    // restoreGameEnvironment has already rebound materialized launch settings.
+    // Descriptor arguments still contain source-device paths.
     const auto executable = descriptor["executable"].toString();
     if (!executable.isEmpty()) {
         const auto path = destination + '/' + executable;
@@ -281,6 +288,7 @@ static QString finalizeReceivedGame(Library &library, QString stage, const QJson
     config.gameIdentity = descriptor["game_identity"].toString();
     config.releaseIdentity = descriptor["release_identity"].toString();
     config.saveCompatibility = descriptor["save_compatibility"].toString();
+    config.serverGameKey = descriptor["server_game_key"].toString();
     config.mappings.clear();
     for (const auto &value : descriptor["mappings"].toArray()) {
         const auto item = value.toObject();
@@ -393,7 +401,8 @@ void LanGameExchange::catalogue() {
     if (!connection_.ready() || !requestId_.isEmpty())
         throw std::runtime_error("Connect to a trusted peer before listing games.");
     requestId_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    connection_.send({{"type", "game-list"}, {"request_id", requestId_}});
+    catalogueAfter_.clear(); catalogueGames_ = {}; catalogueGameIds_.clear();
+    connection_.send({{"type", "game-list"}, {"request_id", requestId_}, {"catalogue_schema", 1}});
     timeout_.start(30000);
 }
 
@@ -432,8 +441,20 @@ void LanGameExchange::sendCatalogue(const QJsonObject &request) {
     if (!uuid(id)) throw std::runtime_error("Invalid LAN game catalogue request.");
     const auto preview = request["preview_id"].toString();
     if (!preview.isEmpty() && !uuid(preview)) throw std::runtime_error("Invalid game preview request.");
+    const bool paginated = request["catalogue_schema"] == 1;
+    const auto after = request["after"].toString();
+    if ((request.contains("catalogue_schema") && !paginated) ||
+        (request.contains("after") && (!paginated || !request["after"].isString() ||
+                                     (!after.isEmpty() && !uuid(after)))) ||
+        (paginated && !preview.isEmpty()))
+        throw std::runtime_error("Invalid game catalogue continuation.");
     QJsonArray games;
-    for (const auto &game : library_.games()) {
+    QString last;
+    bool more = false;
+    auto available = library_.games();
+    std::sort(available.begin(), available.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
+    for (const auto &game : available) {
+        if (paginated && game.id <= after) continue;
         if (game.backend != "umu" || game.installPending || QFileInfo::exists(game.folder + "/.novelty-transfer.json") || library_.busy(game.id) ||
             !QFileInfo(game.folder).isDir() || QFileInfo(game.folder).isSymbolicLink() ||
             folderIdentity(game.folder) != game.folderIdentity ||
@@ -452,15 +473,21 @@ void LanGameExchange::sendCatalogue(const QJsonObject &request) {
                     if (data["cover"].toString().size() <= 40 * 1024) item["cover"] = data["cover"];
                 }
                 auto next = games; next.append(item);
-                if (QJsonDocument(QJsonObject{{"type", "game-found"}, {"request_id", id},
-                                              {"games", next}}).toJson(QJsonDocument::Compact).size() > 60 * 1024)
-                    break;
+                if (games.size() >= 64 || QJsonDocument(next).toJson(QJsonDocument::Compact).size() > 60 * 1024) {
+                    more = true; break;
+                }
                 games = next;
+                last = game.id;
             }
         } catch (const std::exception &) { /* One damaged game does not hide healthy games. */ }
-        if (games.size() >= 64) break;
     }
+    if (more && !paginated)
+        throw std::runtime_error("Update both devices to browse the complete game library.");
     QJsonObject response{{"type", "game-found"}, {"request_id", id}, {"games", games}};
+    if (paginated) {
+        response["catalogue_schema"] = 1; response["after"] = after;
+        if (more) response["next_after"] = last;
+    }
     response["device_name"] = QSysInfo::machineHostName().left(80);
     if (!preview.isEmpty()) response["preview_id"] = preview;
     connection_.send(response);
@@ -841,8 +868,9 @@ void LanGameExchange::handle(const QJsonObject &message) {
                     (peer.name == "Other device" || peer.name == "Paired device"))
                     approvePairedPeer(library_, peer.fingerprint, name);
             }
-            timeout_.stop(); requestId_.clear();
+            timeout_.stop();
             if (!previewId_.isEmpty()) {
+                requestId_.clear();
                 const auto id = previewId_; previewId_.clear();
                 QJsonObject preview;
                 if (message["preview_id"] == id && games.size() == 1 &&
@@ -850,7 +878,30 @@ void LanGameExchange::handle(const QJsonObject &message) {
                 if (onPreview) onPreview(id, preview);
                 return;
             }
-            if (onCatalogue) onCatalogue(games);
+            if (message["catalogue_schema"] != 1)
+                throw std::runtime_error("Update both devices to browse the complete game library.");
+            if (!message["after"].isString() || message["after"].toString() != catalogueAfter_ ||
+                catalogueGames_.size() + games.size() > 100000)
+                throw std::runtime_error("Invalid game catalogue continuation.");
+            for (const auto &value : games) {
+                const auto id = value.toObject()["profile_game_id"].toString();
+                if (catalogueGameIds_.contains(id)) throw std::runtime_error("Peer reported duplicate game identities.");
+                catalogueGameIds_.insert(id); catalogueGames_.append(value);
+            }
+            if (message.contains("next_after")) {
+                const auto next = message["next_after"].toString();
+                if (games.isEmpty() || !uuid(next) || next <= catalogueAfter_)
+                    throw std::runtime_error("Invalid game catalogue continuation.");
+                catalogueAfter_ = next;
+                connection_.send({{"type", "game-list"}, {"request_id", requestId_},
+                                  {"catalogue_schema", 1}, {"after", next}});
+                timeout_.start(30000);
+                return;
+            }
+            requestId_.clear();
+            const auto complete = catalogueGames_;
+            catalogueGames_ = {}; catalogueGameIds_.clear(); catalogueAfter_.clear();
+            if (onCatalogue) onCatalogue(complete);
             return;
         }
         if (type == "game-manifest-progress") {
@@ -866,7 +917,7 @@ void LanGameExchange::handle(const QJsonObject &message) {
         if (type == "game-file-end") { receiveFileEnd(message); return; }
         throw std::runtime_error("Unknown paired-device game message.");
     } catch (const std::exception &e) {
-        if ((type == "game-manifest" || type == "game-file-get") && uuid(message["request_id"].toString()) && connection_.ready()) {
+        if ((type == "game-list" || type == "game-manifest" || type == "game-file-get") && uuid(message["request_id"].toString()) && connection_.ready()) {
             releaseSending();
             try { connection_.send({{"type", "game-error"}, {"request_id", message["request_id"]}, {"message", QString::fromUtf8(e.what()).left(180)}}); return; }
             catch (...) {}

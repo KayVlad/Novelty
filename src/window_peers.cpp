@@ -86,7 +86,8 @@ void Window::queryPeerGames(const TrustedPeer &peer) {
             exchange->catalogue();
         } catch (const std::exception &e) { finish(QString::fromUtf8(e.what())); }
     };
-    QTimer::singleShot(30000, connection, [finish] { finish("Game catalogue timed out."); });
+    // Connection setup and each catalogue/preview request have their own timeout.
+    // A whole-library deadline would cut off valid multi-page catalogues/previews.
     connection->connectTo(peer.address, peer.port);
 }
 void Window::installFromPeer() {

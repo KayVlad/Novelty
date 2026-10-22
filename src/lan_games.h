@@ -54,6 +54,9 @@ private:
     QTimer timeout_, manifestPoll_, resumePoll_, sendingTimeout_, finalPoll_;
     QString requestId_, remoteGameId_, stage_, sendingFolder_, sendingRequest_;
     QString previewId_;
+    QString catalogueAfter_;
+    QJsonArray catalogueGames_;
+    QSet<QString> catalogueGameIds_;
     QJsonObject descriptor_;
     QJsonObject sendingDescriptor_;
     std::shared_ptr<QTemporaryDir> sendingEnvironment_;

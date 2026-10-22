@@ -1,5 +1,22 @@
 # Reliability and security hardening — 2026-10-15
 
+## P2P portability follow-up — 2026-10-22
+
+The subsequent P2P audit reproduced six additional defects. The current changes address each reproduced case:
+
+| Finding | Change and regression coverage |
+| --- | --- |
+| External file links disclosed unrelated host data | Environment capture blocks external file/directory links, except supported font files whose fully resolved paths remain under /usr/share/fonts. Familiar personal-directory links still become private prefix directories. Tests preserve a synthetic private file, reject its font-named link before archive publication, and copy an available system font by value. |
+| Final LAN registration restored source argument paths | Registration retains the materialized arguments rebound by environment restoration. The live TLS test asserts both a rebound asset argument and an unchanged literal after interrupted transfer and registration retry. |
+| Custom server game links were lost | Descriptors carry the explicit per-game server key with the existing byte/control/type limits. Installation saves that key with the shared identity and mappings. The live test checks the resulting server key and confirms destination-private server URL, token, identity and enablement stay intact. |
+| Copied Proton failed the component runner-name check | New environment archives retain a validated source runner directory name, including link rebinding inside that directory. Existing archive layouts remain readable. The environment test installs both a pending transferred component and another requested after transfer through the real supervisor with fixture tools. |
+| Custom absolute launcher interpreters were accepted | Capture and extraction validate standard shell or Python 3 zipapp interpreters and local interpreter availability. Host-module Python wrappers and custom absolute interpreters are rejected. Tests cover a working source-only interpreter, a hash-valid received archive with an unsupported interpreter, and successful execution of a transferred self-contained zipapp. This does not statically prove arbitrary script dependencies or real-game compatibility. |
+| Peer browsing silently stopped at 64 games | Catalogues use stable ID cursors, bounded frames and an aggregate limit. Clients reject repeated/mismatched cursors and duplicate identities. Preview requests retain individual timeouts. Tests retrieve all 66 games with ordinary and large Unicode summaries and reject malformed or incompatible responses. Update both devices for the paginated protocol; incompatible peers receive an explicit update error. |
+
+Build succeeded. The focused six-suite run passed in 14.34 seconds; the final full run passed **26/26 suites**, zero skips, in **188.84 seconds**. It includes the existing save audit, server sync and peer Install UI suites alongside expanded core, environment and TLS integration coverage. The new network test disconnects in the middle of a file, then verifies registration failure and retry. The full local log is artifacts/p2p-fixes/full-ctest.log. git diff --check passed.
+
+These changes preserve the save replacement, Undo and restore-journal mechanisms. Physical device game/save loading, whole-install interruption during initial-save fetching, power loss, storage removal/full-disk behavior and deployed-server acceptance remain separate validation work.
+
 ## Scope and baseline
 
 Reviewed the current implementation, not only the older `cc6f36a` audit target. Existing feature work was checkpointed separately as `6cd45e5`; subsequent commits address the handoff. No Proton Manager redesign or unrelated feature increment is included in the hardening commits.

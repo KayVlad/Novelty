@@ -9,6 +9,8 @@
 #include "saves.h"
 #include "pairing.h"
 #include "peer_tls.h"
+#include "save_server_state.h"
+#include "save_server_config.h"
 #include <QtCore/qcoreapplication.h>
 #include <QtCore/qeventloop.h>
 #include <QtCore/qfile.h>
@@ -29,6 +31,89 @@
 #include <cerrno>
 
 using namespace novelty;
+
+static void catalogueTests(const QString &root) {
+    QDir().mkpath(root + "/source"); QDir().mkpath(root + "/target");
+    Library source(root + "/source"), target(root + "/target");
+    approvePairedPeer(source, ensureDeviceIdentity(target).fingerprint, "Target");
+    approvePairedPeer(target, ensureDeviceIdentity(source).fingerprint, "Source");
+    for (int i = 0; i < 66; ++i) {
+        const auto folder = source.root() + QString("/Game%1").arg(i);
+        QDir().mkpath(folder); QFile file(folder + "/game.exe");
+        if (!file.open(QIODevice::WriteOnly)) throw std::runtime_error("Cannot create catalogue fixture");
+    }
+    source.import(discover(source.root()), {});
+    for (int scenario = 0; scenario < 7; ++scenario) {
+        if (scenario == 1) for (const auto &game : source.games()) {
+            auto config = loadSaveConfig(source, game.id);
+            config.gameIdentity = config.releaseIdentity = config.saveCompatibility = QString(256, QChar(0x65e5));
+            saveSaveConfig(source, game.id, config);
+        }
+        QEventLoop loop; QTimer timer; timer.setSingleShot(true);
+        QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+        QString error; QJsonArray catalogue; int pages = 0, sourceRequests = 0;
+        bool bounded = true;
+        LanListener listener(source, false);
+        if (!listener.listen(QHostAddress::LocalHost, 0)) throw std::runtime_error("Cannot listen for catalogue fixture");
+        listener.onConnection = [&](LanConnection *connection) {
+            if (scenario < 3) {
+                auto router = new LanSaveExchange(source, *connection, connection);
+                new LanGameExchange(source, *connection, *router, connection);
+            } else {
+                connection->onMessage = [&, connection](const QJsonObject &request) {
+                    const auto remoteId = scenario == 6 || sourceRequests == 0
+                        ? "11111111-1111-4111-b111-111111111111" : "22222222-2222-4222-b222-222222222222";
+                    QJsonObject response{{"type", "game-found"}, {"request_id", request["request_id"]},
+                        {"games", QJsonArray{QJsonObject{{"name", "Game"}, {"profile_game_id", remoteId}}}}};
+                    if (scenario != 3) {
+                        response["catalogue_schema"] = 1;
+                        response["after"] = scenario == 4 ? "unexpected" : request["after"].toString();
+                        response["next_after"] = "ffffffff-ffff-4fff-bfff-ffffffffffff";
+                    }
+                    ++sourceRequests; connection->send(response);
+                };
+            }
+            return true;
+        };
+        LanConnection client(target, false);
+        client.onError = [&](const QString &reason) { error = reason; loop.quit(); };
+        client.onReady = [&](const QString &) {
+            if (scenario == 2) {
+                client.onMessage = [&](const QJsonObject &message) {
+                    error = message["message"].toString(); loop.quit();
+                };
+                client.send({{"type", "game-list"}, {"request_id", "33333333-3333-4333-b333-333333333333"}});
+                return;
+            }
+            auto router = new LanSaveExchange(target, client, &client);
+            auto exchange = new LanGameExchange(target, client, *router, &client);
+            const auto route = client.onMessage;
+            client.onMessage = [&, route](const QJsonObject &message) {
+                if (message["type"] == "game-found") {
+                    ++pages;
+                    bounded &= message["games"].toArray().size() <= 64 &&
+                        QJsonDocument(message).toJson(QJsonDocument::Compact).size() <= 64 * 1024;
+                }
+                route(message);
+            };
+            exchange->onCatalogue = [&](const QJsonArray &games) { catalogue = games; loop.quit(); };
+            exchange->onError = [&](const QString &reason) { error = reason; loop.quit(); };
+            exchange->catalogue();
+        };
+        client.connectTo("127.0.0.1", listener.serverPort());
+        timer.start(6000); loop.exec(); timer.stop(); client.close();
+        if (scenario < 2) {
+            QSet<QString> ids;
+            for (const auto &item : catalogue) ids.insert(item.toObject()["profile_game_id"].toString());
+            if (!error.isEmpty() || catalogue.size() != 66 || ids.size() != 66 || pages < 2 || !bounded)
+                throw std::runtime_error(("Paged catalogue failed: " + error).toStdString());
+        } else if (!catalogue.isEmpty() || error.isEmpty() ||
+                   ((scenario == 2 || scenario == 3) && !error.contains("Update both devices"))) {
+            throw std::runtime_error(("Invalid or legacy catalogue was not rejected clearly: " + error).toStdString());
+        }
+    }
+    std::puts("PASS: complete 66-game catalogues, bounded Unicode pages, legacy update errors and invalid continuation rejection");
+}
 
 static void codePairingTests(const QString &root) {
     QDir().mkpath(root + "/host"); QDir().mkpath(root + "/guest");
@@ -122,6 +207,9 @@ int main(int argc, char **argv) {
             throw std::runtime_error("Cannot create LAN fixture executables.");
         deckExe.close(); desktopExe.close();
         Library deck(temp.path() + "/deck"), desktop(temp.path() + "/desktop");
+        qputenv("NOVELTY_TEST_APP_DATA_DIR", QFile::encodeName(temp.path() + "/app"));
+        saveSaveServerConfig(deck, {false, QUrl("https://source.example"), "source-private-token",
+            "44444444-4444-4444-b444-444444444444"});
         deck.import({inspect(temp.path() + "/deck/Game")}, {});
         desktop.import({inspect(temp.path() + "/desktop/Game")}, {});
         const auto deckGame = deck.games().first(), desktopGame = desktop.games().first();
@@ -137,6 +225,7 @@ int main(int argc, char **argv) {
         auto sourceGame = deck.game(deckGame.id); sourceGame.runner = sourceRunner; sourceGame.name = "Friendly display title";
         sourceGame.locale = "ja_JP.UTF-8"; sourceGame.environment["TZ"] = "Asia/Tokyo";
         sourceGame.recipeId = "source-only-recipe";
+        sourceGame.arguments = {"--asset=" + sourceGame.folder + "/assets", "--literal"};
         deck.save(sourceGame);
         QDir().mkpath(deck.prefix(deckGame.id) + "/drive_c");
         QFile registry(deck.prefix(deckGame.id) + "/system.reg");
@@ -147,6 +236,7 @@ int main(int argc, char **argv) {
 
         auto sourceConfig = loadSaveConfig(deck, deckGame.id);
         sourceConfig.mappings = {{"game", "saves"}};
+        sourceConfig.serverGameKey = "custom-shared-server-game";
         saveSaveConfig(deck, deckGame.id, sourceConfig);
         auto targetConfig = loadSaveConfig(desktop, desktopGame.id);
         targetConfig.mappings = sourceConfig.mappings;
@@ -342,6 +432,8 @@ int main(int argc, char **argv) {
 
         QDir().mkpath(temp.path() + "/new-device");
         Library newDevice(temp.path() + "/new-device");
+        saveSaveServerConfig(newDevice, {false, QUrl("https://target.example"), "target-private-token",
+            "55555555-5555-4555-b555-555555555555"});
         approvePairedPeer(newDevice, ensureDeviceIdentity(deck).fingerprint, "Deck");
         approvePairedPeer(deck, ensureDeviceIdentity(newDevice).fingerprint, "New device");
         QEventLoop gameTransfer;
@@ -349,6 +441,12 @@ int main(int argc, char **argv) {
         QObject::connect(&gameTimeout, &QTimer::timeout, &gameTransfer, &QEventLoop::quit);
         QString gameError, installedId;
         bool senderProtected = false;
+        bool interruptTransfer = false, interrupted = false;
+        for (const auto &name : {"a-asset.bin", "b-asset.bin"}) {
+            QFile asset(deckGame.folder + '/' + name);
+            if (!asset.open(QIODevice::WriteOnly) || asset.write(QByteArray(128 * 1024, 'x')) != 128 * 1024)
+                throw std::runtime_error("Cannot create interrupted transfer fixture");
+        }
         const auto registrationSql = [&](const QString &statement) {
             const auto connection = QStringLiteral("lan-registration-fault");
             {
@@ -378,6 +476,12 @@ int main(int argc, char **argv) {
                     exchange->install(games.first().toObject());
                 } catch (const std::exception &e) { gameError = QString::fromUtf8(e.what()); gameTransfer.quit(); }
             };
+            exchange->onProgress = [&](qint64 done, qint64) {
+                if (interruptTransfer && done > 150 * 1024) {
+                    interruptTransfer = false; interrupted = true;
+                    gameClient.close(); gameTransfer.quit();
+                }
+            };
             exchange->onInstalled = [&](const QString &id) {
                 installedId = id;
                 auto changed = loadSaveConfig(deck, deckGame.id); changed.mappings = {{"game", "ChangedDuringTransfer"}};
@@ -405,6 +509,9 @@ int main(int argc, char **argv) {
         if (!gameError.contains("uncaptured host path") || !installedId.isEmpty() || !newDevice.games().isEmpty())
             throw std::runtime_error(("Source environment blocker was not delivered clearly: " + gameError).toStdString());
         uncaptured.environment.remove("NOVELTY_APP_EXTERNAL"); deck.save(uncaptured);
+        interruptTransfer = true; runGameTransfer();
+        if (!interrupted || !installedId.isEmpty() || !newDevice.games().isEmpty())
+            throw std::runtime_error("An interrupted transfer registered a game");
         registrationSql("CREATE TRIGGER fail_game_update BEFORE UPDATE ON games BEGIN SELECT RAISE(ABORT,'injected registration failure'); END");
         runGameTransfer();
         if (gameError.isEmpty() || !installedId.isEmpty() ||
@@ -417,6 +524,13 @@ int main(int argc, char **argv) {
             newDevice.game(installedId).folder != newDevice.root() + "/Game")
             throw std::runtime_error(("LAN game install failed: " + gameError).toStdString());
         const auto reproduced = newDevice.game(installedId);
+        if (reproduced.arguments != QStringList{"--asset=" + reproduced.folder + "/assets", "--literal"} ||
+            defaultServerGameKey(newDevice, installedId) != defaultServerGameKey(deck, deckGame.id))
+            throw std::runtime_error("LAN registration lost rebound arguments or the explicit server game link");
+        const auto privateServer = loadSaveServerConfig(newDevice);
+        if (privateServer.url != QUrl("https://target.example") || privateServer.token != "target-private-token" ||
+            privateServer.serverId != "55555555-5555-4555-b555-555555555555" || privateServer.enabled)
+            throw std::runtime_error("Game transfer changed device-private server settings");
         if (reproduced.name != "Friendly display title" || reproduced.recipeId != "source-only-recipe" || reproduced.locale != "ja_JP.UTF-8" ||
             reproduced.environment.value("TZ") != "Asia/Tokyo" || !setupComplete(newDevice, reproduced) ||
             !QFileInfo::exists(reproduced.runner + "/proton") || reproduced.runner == sourceRunner ||
@@ -448,6 +562,7 @@ int main(int argc, char **argv) {
         const auto pairingConnections = listener.children();
         for (auto child : pairingConnections)
             if (auto connection = dynamic_cast<LanConnection *>(child)) delete connection;
+        catalogueTests(temp.path() + "/catalogues");
     } catch (const std::exception &e) {
         std::fprintf(stderr, "FAIL: %s\n", e.what()); return 1;
     }
