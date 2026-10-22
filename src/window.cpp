@@ -1,5 +1,6 @@
 #include "playtime.h"
 #include "runtime.h"
+#include "library_setup.h"
 #include "window_internal.h"
 
 namespace novelty {
@@ -269,6 +270,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     connect(add, &QPushButton::clicked, this, [this] { addGame(); });
     connect(config, &QPushButton::clicked, this, [this] { settings(); });
     connect(rootLabel_, &QLabel::linkActivated, this, [this] {
+        if (rootPath_.isEmpty()) { firstRunSetup(); return; }
         if (!rootPath_.isEmpty() && !QDesktopServices::openUrl(QUrl::fromLocalFile(rootPath_))) message("Could not open the Games folder in your file explorer.");
     });
     connect(scanButton_, &QPushButton::clicked, this, [this] { scan(); });
@@ -379,6 +381,9 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         const auto remembered = loadAppSettings()["gamesRoot"].toString();
         rootRequiresDatabase_ = !remembered.isEmpty() && canonicalPath(remembered) == rootPath_;
         try { openRoot(initial, !rootRequiresDatabase_); } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }
+    } else {
+        updateRootLink();
+        QTimer::singleShot(0, this, [this] { if (rootPath_.isEmpty()) firstRunSetup(); });
     }
 }
 Window::~Window() {
@@ -440,7 +445,7 @@ void Window::message(const QString &s) { notice_->setText(s); }
 void Window::updateRootLink() {
     rootLabel_->setToolTip(rootPath_);
     const auto label = QFontMetrics(rootLabel_->font()).elidedText(rootPath_, Qt::ElideMiddle, 375).toHtmlEscaped();
-    rootLabel_->setText(rootPath_.isEmpty() ? "Choose a Games folder in Settings." : "<a style='color:#9eafc5' href='games-folder'>" + label + "</a>");
+    rootLabel_->setText(rootPath_.isEmpty() ? "<a style='color:#9eafc5' href='setup'>Get started…</a>" : "<a style='color:#9eafc5' href='games-folder'>" + label + "</a>");
 }
 Game Window::selected() const {
     auto i = proxy_->mapToSource(table_->currentIndex());
@@ -449,10 +454,10 @@ Game Window::selected() const {
 bool Window::rootAvailable() const {
     return library_ && QFileInfo(library_->root()).isDir() && QFileInfo(library_->dataRoot() + "/library.sqlite").isFile();
 }
-void Window::openRoot(const QString &root, bool allowCreation) {
+void Window::openRoot(const QString &root, bool allowCreation, const QString &initialRecipe) {
     if (!allowCreation && !QFileInfo(QDir(root).filePath(".novelty/library.sqlite")).isFile())
         throw std::runtime_error("Your Games library is unavailable. Reconnect it and press Rescan, or choose another Games folder.");
-    auto next = std::make_unique<Library>(root);
+    auto next = initialRecipe.isEmpty() ? std::make_unique<Library>(root) : prepareSetupLibrary(root, initialRecipe);
     auto saveRecovery = next->recoverSettingsChanges();
     saveRecovery.append(recoverSaveRestores(*next));
     saveRecovery.append(recoverPeerSaveTransfers(*next));
@@ -510,6 +515,7 @@ void Window::openRoot(const QString &root, bool allowCreation) {
     QTimer::singleShot(0, this, [this] { scan(); });
 }
 void Window::chooseRoot() {
+    if (rootPath_.isEmpty()) { firstRunSetup(); return; }
     if (!pendingLaunch_.isEmpty()) { message("Wait until this launch finishes before switching libraries."); return; }
     const auto path = QFileDialog::getExistingDirectory(this, "Choose your main Games folder", library_ ? library_->root() : QDir::homePath());
     if (path.isEmpty()) return;
@@ -613,7 +619,9 @@ void Window::selectGame() {
         setupState_->clear(); setupState_->hide();
         syncState_->clear(); syncState_->hide();
         originalTitle_->hide();
-        detail_->setText(!search_->text().isEmpty() ? "No games match your search." : "Choose a Games folder in Settings, or use Add game to select a folder or run an installer."); detail_->show();
+        detail_->setText(!search_->text().isEmpty() ? "No games match your search." :
+                         library_ ? "Use Add game to select a folder or run an installer." :
+                         "Choose a Games folder in Settings, or use Get started to begin."); detail_->show();
     }
 }
 void Window::scan() {

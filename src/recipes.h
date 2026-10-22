@@ -24,7 +24,7 @@ struct RecipeSelection {
 
 QString recipeRoot(const QString &libraryRoot);
 void ensureRecipeCatalog(const QString &libraryRoot);
-QList<Recipe> loadRecipes(const QString &libraryRoot);
+QList<Recipe> loadRecipes(const QString &libraryRoot, bool initializeCatalog = true);
 Recipe parseRecipe(const QByteArray &json, const QString &path, const QString &tier);
 RecipeSelection selectRecipe(const QString &libraryRoot, const QString &gameFolder,
                              const QStringList &executables, const QString &defaultId);

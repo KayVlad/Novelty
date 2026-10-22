@@ -114,6 +114,9 @@ QJsonObject loadLibrarySettings(const QString &libraryRoot) {
 void saveLibrarySettings(const QString &libraryRoot, const QJsonObject &settings) {
     saveConfig(libraryRoot + "/.novelty/settings.json", settings, defaultLibrarySettings());
 }
+void validateLibrarySettings(const QJsonObject &settings) {
+    validated(settings, defaultLibrarySettings(), "library settings");
+}
 QJsonObject loadLocalSettings() {
     const auto path = appDataDirectory() + "/local-settings.json";
     if (!QFileInfo::exists(path)) {

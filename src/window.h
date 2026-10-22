@@ -61,6 +61,7 @@ public:
     ~Window() override;
     void scan();
     void chooseRoot();
+    void firstRunSetup();
     void manage();
     void relinkGame();
     void settings();
@@ -72,7 +73,7 @@ public:
     void addGame();
     void launch(bool prepareOnly = false, const QString &tool = {}, const std::optional<ExtraLaunch> &extra = {}, bool installing = false, bool debugWine = false);
 private:
-    void openRoot(const QString &, bool allowCreation = true);
+    void openRoot(const QString &, bool allowCreation = true, const QString &initialRecipe = {});
     bool rootAvailable() const;
     void refresh();
     void selectGame();

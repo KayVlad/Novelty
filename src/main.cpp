@@ -130,7 +130,9 @@ int main(int argc, char **argv) {
             std::fprintf(stderr, "Novelty ready: %lld ms\n", static_cast<long long>(ms)); std::fflush(stderr);
         });
         if (parser.isSet("screenshot")) QTimer::singleShot(800, &window, [&] {
-            QImage image(window.size(), QImage::Format_ARGB32_Premultiplied); image.fill(Qt::transparent); window.render(&image);
+            auto surface = QApplication::activeModalWidget();
+            if (!surface) surface = &window;
+            QImage image(surface->size(), QImage::Format_ARGB32_Premultiplied); image.fill(Qt::transparent); surface->render(&image);
             app->exit(image.save(parser.value("screenshot")) ? 0 : 1);
         });
         return app->exec();

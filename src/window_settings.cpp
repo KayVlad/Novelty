@@ -1,120 +1,315 @@
 #include "window_internal.h"
+#include "library_setup.h"
 
 namespace novelty {
+namespace {
+struct SettingsFlagGuard {
+    bool &flag;
+    explicit SettingsFlagGuard(bool &value) : flag(value) { flag = true; }
+    ~SettingsFlagGuard() { flag = false; }
+};
+}
 void Window::settings() {
-    QJsonObject currentSettings;
-    try { currentSettings = library_ ? library_->settings() : defaultLibrarySettings(); }
-    catch (const std::exception &error) { message(QString::fromUtf8(error.what())); return; }
-    QDialog dialog(this); dialog.setObjectName("settingsDialog"); dialog.setWindowTitle("Settings"); dialog.resize(750, 520);
-    auto layout = new QVBoxLayout(&dialog);
-    auto scroll = new QScrollArea(&dialog); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    auto content = new QWidget(scroll); auto body = new QVBoxLayout(content); body->setContentsMargins(0, 0, 4, 0);
-    auto form = new QFormLayout;
+    if (rootPath_.isEmpty()) { firstRunSetup(); return; }
+    QJsonObject initialSettings; SaveServerConfig initialServer;
+    try {
+        if (library_ && rootAvailable()) {
+            existingSetupLibrary(rootPath_);
+            initialSettings = library_->settings(); initialServer = loadSaveServerConfig(*library_);
+        } else initialSettings = defaultLibrarySettings();
+    } catch (const std::exception &error) { message(QString::fromUtf8(error.what())); return; }
+    QDialog dialog(this); dialog.setObjectName("settingsDialog"); dialog.setWindowTitle("Settings");
+    dialog.resize(780, 490); dialog.setMinimumSize(700, 420);
+    dialog.setStyleSheet(R"(
+        QTabWidget#settingsTabs::pane { border: 1px solid #263b55; border-radius: 6px; }
+        QLabel#settingsError { color: #ffadad; }
+        QLabel#settingsLibraryHint { color: #9eafc5; }
+        QLabel[settingsHeading="true"] { color: #9eafc5; font-size: 13px; font-weight: bold; }
+        QPushButton#settingsSave { background: #315f87; border-color: #4c80aa; color: #eef5ff; }
+        QPushButton#settingsSave:hover { background: #3e729e; }
+    )");
+    auto layout = new QVBoxLayout(&dialog); layout->setContentsMargins(18, 18, 18, 16); layout->setSpacing(12);
+    auto tabs = new QTabWidget(&dialog); tabs->setObjectName("settingsTabs"); layout->addWidget(tabs, 1);
+    const auto page = [&](const QString &title) {
+        auto scroll = new QScrollArea(tabs); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        auto content = new QWidget(scroll); auto column = new QVBoxLayout(content);
+        column->setContentsMargins(16, 18, 16, 16); column->setSpacing(14);
+        scroll->setWidget(content); tabs->addTab(scroll, title); return column;
+    };
+    const auto form = [](QVBoxLayout *column) {
+        auto result = new QFormLayout; result->setFormAlignment(Qt::AlignTop);
+        result->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter); result->setHorizontalSpacing(18); result->setVerticalSpacing(14);
+        result->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow); column->addLayout(result); return result;
+    };
+    auto libraryPage = page("Library"); auto libraryForm = form(libraryPage);
     auto folderField = new QLineEdit(rootPath_, &dialog); folderField->setObjectName("settingsGamesFolder");
-    form->addRow("Games folder", pathField(folderField, &dialog, true, "Choose your main Games folder"));
-    auto s = currentSettings; auto backend = backendBox(&dialog, s["backend"].toString(), false);
-    auto runner = runnerBox(&dialog, s["runner"].toString(), library_ ? library_->root() : QString());
-    runner->setObjectName("settingsRunner");
-    auto umu = new QLineEdit(s["umu"].toString(), &dialog);
-    auto steam = new QLineEdit(s["steam"].toString(), &dialog);
-    form->addRow("Backend", backend); form->addRow("Proton version", runner);
+    auto folderRow = pathField(folderField, &dialog, true, "Choose your Games folder");
+    libraryForm->addRow("Games folder", folderRow);
     auto defaultRecipe = new QComboBox(&dialog); defaultRecipe->setObjectName("defaultRecipe");
-    if (library_) try {
-        for (const auto &recipe : loadRecipes(library_->root())) if (recipe.tier == "general")
-            defaultRecipe->addItem(recipe.name, recipe.id);
-    } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }
-    const auto savedDefault = s["default_recipe"].toString();
-    defaultRecipe->setCurrentIndex(defaultRecipe->findData(savedDefault));
-    form->addRow("Default recipe", defaultRecipe);
-    auto presetActions = new QHBoxLayout;
-    auto exportLibrary = new QPushButton("Export library preset…", &dialog);
-    auto importLibrary = new QPushButton("Import library preset…", &dialog);
-    presetActions->addWidget(exportLibrary); presetActions->addWidget(importLibrary);
-    form->addRow(presetActions);
-    connect(exportLibrary, &QPushButton::clicked, &dialog, [&, this] {
-        try {
-            if (!library_) throw std::runtime_error("Choose a Games folder first.");
-            const auto id = askPresetId(&dialog, "Export library preset", "my-library-defaults");
-            if (id.isEmpty()) return;
-            QStringList omissions;
-            const auto document = libraryPresetDocument(library_->settings(), id, library_->root(), &omissions);
-            const auto path = QFileDialog::getSaveFileName(&dialog, "Export library preset", id + ".json", "JSON files (*.json)");
-            if (path.isEmpty()) return;
-            QSaveFile file(path);
-            const auto bytes = QJsonDocument(document).toJson(QJsonDocument::Indented);
-            if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
-                throw std::runtime_error("Could not write library preset.");
-            QMessageBox::information(&dialog, "Preset exported", omissions.isEmpty() ?
-                "Portable library defaults exported." : "Portable library defaults exported.\n" + omissions.join("\n"));
-        } catch (const std::exception &e) { QMessageBox::warning(&dialog, "Cannot export preset", QString::fromUtf8(e.what())); }
-    });
-    connect(importLibrary, &QPushButton::clicked, &dialog, [&, this] {
-        try {
-            if (!library_) throw std::runtime_error("Choose a Games folder first.");
-            const auto path = QFileDialog::getOpenFileName(&dialog, "Import library preset", {}, "JSON files (*.json)");
-            if (path.isEmpty()) return;
-            QFile file(path);
-            if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("Could not read library preset.");
-            const auto proposed = applyLibraryPreset(library_->settings(), parseLibraryPreset(file.read(64 * 1024 + 1)), library_->root());
-            const auto summary = "Default recipe: " + proposed["default_recipe"].toString() +
-                "\nBackend: " + proposed["backend"].toString() +
-                "\nRunner: " + proposed["runner"].toString() +
-                "\n\nOnly these portable defaults will be loaded into Settings. Save Settings to keep them.";
-            if (QMessageBox::question(&dialog, "Load library preset?", summary) != QMessageBox::Yes) return;
-            backend->setCurrentIndex(backend->findData(proposed["backend"].toString()));
-            setRunnerChoice(runner, proposed["runner"].toString());
-            defaultRecipe->setCurrentIndex(defaultRecipe->findData(proposed["default_recipe"].toString()));
-        } catch (const std::exception &e) { QMessageBox::warning(&dialog, "Cannot import preset", QString::fromUtf8(e.what())); }
-    });
-    auto editRecipes = new QPushButton("Add or edit recipes…", &dialog); editRecipes->setObjectName("editRecipes");
-    form->addRow(editRecipes);
-    connect(editRecipes, &QPushButton::clicked, &dialog, [&, this] {
-        const auto selectedDefault = defaultRecipe->currentData().toString();
-        recipes();
-        defaultRecipe->clear();
-        if (!library_) return;
-        try { for (const auto &recipe : loadRecipes(library_->root())) if (recipe.tier == "general")
-            defaultRecipe->addItem(recipe.name, recipe.id); }
-        catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }
-        defaultRecipe->setCurrentIndex(defaultRecipe->findData(selectedDefault));
-    });
-    bool managerPinChosen = false;
+    defaultRecipe->setToolTip("Used when no matching game recipe is found."); libraryForm->addRow("Default recipe", defaultRecipe);
+    auto editRecipes = new QPushButton("Edit recipes…", &dialog); editRecipes->setObjectName("editRecipes");
+    libraryForm->addRow(QString(), editRecipes); editRecipes->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    editRecipes->setToolTip("Recipe edits are saved separately from Settings.");
+    auto libraryHint = new QLabel(&dialog); libraryHint->setObjectName("settingsLibraryHint"); libraryHint->setWordWrap(true);
+    libraryPage->addWidget(libraryHint); libraryPage->addStretch();
+
+    auto savesPage = page("Saves && Devices");
+    auto serverEnabled = new QCheckBox("Automatic save sync", &dialog); serverEnabled->setObjectName("saveServerEnabled");
+    serverEnabled->setToolTip("Check the server before Play and upload changed saves after exit. Offline Play remains available.");
+    savesPage->addWidget(serverEnabled);
+    auto serverFields = new QWidget(&dialog); serverFields->setObjectName("saveServerFields");
+    auto serverForm = new QFormLayout(serverFields); serverForm->setContentsMargins(0, 0, 0, 0);
+    serverForm->setHorizontalSpacing(18); serverForm->setVerticalSpacing(14);
+    auto serverUrl = new QLineEdit(&dialog); serverUrl->setObjectName("saveServerUrl"); serverUrl->setPlaceholderText("https://my-save-server.example");
+    auto serverToken = new QLineEdit(&dialog); serverToken->setObjectName("saveServerToken"); serverToken->setEchoMode(QLineEdit::Password);
+    serverForm->addRow("Server address", serverUrl); serverForm->addRow("Access token", serverToken); savesPage->addWidget(serverFields);
+    connect(serverEnabled, &QCheckBox::toggled, serverFields, &QWidget::setVisible);
+    auto devicesButton = new QPushButton("Devices && pairing…", &dialog); devicesButton->setObjectName("devicesSettings");
+    savesPage->addWidget(devicesButton, 0, Qt::AlignLeft); savesPage->addStretch();
+
+    auto compatibilityPage = page("Compatibility"); auto compatibilityForm = form(compatibilityPage);
+    auto backend = backendBox(&dialog, {}, false); backend->setObjectName("settingsBackend");
+    backend->setItemText(0, "Proton (umu)"); backend->setItemText(1, "Steam");
+    backend->setToolTip("Recipes with an explicit backend keep their choice."); compatibilityForm->addRow("Fallback backend", backend);
+    auto runner = runnerBox(&dialog, {}, {}); runner->setObjectName("settingsRunner");
+    compatibilityForm->addRow("Proton version", runner);
+    auto compatibilityActions = new QHBoxLayout; compatibilityActions->setSpacing(10);
     auto protonManager = new QPushButton("Proton Manager…", &dialog); protonManager->setObjectName("protonManager");
-    form->addRow(protonManager);
-    connect(protonManager, &QPushButton::clicked, &dialog, [&, this] {
-        if (!library_) { QMessageBox::warning(&dialog, "Proton Manager", "Choose a Games folder first."); return; }
-        const auto selected = manageProton(&dialog, *library_, *geUpdates_, runnerChoice(runner));
-        if (!selected.isEmpty()) {
-            setRunnerChoice(runner, selected); managerPinChosen = true;
+    protonManager->setToolTip("Downloads, registrations and automatic updates apply separately from Settings.");
+    auto getUmu = new QPushButton("Get umu…", &dialog); getUmu->setObjectName("getUmuSettings");
+    getUmu->setToolTip("Installing umu is separate from saving its launcher selection.");
+    compatibilityActions->addWidget(protonManager); compatibilityActions->addWidget(getUmu); compatibilityActions->addStretch();
+    compatibilityForm->addRow(QString(), compatibilityActions); compatibilityPage->addStretch();
+
+    auto advancedPage = page("Advanced");
+    auto launcherHeading = new QLabel("Launchers", &dialog); launcherHeading->setProperty("settingsHeading", true); advancedPage->addWidget(launcherHeading);
+    auto advancedForm = form(advancedPage);
+    auto umu = new QLineEdit(&dialog); umu->setObjectName("settingsUmu");
+    auto steam = new QLineEdit(&dialog); steam->setObjectName("settingsSteam");
+    advancedForm->addRow("umu launcher", pathField(umu, &dialog, false, "Select umu-run"));
+    advancedForm->addRow("Steam executable", pathField(steam, &dialog, false, "Select Steam"));
+    auto presetsHeading = new QLabel("Library presets", &dialog); presetsHeading->setProperty("settingsHeading", true); advancedPage->addWidget(presetsHeading);
+    auto presetActions = new QHBoxLayout; presetActions->setSpacing(10);
+    auto exportLibrary = new QPushButton("Export library preset…", &dialog); exportLibrary->setObjectName("exportLibraryPreset");
+    exportLibrary->setToolTip("Export saved library defaults. Pending edits are not exported.");
+    auto importLibrary = new QPushButton("Import library preset…", &dialog); importLibrary->setObjectName("importLibraryPreset");
+    importLibrary->setToolTip("Load a preset into this form. Save Settings to keep it.");
+    presetActions->addWidget(exportLibrary); presetActions->addWidget(importLibrary); presetActions->addStretch(); advancedPage->addLayout(presetActions);
+    auto migrate = new QPushButton("Migrate legacy runtime…", &dialog); migrate->setObjectName("migrateLegacyRuntime");
+    migrate->setToolTip("Copy and verify the legacy umu runtime inside Games, keeping the original.");
+    advancedPage->addWidget(migrate, 0, Qt::AlignLeft); advancedPage->addStretch();
+
+    auto error = new QLabel(&dialog); error->setObjectName("settingsError"); error->setTextFormat(Qt::PlainText); error->setWordWrap(true); error->hide(); layout->addWidget(error);
+    const auto showError = [&](const QString &text) { error->setText(text); error->show(); };
+    auto buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog); buttons->setObjectName("settingsButtons");
+    buttons->button(QDialogButtonBox::Save)->setObjectName("settingsSave"); layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    QString selectedRoot = rootPath_;
+    std::unique_ptr<Library> selectedOwner;
+    Library *selected = rootAvailable() ? library_.get() : nullptr;
+    QJsonObject baseline; SaveServerConfig existingServer;
+    bool managerPinChosen = false, changingRoot = false, saving = false;
+    const auto runnerValue = [&] { return runner->currentText().trimmed() == "Automatic" ? QString() : runnerChoice(runner); };
+    const auto chooseRunner = [&](const QString &value) {
+        if (value.isEmpty()) runner->setCurrentIndex(0); else setRunnerChoice(runner, value);
+    };
+    connect(runner->lineEdit(), &QLineEdit::editingFinished, &dialog, [&] {
+        if (runner->currentText().trimmed().isEmpty()) chooseRunner({});
+    });
+    const auto fields = [&] {
+        return QJsonObject{{"backend", backend->currentData().toString()}, {"runner", runnerValue()}, {"umu", umu->text()},
+                           {"steam", steam->text()}, {"default_recipe", defaultRecipe->currentData().toString()}};
+    };
+    const auto serverFieldsValue = [&] {
+        return SaveServerConfig{serverEnabled->isChecked(), QUrl(serverUrl->text().trimmed()), serverToken->text().toLatin1(), existingServer.serverId};
+    };
+    const auto differentServer = [](const SaveServerConfig &a, const SaveServerConfig &b) {
+        return a.enabled != b.enabled || a.url != b.url || a.token != b.token;
+    };
+    const auto dirty = [&] {
+        const auto values = fields();
+        for (auto it = values.begin(); it != values.end(); ++it) if (baseline[it.key()] != it.value()) return true;
+        return managerPinChosen || differentServer(serverFieldsValue(), existingServer);
+    };
+    const auto updateActions = [&] {
+        const bool active = selected && library_ && selectedRoot == library_->root() && rootAvailable();
+        for (auto button : {editRecipes, devicesButton, protonManager, getUmu, migrate}) button->setEnabled(active);
+        exportLibrary->setEnabled(selected != nullptr); importLibrary->setEnabled(selected != nullptr);
+        migrate->setVisible(selected && !selected->managedRuntimeStorage());
+        libraryHint->setText(active ? QString() : selectedRoot == rootPath_ && !selected ?
+            "Reconnect your Games library or choose another folder." : "Save to open this library before managing recipes, devices or tools.");
+        libraryHint->setVisible(!active);
+    };
+    const auto loadForm = [&](QJsonObject settings, const SaveServerConfig &server) {
+        settings.remove("schema"); baseline = settings; existingServer = server;
+        const QSignalBlocker blockRunner(runner), blockRecipe(defaultRecipe);
+        defaultRecipe->clear();
+        if (selected) {
+            for (const auto &item : loadRecipes(selectedRoot)) if (item.tier == "general") defaultRecipe->addItem(item.name, item.id);
+        } else { defaultRecipe->addItem("Visual Novel", "general-vn"); defaultRecipe->addItem("Game", "general-game"); }
+        defaultRecipe->setCurrentIndex(defaultRecipe->findData(settings["default_recipe"].toString()));
+        backend->setCurrentIndex(backend->findData(settings["backend"].toString()));
+        runner->clear(); runner->addItem("Automatic", QString());
+        if (selected) for (const auto &path : installedRunners(selectedRoot)) setRunnerChoice(runner, path);
+        runner->addItems({"ge-proton-latest", "proton-latest", "proton-experimental"}); chooseRunner(settings["runner"].toString());
+        runner->setToolTip(settings["runner"].toString());
+        umu->setText(settings["umu"].toString()); steam->setText(settings["steam"].toString());
+        serverEnabled->setChecked(server.enabled); serverFields->setVisible(server.enabled);
+        serverUrl->setText(server.url.toString()); serverToken->setText(QString::fromLatin1(server.token));
+        managerPinChosen = false; error->hide(); updateActions();
+    };
+    const auto commitEdits = [&] {
+        const SettingsFlagGuard guard(saving);
+        if (!selected && selectedRoot == rootPath_)
+            throw std::runtime_error("Reconnect your Games library or choose another Games folder.");
+        if (selected && !existingSetupLibrary(selectedRoot))
+            throw std::runtime_error("Your Games library is unavailable. Reconnect it before saving.");
+        const auto values = fields();
+        if (defaultRecipe->currentIndex() < 0) { tabs->setCurrentIndex(0); throw std::runtime_error("Choose an available default recipe."); }
+        // Keep authoritative JSON changes to fields the user did not edit here.
+        auto desired = selected ? selected->settings() : baseline;
+        for (auto it = values.begin(); it != values.end(); ++it) if (baseline[it.key()] != it.value()) desired[it.key()] = it.value();
+        validateLibrarySettings(desired);
+        auto configured = serverFieldsValue();
+        const auto latestServer = selected ? loadSaveServerConfig(*selected) : SaveServerConfig{};
+        if (!differentServer(configured, existingServer)) configured = latestServer;
+        else if (differentServer(latestServer, existingServer) || latestServer.serverId != existingServer.serverId)
+            throw std::runtime_error("Save server settings changed outside this window. Reopen Settings before changing them.");
+        const bool serverChanged = differentServer(configured, latestServer);
+        if (serverChanged && selected) for (const auto &game : selected->games())
+            if (selected->busy(game.id)) throw std::runtime_error("Wait until active games close before changing save server settings.");
+        if (serverChanged && configured.enabled) {
+            tabs->setCurrentIndex(1);
+            const auto url = configured.url; const auto token = configured.token;
+            auto check = std::async(std::launch::async, [url, token] { SaveServerClient client(url, token); return client.identity(); });
+            RemovalProgress progress(&dialog); progress.setWindowTitle("Checking save server");
+            auto progressLayout = new QVBoxLayout(&progress); progressLayout->addWidget(new QLabel("Checking the server identity and access token…", &progress));
+            QTimer poll; poll.setInterval(60);
+            connect(&poll, &QTimer::timeout, &progress, [&] { if (check.wait_for(std::chrono::seconds(0)) == std::future_status::ready) progress.accept(); });
+            poll.start(); progress.exec(); poll.stop(); const auto identity = check.get();
+            if (configured.url == latestServer.url && !latestServer.serverId.isEmpty() && latestServer.serverId != identity)
+                throw std::runtime_error("The save server identity changed. Check the server before saving.");
+            configured.serverId = identity;
         }
+        if (!selected) { selectedOwner = prepareSetupLibrary(selectedRoot, desired["default_recipe"].toString()); selected = selectedOwner.get(); }
+        const auto before = selected->settings();
+        if (managerPinChosen || desired["runner"] != before["runner"]) syncGeProvisioningPolicy(*selected, desired["runner"].toString());
+        if (desired != before) selected->setSettings(desired);
+        try { if (serverChanged) saveSaveServerConfig(*selected, configured); }
+        catch (...) {
+            if (desired != before && selected->settings() == desired) selected->setSettings(before);
+            throw;
+        }
+        loadForm(desired, configured);
+        if (serverChanged) {
+            for (const auto &game : selected->games()) {
+                const auto state = selected->status(game);
+                if (configured.enabled && state == "Ready") {
+                    try { if (!loadSaveConfig(*selected, game.id).mappings.isEmpty()) selected->recordStatus(game.id, "Sync pending", "Checking this game's saves with the server."); }
+                    catch (const std::exception &) {}
+                } else if (!configured.enabled && (state == "Sync pending" || state == "Save conflict"))
+                    selected->recordStatus(game.id, "Ready", "Automatic server sync is off. Local save history remains available.");
+            }
+            if (library_ && selectedRoot == library_->root()) {
+                serverRetryFailures_.clear(); serverNextRetry_.clear();
+                if (configured.enabled) QTimer::singleShot(0, this, [this] { retryPendingServerSaves(); });
+            }
+        }
+    };
+    const auto selectFolder = [&]() -> bool {
+        if (changingRoot || saving) return false;
+        const SettingsFlagGuard guard(changingRoot);
+        const auto path = setupLibraryPath(folderField->text());
+        if (path == selectedRoot) return true;
+        if (!pendingLaunch_.isEmpty()) throw std::runtime_error("Wait until this launch finishes before switching libraries.");
+        if ((QFileInfo(path).exists() || QFileInfo(path).isSymLink()) && !QFileInfo(path).isDir()) throw std::runtime_error("Choose a folder for your games.");
+        std::unique_ptr<Library> next; Library *target = nullptr;
+        if (library_ && path == library_->root()) {
+            if (!existingSetupLibrary(path)) throw std::runtime_error("Your Games library is unavailable. Reconnect it before switching back.");
+            target = library_.get();
+        }
+        else if (existingSetupLibrary(path)) { next = std::make_unique<Library>(path); target = next.get(); }
+        auto targetSettings = target ? target->settings() : defaultLibrarySettings();
+        auto targetServer = target ? loadSaveServerConfig(*target) : SaveServerConfig{};
+        if (dirty()) {
+            QMessageBox prompt(QMessageBox::Question, "Switch Games folder", "Save changes to “" + QFileInfo(selectedRoot).fileName() + "” before switching libraries?",
+                               QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, &dialog);
+            prompt.setObjectName("settingsSwitchPrompt"); prompt.setTextFormat(Qt::PlainText); prompt.setDefaultButton(QMessageBox::Cancel);
+            const auto answer = prompt.exec();
+            if (answer == QMessageBox::Cancel) { folderField->setText(selectedRoot); return false; }
+            if (answer == QMessageBox::Save) commitEdits();
+        }
+        // Form selection is pending until Save opens the selected library.
+        selectedOwner = std::move(next); selected = target; selectedRoot = path; folderField->setText(path);
+        loadForm(targetSettings, targetServer); return true;
+    };
+    const auto activeOperation = [&] {
+        if (!selectFolder()) return false;
+        if (selected && library_ && selectedRoot == library_->root() && rootAvailable()) return true;
+        showError("Save the Games folder change before managing this library."); return false;
+    };
+    try { loadForm(initialSettings, initialServer); }
+    catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); }
+    connect(folderField, &QLineEdit::editingFinished, &dialog, [&] {
+        QTimer::singleShot(0, &dialog, [&] { if (changingRoot || saving) return; try { selectFolder(); } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); } });
     });
-    form->addRow("umu launcher", pathField(umu, &dialog, false, "Select umu-run"));
-    auto getUmu = new QPushButton("Get umu…", &dialog); getUmu->setObjectName("getUmuSettings"); form->addRow(getUmu);
+    connect(folderRow->findChild<QPushButton *>(), &QPushButton::clicked, &dialog, [&] {
+        try { selectFolder(); } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); }
+    });
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        try {
+            if (!selectFolder()) return;
+            commitEdits();
+            if (!library_ || selectedRoot != library_->root()) openRoot(selectedRoot, false);
+            else refresh();
+            dialog.accept();
+        } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); }
+    });
+    connect(editRecipes, &QPushButton::clicked, &dialog, [&] {
+        try { if (!activeOperation()) return; } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); return; }
+        const auto chosen = defaultRecipe->currentData(); recipes(); defaultRecipe->clear();
+        try { for (const auto &item : loadRecipes(selectedRoot)) if (item.tier == "general") defaultRecipe->addItem(item.name, item.id); }
+        catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); }
+        defaultRecipe->setCurrentIndex(defaultRecipe->findData(chosen));
+    });
+    connect(devicesButton, &QPushButton::clicked, &dialog, [&] {
+        try { if (activeOperation()) devices(); } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); }
+    });
+    connect(protonManager, &QPushButton::clicked, &dialog, [&] {
+        try { if (!activeOperation()) return; } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); return; }
+        const auto choice = manageProton(&dialog, *library_, *geUpdates_, runnerValue());
+        if (!choice.isEmpty()) { chooseRunner(choice); managerPinChosen = true; }
+    });
     connect(getUmu, &QPushButton::clicked, &dialog, [&] {
-        const auto installed = provisionUmu(&dialog, folderField->text());
-        if (!installed.isEmpty()) umu->setText(installed);
+        try { if (!activeOperation()) return; } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); return; }
+        const auto installed = provisionUmu(&dialog, selectedRoot); if (!installed.isEmpty()) umu->setText(installed);
     });
-    form->addRow("Steam executable", pathField(steam, &dialog, false, "Select Steam")); body->addLayout(form);
-    SaveServerConfig existingServer;
-    try { if (library_) existingServer = loadSaveServerConfig(*library_); }
-    catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }
-    auto serverEnabled = new QCheckBox("Automatically sync saves with my server", &dialog);
-    serverEnabled->setObjectName("saveServerEnabled"); serverEnabled->setChecked(existingServer.enabled);
-    body->addWidget(serverEnabled);
-    auto serverForm = new QFormLayout;
-    auto serverUrl = new QLineEdit(existingServer.url.toString(), &dialog);
-    serverUrl->setObjectName("saveServerUrl"); serverUrl->setPlaceholderText("https://my-save-server.example");
-    auto serverToken = new QLineEdit(QString::fromLatin1(existingServer.token), &dialog);
-    serverToken->setObjectName("saveServerToken"); serverToken->setEchoMode(QLineEdit::Password);
-    serverForm->addRow("Server address", serverUrl); serverForm->addRow("Access token", serverToken);
-    body->addLayout(serverForm);
-    auto serverNote = new QLabel("When enabled, Play checks this server and uploads changed saves. Offline Play remains available. Peer save replacement is available after turning server sync off.", &dialog);
-    serverNote->setWordWrap(true); body->addWidget(serverNote);
-    if (library_ && !library_->managedRuntimeStorage()) {
-        auto migrate = new QPushButton("Migrate legacy umu runtime into Games…", &dialog);
-        migrate->setObjectName("migrateLegacyRuntime"); body->addWidget(migrate);
+    connect(exportLibrary, &QPushButton::clicked, &dialog, [&] {
+        try {
+            if (!selectFolder() || !selected) return;
+            const auto id = askPresetId(&dialog, "Export library preset", "my-library-defaults"); if (id.isEmpty()) return;
+            QStringList omissions; const auto document = libraryPresetDocument(selected->settings(), id, selectedRoot, &omissions);
+            const auto path = QFileDialog::getSaveFileName(&dialog, "Export library preset", id + ".json", "JSON files (*.json)"); if (path.isEmpty()) return;
+            QSaveFile file(path); const auto bytes = QJsonDocument(document).toJson(QJsonDocument::Indented);
+            if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) throw std::runtime_error("Could not write library preset.");
+            QMessageBox::information(&dialog, "Preset exported", omissions.isEmpty() ? "Library preset exported." : "Library preset exported.\n" + omissions.join('\n'));
+        } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); }
+    });
+    connect(importLibrary, &QPushButton::clicked, &dialog, [&] {
+        try {
+            if (!selectFolder() || !selected) return;
+            const auto path = QFileDialog::getOpenFileName(&dialog, "Import library preset", {}, "JSON files (*.json)"); if (path.isEmpty()) return;
+            QFile file(path); if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("Could not read library preset.");
+            const auto proposed = applyLibraryPreset(selected->settings(), parseLibraryPreset(file.read(64 * 1024 + 1)), selectedRoot);
+            if (QMessageBox::question(&dialog, "Load library preset?", "Load this preset into Settings? Save to keep the changes.") != QMessageBox::Yes) return;
+            backend->setCurrentIndex(backend->findData(proposed["backend"].toString())); chooseRunner(proposed["runner"].toString());
+            defaultRecipe->setCurrentIndex(defaultRecipe->findData(proposed["default_recipe"].toString()));
+        } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); }
+    });
         connect(migrate, &QPushButton::clicked, &dialog, [&, this] {
+            try { if (!activeOperation()) return; } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); return; }
             const auto source = QFileDialog::getExistingDirectory(&dialog, "Choose the existing umu runtime folder",
                                                                    legacyUmuRuntimePath());
             if (source.isEmpty()) return;
@@ -155,88 +350,10 @@ void Window::settings() {
                 catch (const std::exception &e) { issue = QString::fromUtf8(e.what()); }
             }
             worker.join();
-            if (succeeded) { migrate->setEnabled(false); message("Legacy umu runtime verified inside Games. The original remains available to other libraries."); }
+            if (succeeded) { migrate->hide(); message("Legacy umu runtime verified inside Games. The original remains available to other libraries."); }
             else if (finished) QMessageBox::warning(&dialog, "Runtime migration", issue);
         });
-    }
-    auto devicesButton = new QPushButton("Devices and pairing…", &dialog);
-    devicesButton->setObjectName("devicesSettings"); devicesButton->setEnabled(bool(library_));
-    connect(devicesButton, &QPushButton::clicked, &dialog, [this] { devices(); });
-    body->addWidget(devicesButton);
-    auto note = new QLabel("Recipes define game settings. Library Proton and umu choices are used when the recipe leaves those selectors blank; Manage can override them per game.\n\nProton Manager installs and removes GE builds. Choose the library default above. Get umu installs the launcher for this library. Manage → Add to Steam creates a shortcut to Novelty's existing launch path.", &dialog); note->setWordWrap(true); body->addWidget(note);
-    scroll->setWidget(content); layout->addWidget(scroll, 1);
-    auto buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog); layout->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept); connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (dialog.exec() != QDialog::Accepted) return;
-    try {
-        const auto folder = folderField->text().trimmed();
-        if (folder.isEmpty()) throw std::runtime_error("Choose a Games folder.");
-        const bool changedRoot = !library_ || canonicalPath(folder) != library_->root();
-        if (changedRoot) {
-            if (!pendingLaunch_.isEmpty()) throw std::runtime_error("Wait until this launch finishes before switching libraries.");
-            openRoot(folder);
-        }
-        s["backend"] = backend->currentData().toString(); s["runner"] = runnerChoice(runner);
-        if (!changedRoot) {
-            if (defaultRecipe->currentIndex() < 0) throw std::runtime_error("Choose an available default recipe.");
-            s["default_recipe"] = defaultRecipe->currentData().toString();
-        }
-        s["umu"] = umu->text(); s["steam"] = steam->text();
-        if (!changedRoot) {
-            SaveServerConfig configured;
-            configured.enabled = serverEnabled->isChecked();
-            configured.url = QUrl(serverUrl->text().trimmed());
-            configured.token = serverToken->text().toLatin1();
-            configured.serverId = existingServer.serverId;
-            const bool serverChanged = configured.enabled != existingServer.enabled ||
-                configured.url != existingServer.url || configured.token != existingServer.token;
-            if (serverChanged) {
-                for (const auto &running : library_->games())
-                    if (library_->busy(running.id))
-                        throw std::runtime_error("Wait until active games close before changing save server settings.");
-            }
-            if (serverChanged && configured.enabled) {
-                const auto url = configured.url;
-                const auto token = configured.token;
-                auto check = std::async(std::launch::async, [url, token] {
-                    SaveServerClient client(url, token); return client.identity();
-                });
-                RemovalProgress progress(this); progress.setWindowTitle("Checking save server");
-                auto progressLayout = new QVBoxLayout(&progress);
-                progressLayout->addWidget(new QLabel("Checking the server identity and access token…", &progress));
-                QTimer poll; poll.setInterval(60);
-                connect(&poll, &QTimer::timeout, &progress, [&] {
-                    if (check.wait_for(std::chrono::seconds(0)) == std::future_status::ready) progress.accept();
-                });
-                poll.start(); progress.exec(); poll.stop();
-                configured.serverId = check.get();
-            }
-            if (serverChanged) {
-                saveSaveServerConfig(*library_, configured);
-                for (const auto &game : library_->games()) {
-                    const auto state = library_->status(game);
-                    if (configured.enabled && state == "Ready") {
-                        try {
-                            if (!loadSaveConfig(*library_, game.id).mappings.isEmpty())
-                                library_->recordStatus(game.id, "Sync pending", "Checking this game's saves with the server.");
-                        } catch (const std::exception &) { /* Save settings remain visible in Manage. */ }
-                    }
-                    else if (!configured.enabled && (state == "Sync pending" || state == "Save conflict"))
-                        library_->recordStatus(game.id, "Ready", "Automatic server sync is off. Local save history remains available.");
-                }
-                serverRetryFailures_.clear(); serverNextRetry_.clear();
-                if (configured.enabled) QTimer::singleShot(0, this, [this] { retryPendingServerSaves(); });
-            }
-        }
-        // A selected Games folder owns its own defaults. Switching to a copied
-        // library must retain its relocated runner and umu paths.
-        if (!changedRoot) {
-            if (managerPinChosen || s["runner"] != library_->settings()["runner"])
-                syncGeProvisioningPolicy(*library_, s["runner"].toString());
-            library_->setSettings(s);
-        }
-        refresh();
-    } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }
+    dialog.exec();
 }
 void Window::recipes() {
     if (!library_) return;

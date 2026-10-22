@@ -282,8 +282,8 @@ Recipe parseRecipe(const QByteArray &json, const QString &path, const QString &t
         QCryptographicHash::hash(QJsonDocument(object).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex(),
         object["inherits"].toString(), settings.contains("runner")};
 }
-QList<Recipe> loadRecipes(const QString &libraryRoot) {
-    ensureRecipeCatalog(libraryRoot);
+QList<Recipe> loadRecipes(const QString &libraryRoot, bool initializeCatalog) {
+    if (initializeCatalog) ensureRecipeCatalog(libraryRoot);
     QList<Recipe> recipes;
     for (const auto &tier : {"general", "games"}) {
         const auto directory = recipeRoot(libraryRoot) + '/' + tier;
