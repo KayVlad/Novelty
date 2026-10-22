@@ -114,7 +114,7 @@ int main(int argc, char **argv) {
         const auto runner = temporary.path() + "/runner";
         touch(runner + "/proton");
         const auto umu = temporary.path() + "/umu";
-        touch(umu, "#!/bin/sh\nif [ \"$2\" = \"/c\" ]; then case \"$PROTONPATH:$WINEPREFIX\" in *GE-Proton11-7*runtime-probe-*) mkdir -p \"$UMU_FOLDERS_PATH/umu/steamrt4\"; touch \"$UMU_FOLDERS_PATH/preflight-invoked\" \"$UMU_FOLDERS_PATH/umu/steamrt4/.installed.ok\" \"$UMU_FOLDERS_PATH/umu/steamrt4/_v2-entry-point\";; esac; mkdir -p \"$WINEPREFIX/drive_c/windows/system32\"; touch \"$WINEPREFIX/system.reg\" \"$WINEPREFIX/drive_c/windows/system32/winecfg.exe\" \"$WINEPREFIX/drive_c/windows/regedit.exe\"; exit 0; fi\nif [ -e \"$WINEPREFIX/dosdevices/n:\" ]; then touch \"$WINEPREFIX/dosdevices/n:/First.exe\" \"$WINEPREFIX/dosdevices/n:/Second.exe\"; else touch \"$WINEPREFIX/played\"; fi\n");
+        touch(umu, "#!/bin/sh\nif [ \"$2\" = \"/c\" ]; then case \"$PROTONPATH:$WINEPREFIX\" in *GE-Proton11-7*runtime-probe-*) mkdir -p \"$UMU_FOLDERS_PATH/umu/steamrt4\"; touch \"$UMU_FOLDERS_PATH/preflight-invoked\" \"$UMU_FOLDERS_PATH/umu/steamrt4/.installed.ok\" \"$UMU_FOLDERS_PATH/umu/steamrt4/_v2-entry-point\";; esac; mkdir -p \"$WINEPREFIX/drive_c/windows/system32\"; touch \"$WINEPREFIX/system.reg\" \"$WINEPREFIX/drive_c/windows/system32/winecfg.exe\" \"$WINEPREFIX/drive_c/windows/regedit.exe\"; exit 0; fi\nif [ \"${1##*/}\" = setup.exe ]; then touch \"$WINEPREFIX/dosdevices/n:/First.exe\" \"$WINEPREFIX/dosdevices/n:/Second.exe\"; else touch \"$WINEPREFIX/played\"; fi\n");
         QFile::setPermissions(umu, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         Library library(root); library.setSettings({{"umu", umu}, {"runner", runner}});
         Window window(root, argv[1], QUrl("http://127.0.0.1:1/kana/")); window.show();
@@ -202,7 +202,7 @@ int main(int argc, char **argv) {
         if (!QFileInfo::exists(library.prefix(pending.id) + "/played")) {
             const auto status = readJson(library.gamePath(pending.id, "status.json"));
             throw std::runtime_error(("First Play did not continue after executable selection: " +
-                status["message"].toString() + " (state=" + status["state"].toString() + ")").toStdString());
+                status["message"].toString() + " (state=" + status["state"].toString() + ") " + window.findChild<QLabel *>("libraryNotice")->text()).toStdString());
         }
         while (firstPlayDeadline.elapsed() < 12000 &&
                (library.busy(pending.id) ||
@@ -597,10 +597,8 @@ int main(int argc, char **argv) {
             QTimer::singleShot(0, &nativeWindow, [&] {
                 auto dialog = nativeWindow.findChild<QDialog *>("addGameDialog");
                 auto folder = nativeWindow.findChild<QLineEdit *>("addGameFolder");
-                auto mode = nativeWindow.findChild<QCheckBox *>("addGameNativeMode");
-                auto executable = nativeWindow.findChild<QLineEdit *>("addGameNativeExecutable");
-                if (!dialog || !folder || !mode || !executable) return;
-                folder->setText(nativeSource); mode->setChecked(true); executable->setText(nativeExecutable);
+                if (!dialog || !folder) return;
+                folder->setText(nativeSource);
                 dialog->findChild<QPushButton *>("addGameSubmit")->click(); submitted = true;
             });
             nativeWindow.addGame();
@@ -608,7 +606,7 @@ int main(int argc, char **argv) {
             const auto added = nativeLibrary.games();
             require(submitted && added.size() == 1 && added.first().backend == "native" &&
                     added.first().executable == nativeRoot + "/Native UI source/start",
-                    "Add game offers and saves an explicit native executable choice");
+                    "Add game infers the native executable without additional input");
         }
         std::printf("Executable UI flow passed\n");
     } catch (const std::exception &error) {

@@ -24,6 +24,8 @@
 #include <QtWidgets/qmenu.h>
 #include <QtWidgets/qfiledialog.h>
 #include <QtWidgets/qheaderview.h>
+#include <QtWidgets/qscrollarea.h>
+#include <QtWidgets/qscrollbar.h>
 #include <QtCore/qdir.h>
 #include <QtCore/qfile.h>
 #include <QtCore/qfileinfo.h>
@@ -51,6 +53,64 @@ bool waitFor(const std::function<bool()> &check, int limit = 7000) {
     QElapsedTimer clock; clock.start();
     while (clock.elapsed() < limit) { QCoreApplication::processEvents(); if (check()) return true; QThread::msleep(10); }
     return false;
+}
+QString inspectManageLayout(QDialog *dialog) {
+    auto tabs = dialog->findChild<QTabWidget *>("manageTabs");
+    const QStringList titles{"Overview", "Setup", "Playtime", "Saves", "Compatibility", "Advanced", "Diagnostics"};
+    if (!tabs || tabs->count() != titles.size()) return "Manage must have seven tabs";
+    for (int i = 0; i < titles.size(); ++i) if (tabs->tabText(i) != titles[i]) return "Manage tab order changed";
+    const QList<QStringList> controls{
+        {"editMetadataButton", "manageTitle", "manageStatus"},
+        {"gameName", "matchingRecipes", "applyMatchedRecipe", "gameExecutable", "gameWorkingDirectory", "relinkFolderButton", "addToSteamButton", "runExtraButton"},
+        {"statisticsTotal", "statisticsOpened", "statisticsFirstPlay", "statisticsLastPlayed", "statisticsCount", "statisticsHistory", "playtimeChart", "playtimeHeatmap"},
+        {"saveLocation", "saveLocationCandidates", "saveSnapshots", "restoreSaveSnapshot", "syncSavesFromPeer", "undoPeerSaveTransfer", "resolveServerSaves", "serverGameKey"},
+        {"gameBackend", "gameRunner", "gameLocale", "requestedWinetricks", "effectiveSetup", "prepareGameButton"},
+        {"gameArguments", "gameEnvironment", "gameUmuLauncher", "gameUmuGameId", "gameStore", "gameSteamId", "winecfgButton", "regeditButton", "exportGameRecipe", "debugLaunchButton"},
+        {"launchLog", "exportDiagnosticButton", "manageError"}
+    };
+    for (int i = 0; i < controls.size(); ++i) for (const auto &name : controls[i]) {
+        const auto control = dialog->findChild<QWidget *>(name);
+        if (!control || !tabs->widget(i)->isAncestorOf(control)) return name + " is missing from " + titles[i];
+    }
+    if (tabs->isAncestorOf(dialog->findChild<QPushButton *>("removeGameButton"))) return "Removal must remain separate from tabs";
+    tabs->setCurrentIndex(1);
+    auto options = dialog->findChild<QToolButton *>("setupOptions");
+    auto cwd = dialog->findChild<QLineEdit *>("gameWorkingDirectory");
+    auto relink = dialog->findChild<QPushButton *>("relinkFolderButton");
+    if (!options || cwd->isVisible() || relink->isVisible()) return "Working directory and Relink should start collapsed";
+    options->click(); QCoreApplication::processEvents();
+    if (!cwd->isVisible() || !relink->isVisible()) return "Additional options did not expose working directory and Relink";
+    if (dialog->findChild<QPushButton *>("openProtonManager")) return "Proton Manager shortcut should be in Settings only";
+    const auto preview = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
+    if (!preview.isEmpty() && !dialog->grab().save(preview + "/manage-a-setup-options.png")) return "Cannot save expanded Setup preview";
+    options->click();
+    for (const auto size : {QSize(860, 650), QSize(760, 560)}) {
+        dialog->resize(size);
+        for (int i = 0; i < tabs->count(); ++i) {
+            tabs->setCurrentIndex(i); QCoreApplication::processEvents();
+            auto scroll = qobject_cast<QScrollArea *>(tabs->widget(i));
+            if (!scroll || scroll->horizontalScrollBar()->maximum() > 0 || dialog->size() != size)
+                return titles[i] + " cannot fit the supported Manage size";
+            scroll->verticalScrollBar()->setValue(0); QCoreApplication::processEvents();
+            if (!preview.isEmpty()) {
+                const auto path = preview + "/manage-a-" + titles[i].toLower() + (size.width() == 760 ? "-small" : "");
+                if (!dialog->grab().save(path + ".png")) return "Cannot save Manage preview";
+                if (scroll->verticalScrollBar()->maximum() > 0) {
+                    scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum()); QCoreApplication::processEvents();
+                    if (!dialog->grab().save(path + "-bottom.png")) return "Cannot save scrolled Manage preview";
+                    scroll->verticalScrollBar()->setValue(0);
+                }
+            }
+        }
+    }
+    dialog->resize(860, 650); tabs->setCurrentIndex(0);
+    auto metadata = dialog->findChild<QDialog *>("metadataDialog");
+    if (!metadata || metadata->isVisible()) return "Metadata editor should start closed";
+    dialog->findChild<QPushButton *>("editMetadataButton")->click(); QCoreApplication::processEvents();
+    if (!metadata->isVisible() || !metadata->findChild<QPushButton *>("metadataSearch")->isVisible()) return "Overview cannot open metadata editing";
+    metadata->findChild<QPushButton *>("closeMetadataButton")->click();
+    if (metadata->isVisible() || !dialog->isVisible()) return "Closing metadata must return to Manage";
+    return {};
 }
 class MetadataFixture : public QTcpServer {
 public:
@@ -153,6 +213,7 @@ int main(int argc, char **argv) {
             QTimer::singleShot(0, &window, [&] { auto dialog = window.findChild<QDialog *>("manageDialog"); if (!dialog) listManageError = "List Manage did not open"; else dialog->reject(); });
             auto listManage = table->findChild<QAction *>("listManageAction");
             if (!listManage || !listManage->isEnabled()) throw std::runtime_error("List view lost Manage action");
+            if (!table->findChild<QAction *>("listOpenDirectoryAction") || !table->findChild<QAction *>("listOpenPrefixAction") || !table->findChild<QAction *>("listForceCloseAction")) throw std::runtime_error("List game directory and Force close actions missing");
             listManage->trigger(); if (!listManageError.isEmpty()) throw std::runtime_error(listManageError.toStdString());
             table->setCurrentIndex(table->model()->index(0, 2)); // Clicking a status cell still selects this game.
             gridButton->click(); QCoreApplication::processEvents();
@@ -216,6 +277,7 @@ int main(int argc, char **argv) {
                 if (!error.isEmpty() || addLib.games().size() != 1 || addLib.games().first().executable != addRoot + "/Existing game/game.exe" ||
                     QFileInfo::exists(external) || !QFileInfo::exists(addRoot + "/Existing game/game.exe"))
                     throw std::runtime_error("Folder move and scan UI failed");
+                auto installerSettings = addLib.settings(); installerSettings["default_recipe"] = "general-vn"; addLib.setSettings(installerSettings);
                 QTimer::singleShot(0, &window, [&] {
                     auto dialog = window.findChild<QDialog *>("addGameDialog");
                     auto tabs = window.findChild<QTabWidget *>("addGameTabs");
@@ -225,7 +287,7 @@ int main(int argc, char **argv) {
                     window.findChild<QLineEdit *>("addGameName")->setText("Installed story");
                     auto language = window.findChild<QComboBox *>("addGameInstallerLanguage");
                     if (!language || language->findData("ja_JP.UTF-8") < 0) { error = "Japanese installer option missing"; dialog->reject(); return; }
-                    language->setCurrentIndex(language->findData("ja_JP.UTF-8"));
+                    if (language->currentData().toString() != "ja_JP.UTF-8") { error = "Installer did not inherit the default recipe locale"; dialog->reject(); return; }
                     const auto preview = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
                     if (!preview.isEmpty()) { QCoreApplication::processEvents(); dialog->grab().save(preview + "/add-installer.png"); }
                     window.findChild<QPushButton *>("addGameSubmit")->click();
@@ -289,6 +351,7 @@ int main(int argc, char **argv) {
             QCoreApplication::processEvents();
             auto menu = window.findChild<QMenu *>("cardMenu");
             if (!menu || !menu->isVisible() || !menu->findChild<QAction *>("cardDeleteAction")) throw std::runtime_error("Card menu missing Manage/Delete");
+            if (!menu->findChild<QAction *>("cardOpenDirectoryAction") || !menu->findChild<QAction *>("cardOpenPrefixAction") || !menu->findChild<QAction *>("cardForceCloseAction")) throw std::runtime_error("Card game directory and Force close actions missing");
             auto cardManage = menu->findChild<QAction *>("cardManageAction"); menu->hide();
             QTimer::singleShot(0, &window, checkCardManage); cardManage->trigger(); menu->deleteLater();
             if (!cardManageError.isEmpty()) throw std::runtime_error(cardManageError.toStdString());
@@ -359,7 +422,11 @@ int main(int argc, char **argv) {
                         error = "Runtime controls are missing or obsolete profile controls remain";
                         if (dialog) dialog->reject(); return;
                     }
-                    for (int tab = 0; tab < tabs->count(); ++tab) if (tabs->tabText(tab) == "Runtime") tabs->setCurrentIndex(tab);
+                    if (pass == 0) {
+                        error = inspectManageLayout(dialog);
+                        if (!error.isEmpty()) { dialog->reject(); return; }
+                    }
+                    tabs->setCurrentIndex(4);
                     if (pass == 0) {
                         auto debug = window.findChild<QPushButton *>("debugLaunchButton");
                         auto exportButton = window.findChild<QPushButton *>("exportDiagnosticButton");
@@ -393,11 +460,16 @@ int main(int argc, char **argv) {
                     overrides["umu_launcher"] = fake; overrides["umu_game_id"] = "umu-custom"; overrides["store"] = "gog";
                     expected["recipe_overrides"] = overrides;
                 }
+                if (pass == 2) {
+                    auto overrides = expected["recipe_overrides"].toObject(); overrides["winetricks"] = QJsonArray{};
+                    overrides["umu_launcher"] = ""; overrides["umu_game_id"] = ""; overrides["store"] = "";
+                    expected["recipe_overrides"] = overrides;
+                }
                 if (profiles.game(g.id).json() != expected) throw std::runtime_error(("Runtime cancel/save changed unrelated settings or failed to persist (pass " +
                     QString::number(pass) + "): actual=" + QString::fromUtf8(QJsonDocument(profiles.game(g.id).json()).toJson(QJsonDocument::Compact)) +
                     " expected=" + QString::fromUtf8(QJsonDocument(expected).toJson(QJsonDocument::Compact))).toStdString());
             }
-            const auto afterRuntimeChoice = original;
+            const auto afterRuntimeChoice = profiles.game(g.id).json();
             QString toolError;
             QTimer::singleShot(0, &window, [&] {
                 auto action = window.findChild<QPushButton *>("winecfgButton");
@@ -442,8 +514,12 @@ int main(int argc, char **argv) {
         {
             const auto extraRoot = t.path() + "/Extra UI", patch = t.path() + "/Patches 日本語/patch.exe";
             file(extraRoot + "/Game/game.exe"); file(patch);
-            Library extras(extraRoot); extras.setSettings({{"umu", fake}}); extras.import(discover(extraRoot), t.path() + "/runner");
-            auto g = extras.games().first(); g.arguments = {"game-only"}; extras.save(g); g = extras.game(g.id);
+            const auto patchRunner = t.path() + "/patch-umu";
+            QFile originalRunner(fake); if (!originalRunner.open(QIODevice::ReadOnly)) throw std::runtime_error("Cannot read patch runner fixture");
+            file(patchRunner, originalRunner.readAll() + "printf '%s\\n' \"$HOST_LC_ALL\" \"$LANG\" > \"$WINEPREFIX/patch-locale\"\n");
+            QFile::setPermissions(patchRunner, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+            Library extras(extraRoot); extras.setSettings({{"umu", patchRunner}}); extras.import(discover(extraRoot), t.path() + "/runner");
+            auto g = extras.games().first(); g.arguments = {"game-only"}; g.locale = "ja_JP.UTF-8"; extras.save(g); g = extras.game(g.id);
             const auto original = g.json(); const auto prefix = extras.prefix(g.id); file(prefix + "/save.dat", "keep save");
             {
                 Window window(extraRoot, launcher); window.show(); QCoreApplication::processEvents();
@@ -458,15 +534,19 @@ int main(int argc, char **argv) {
                             auto exe = window.findChild<QLineEdit *>("extraExecutable");
                             auto cwd = window.findChild<QLineEdit *>("extraCwd");
                             auto arguments = window.findChild<QPlainTextEdit *>("extraArguments");
+                            auto locale = window.findChild<QComboBox *>("extraLocale");
                             auto run = window.findChild<QPushButton *>("confirmExtraLaunch");
-                            if (!dialog || !exe || !cwd || !arguments || !run) { error = "Extra launch fields missing"; if (dialog) dialog->reject(); return; }
+                            if (!dialog || !exe || !cwd || !arguments || !locale || !run) { error = "Extra launch fields missing"; if (dialog) dialog->reject(); return; }
+                            if (locale->currentIndex() != 0 || locale->currentText() != "Game default (ja_JP.UTF-8)") error = "Patch language did not default to saved game settings";
                             if (run->isEnabled()) error = "Empty executable accepted";
                             exe->setText(patch); cwd->setText("/missing/extra-cwd");
                             if (run->isEnabled()) error = "Missing working directory accepted";
                             cwd->setText(g.folder); arguments->setPlainText("argument with spaces\n--flag=value\n日本語");
                             if (!run->isEnabled()) error = "Valid one-time executable rejected";
                             const auto preview = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
-                            if (!confirm && !preview.isEmpty()) dialog->grab().save(preview + "/run-executable.png");
+                            if (!confirm && !preview.isEmpty()) dialog->grab().save(preview + "/apply-patch-default.png");
+                            locale->setCurrentIndex(locale->findData("en_US.UTF-8"));
+                            if (!confirm && !preview.isEmpty()) dialog->grab().save(preview + "/apply-patch-english.png");
                             if (!confirm || !error.isEmpty()) dialog->reject(); else run->click();
                         });
                         action->click();
@@ -487,8 +567,22 @@ int main(int argc, char **argv) {
             if (!paths.open(QIODevice::ReadOnly) || paths.readAll() != (patch + '\n' + g.folder + '\n').toUtf8())
                 throw std::runtime_error("Extra executable used saved game path/cwd");
             const auto operation = readJson(extras.gamePath(g.id, "extra-launch.json"));
-            if (operation["state"] != "complete" || operation["executable"] != patch || extras.game(g.id).json() != original)
+            if (operation["state"] != "complete" || operation["executable"] != patch || operation["locale"] != "en_US.UTF-8" || extras.game(g.id).json() != original)
                 throw std::runtime_error("Extra completion record missing or saved launch configuration changed");
+            QFile actualLocale(prefix + "/patch-locale");
+            if (!actualLocale.open(QIODevice::ReadOnly) || actualLocale.readAll() != "en_US.UTF-8\nen_US.UTF-8\n")
+                throw std::runtime_error("One-time patch language did not reach the detached backend");
+            actualLocale.close();
+            QProcess systemPatch; systemPatch.start(launcher, {"--root", extraRoot, "--run", g.id, "--extra-exe=" + patch, "--extra-locale="});
+            if (!systemPatch.waitForFinished(5000) || systemPatch.exitCode() != 0)
+                throw std::runtime_error("Explicit system patch locale was rejected by the supervisor");
+            const auto systemOperation = readJson(extras.gamePath(g.id, "extra-launch.json"));
+            const auto systemEnvironment = externalToolEnvironment();
+            if (!systemOperation["locale"].isString() || !systemOperation["locale"].toString().isEmpty() ||
+                !actualLocale.open(QIODevice::ReadOnly) || actualLocale.readAll() !=
+                    (systemEnvironment.value("HOST_LC_ALL") + '\n' + systemEnvironment.value("LANG") + '\n').toUtf8() ||
+                extras.game(g.id).json() != original)
+                throw std::runtime_error("Explicit system patch locale did not override saved Japanese settings safely");
             QFile save(prefix + "/save.dat"); if (!save.open(QIODevice::ReadOnly) || save.readAll() != "keep save") throw std::runtime_error("Extra UI orchestration changed saves");
         }
         {
@@ -650,15 +744,21 @@ int main(int argc, char **argv) {
             Window window(root, launcher); window.show();
             auto grid = window.findChild<QListView *>("gameGrid");
             const auto index = grid->currentIndex();
-            if (index.data(LaunchableRole).toBool() || index.data(ManageableRole).toBool() ||
+            if (index.data(LaunchableRole).toBool() || !index.data(ManageableRole).toBool() ||
                 !window.findChild<QLabel *>("gameStatus")->text().contains("Recovery required"))
                 throw std::runtime_error("Recovery barrier did not disable affected game actions");
             window.launch();
             if (!window.findChild<QLabel *>("libraryNotice")->text().contains("Restart"))
                 throw std::runtime_error("Recovery action did not explain restart requirement");
+            bool inspectedRecovery = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto dialog = window.findChild<QDialog *>("manageDialog");
+                inspectedRecovery = dialog && dialog->findChild<QLabel *>("manageEditingStatus")->text().contains("Restart") &&
+                    !dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->isEnabled();
+                if (dialog) dialog->reject();
+            });
             window.manage();
-            if (!window.findChild<QLabel *>("libraryNotice")->text().contains("Restart"))
-                throw std::runtime_error("Manage did not explain recovery barrier");
+            if (!inspectedRecovery) throw std::runtime_error("Manage did not safely expose recovery inspection");
             QFile::remove(marker); // Only this synthetic fixture record; never touch user state.
         }
         {
@@ -740,7 +840,7 @@ int main(int argc, char **argv) {
             Library recovery(recoveryRoot); recovery.import(discover(recoveryRoot), t.path() + "/runner");
             const auto g = recovery.games().first(); file(recovery.prefix(g.id) + "/save.dat", "keep my save");
             QProcess crash; crash.start(QString::fromLocal8Bit(argv[2]), {"remove", recoveryRoot, g.id, "prefix-staged"});
-            if (!crash.waitForFinished(3000) || crash.exitCode() != 88) throw std::runtime_error("Cannot create removal crash fixture");
+            if (!crash.waitForFinished(3000) || crash.exitCode() != 88) throw std::runtime_error(("Cannot create removal crash fixture: " + crash.errorString() + " / " + QString::fromUtf8(crash.readAllStandardError())).toStdString());
             Window window(recoveryRoot, launcher); window.show();
             auto grid = window.findChild<QListView *>("gameGrid");
             if (!waitFor([&] {
@@ -897,8 +997,11 @@ print(target)
                     if (elapsed.elapsed() > 5000) { error = "Metadata link timed out"; poll.stop(); dialog->reject(); return; }
                     if (phase == 0) {
                         auto tabs = dialog->findChild<QTabWidget *>("manageTabs");
-                        if (!tabs || tabs->tabText(1) != "Metadata") { error = "Metadata tab missing"; poll.stop(); dialog->reject(); return; }
-                        tabs->setCurrentIndex(1); dialog->findChild<QPushButton *>("metadataSearch")->click(); phase = 1;
+                        auto editor = dialog->findChild<QDialog *>("metadataDialog");
+                        if (!tabs || tabs->tabText(0) != "Overview" || !editor) { error = "Overview metadata editor missing"; poll.stop(); dialog->reject(); return; }
+                        dialog->findChild<QPushButton *>("editMetadataButton")->click();
+                        if (!editor->isVisible()) { error = "Metadata editor did not open"; poll.stop(); dialog->reject(); return; }
+                        dialog->findChild<QPushButton *>("metadataSearch")->click(); phase = 1;
                     } else if (phase == 1) {
                         auto results = dialog->findChild<QListWidget *>("metadataResults");
                         if (results && results->count()) { dialog->findChild<QPushButton *>("metadataLink")->click(); phase = 2; }
@@ -911,8 +1014,14 @@ print(target)
                             dialog->findChild<QPlainTextEdit *>("metadataDescription")->toPlainText() != "A story about choices.")
                             error = "Metadata detail fields are incomplete or unfiltered";
                         const auto preview = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
-                        if (!preview.isEmpty()) { QCoreApplication::processEvents(); dialog->grab().save(preview + "/manage-metadata.png"); }
-                        poll.stop(); dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+                        poll.stop();
+                        if (!preview.isEmpty()) { QCoreApplication::processEvents(); dialog->findChild<QDialog *>("metadataDialog")->grab().save(preview + "/manage-a-metadata.png"); }
+                        dialog->findChild<QPushButton *>("closeMetadataButton")->click();
+                        if (dialog->findChild<QLabel *>("manageDescription")->text() != "A story about choices." ||
+                            dialog->findChild<QLabel *>("manageTags")->text() != "Mystery" || !dialog->findChild<QLabel *>("manageCover")->isVisible())
+                            error = "Metadata changes did not update Overview";
+                        if (!preview.isEmpty()) { QCoreApplication::processEvents(); dialog->grab().save(preview + "/manage-a-overview-metadata.png"); }
+                        dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
                     }
                 });
                 poll.start(); window.manage(); poll.stop();
@@ -931,6 +1040,7 @@ print(target)
                 if (fixture.requests != 5) throw std::runtime_error("Startup fetched metadata without request");
                 QTimer::singleShot(0, &offline, [&] {
                     auto dialog = offline.findChild<QDialog *>("manageDialog");
+                    dialog->findChild<QPushButton *>("editMetadataButton")->click();
                     dialog->findChild<QPushButton *>("metadataUnlink")->click(); dialog->reject();
                 });
                 offline.manage();

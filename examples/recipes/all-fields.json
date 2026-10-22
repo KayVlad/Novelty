@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "id": "example-vn-all-fields",
+  "name": "Example VN — all fields",
+  "inherits": "general-vn",
+  "category": "visual_novel",
+  "match": {
+    "root": "game",
+    "all": [
+      { "type": "file", "path": "Game/Story.exe" },
+      { "type": "directory", "path": "Game/data" }
+    ],
+    "any": [
+      { "file": "edition.txt" },
+      { "directory": "Game/movie" },
+      { "file_glob": "Game/data/*.xp3" }
+    ]
+  },
+  "metadata": {
+    "vndb_id": "",
+    "release_id": ""
+  },
+  "evidence": {
+    "notes": "Illustrative template only, not a tested compatibility recipe. Replace the paths, identifiers and game-specific options before use."
+  },
+  "settings": {
+    "engine": "Kirikiri",
+    "executable": "Game/Story.exe",
+    "working_directory": "Game",
+    "runner": "ge-proton-latest",
+    "umu_launcher": "umu-latest",
+    "umu_game_id": "umu-default",
+    "store": "gog",
+    "steam_id": "",
+    "backend": "umu",
+    "ignore_executables": [
+      "*/unins*.exe",
+      "*/setup.exe",
+      "*/Config.exe"
+    ],
+    "saves": [
+      { "scope": "game", "path": "Game/savedata" }
+    ],
+    "save_candidates": [
+      { "scope": "game", "path": "Game/savedata" },
+      { "scope": "appdata", "path": "ExampleStudio/ExampleVN" },
+      { "scope": "documents", "path": "ExampleStudio/ExampleVN" },
+      { "scope": "prefix", "path": "drive_c/users/steamuser/AppData/Local/ExampleStudio/ExampleVN" }
+    ],
+    "arguments": [
+      "--windowed"
+    ],
+    "environment": {
+      "TZ": "Asia/Tokyo",
+      "WINEDLLOVERRIDES": "dinput8=n,b",
+      "DXVK_HUD": "0"
+    },
+    "locale": "ja_JP.UTF-8",
+    "winetricks": [
+      "corefonts"
+    ]
+  }
+}

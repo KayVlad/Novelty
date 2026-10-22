@@ -12,6 +12,8 @@
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qelapsedtimer.h>
 #include <QtCore/qthread.h>
+#include <QtSql/qsqldatabase.h>
+#include <QtSql/qsqlquery.h>
 #include <cstdio>
 #include <stdexcept>
 using namespace novelty;
@@ -30,6 +32,26 @@ QString label(Window &window, const char *name) {
     const auto field = window.findChild<QLabel *>(name);
     require(field, "missing playtime label"); return field->text();
 }
+void inspectPlaytime(Window &window, bool empty, bool unmeasured, const QString &name) {
+    bool okay = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto dialog = window.findChild<QDialog *>("manageDialog"); if (!dialog) return;
+        auto tabs = dialog->findChild<QTabWidget *>("manageTabs"); tabs->setCurrentIndex(2);
+        const auto chart = dialog->findChild<QWidget *>("playtimeChart");
+        const auto heatmap = dialog->findChild<QWidget *>("playtimeHeatmap");
+        const auto notice = dialog->findChild<QLabel *>("statisticsNotice");
+        const auto total = dialog->findChild<QLabel *>("statisticsTotal");
+        okay = chart && heatmap && notice && total && chart->isVisible() == (!empty && !unmeasured) && heatmap->isVisible() == chart->isVisible() &&
+            (empty ? notice->text().contains("No sessions") : unmeasured ? total->text() == "Unmeasured" : total->text() != "Unmeasured");
+        const auto directory = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
+        if (!directory.isEmpty()) for (const auto size : {QSize(860,650), QSize(760,560)}) {
+            dialog->resize(size); QCoreApplication::processEvents();
+            okay &= dialog->grab().save(directory + '/' + name + (size.width() == 760 ? "-small" : "") + ".png");
+        }
+        dialog->reject();
+    });
+    window.manage(); require(okay, "playtime empty/unmeasured/measured presentation incorrect");
+}
 }
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
@@ -47,6 +69,7 @@ int main(int argc, char **argv) {
             require(waitFor([&] { return label(window, "gameLastPlayed") == "Never"; }), "new game last played");
             require(label(window, "gameTimePlayed") == "0m" && label(window, "metadataPlaytime") == "12 hours", "actual/expected playtime are distinct");
             require(!window.findChild<QLabel *>("gameTimePlayed")->isVisible(), "unplayed game must hide time played");
+            inspectPlaytime(window, true, false, "manage-c-playtime-empty");
             window.launch();
             require(waitFor([&] { return readPlaytime(root, game.id).active; }), "GUI did not start a tracked session");
             require(waitFor([&] { return label(window, "gameLastPlayed") == "Today"; }), "last played does not update live");
@@ -77,6 +100,21 @@ int main(int argc, char **argv) {
                 }
             });
             reopened.manage(); require(inspected, "Manage statistics/history missing");
+            const auto stats = readPlaytime(root, game.id);
+            inspectPlaytime(reopened, false, stats.incompleteForeground && stats.foregroundMs == 0, "manage-c-playtime-unmeasured");
+        }
+        // A fully observed zero remains a measured zero; do not confuse it with missing tracking.
+        {
+            auto database = QSqlDatabase::addDatabase("QSQLITE", "presentation-fixture");
+            database.setDatabaseName(root + "/.novelty/library.sqlite"); require(database.open(), "open presentation fixture");
+            QSqlQuery query(database);
+            require(query.exec("UPDATE play_focus SET foreground_ms=0, observed_ms=(SELECT elapsed_ms FROM play_sessions WHERE play_sessions.session_id=play_focus.session_id)"), "measured zero fixture");
+            query.finish(); database.close();
+        }
+        QSqlDatabase::removeDatabase("presentation-fixture");
+        {
+            Window measured(root, QString::fromLocal8Bit(argv[1])); measured.show();
+            inspectPlaytime(measured, false, false, "manage-c-playtime-measured-zero");
         }
         {
             PlaytimeChart chart; chart.resize(700,300);

@@ -1,4 +1,6 @@
 #include "core.h"
+#include "runner_fixture.h"
+#include "setup.h"
 #include "devices.h"
 #include "lan_connection.h"
 #include "lan_saves.h"
@@ -123,6 +125,26 @@ int main(int argc, char **argv) {
         deck.import({inspect(temp.path() + "/deck/Game")}, {});
         desktop.import({inspect(temp.path() + "/desktop/Game")}, {});
         const auto deckGame = deck.games().first(), desktopGame = desktop.games().first();
+        const auto sourceRunner = temp.path() + "/source-proton";
+        QDir().mkpath(sourceRunner); QFile proton(sourceRunner + "/proton");
+        if (!proton.open(QIODevice::WriteOnly)) throw std::runtime_error("Cannot create source Proton fixture.");
+        proton.write("#!/bin/sh\nexit 0\n"); proton.close();
+        QFile::setPermissions(sourceRunner + "/proton", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        const auto sourceUmu = temp.path() + "/source-umu";
+        QFile umu(sourceUmu); if (!umu.open(QIODevice::WriteOnly)) throw std::runtime_error("Cannot create source umu fixture.");
+        umu.write("#!/bin/sh\nexit 0\n"); umu.close(); QFile::setPermissions(sourceUmu, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        deck.setSettings({{"umu", sourceUmu}});
+        auto sourceGame = deck.game(deckGame.id); sourceGame.runner = sourceRunner; sourceGame.name = "Friendly display title";
+        sourceGame.locale = "ja_JP.UTF-8"; sourceGame.environment["TZ"] = "Asia/Tokyo";
+        sourceGame.recipeId = "source-only-recipe";
+        deck.save(sourceGame);
+        QDir().mkpath(deck.prefix(deckGame.id) + "/drive_c");
+        QFile registry(deck.prefix(deckGame.id) + "/system.reg");
+        if (!registry.open(QIODevice::WriteOnly)) throw std::runtime_error("Cannot create source registry fixture.");
+        registry.write("WINE REGISTRY Version 2\n[Software\\NoveltyFixture]\n\"Installed\"=\"yes\"\n"); registry.close();
+        preparePrefix(deck, deck.game(deckGame.id), [] { return 0; });
+        ensureGameMappings(deck, deck.game(deckGame.id));
+
         auto sourceConfig = loadSaveConfig(deck, deckGame.id);
         sourceConfig.mappings = {{"game", "saves"}};
         saveSaveConfig(deck, deckGame.id, sourceConfig);
@@ -378,6 +400,11 @@ int main(int argc, char **argv) {
         }
         gameClient.close();
         };
+        auto uncaptured = deck.game(deckGame.id); uncaptured.environment["NOVELTY_APP_EXTERNAL"] = "/uncaptured-source-dependency";
+        deck.save(uncaptured); runGameTransfer();
+        if (!gameError.contains("uncaptured host path") || !installedId.isEmpty() || !newDevice.games().isEmpty())
+            throw std::runtime_error(("Source environment blocker was not delivered clearly: " + gameError).toStdString());
+        uncaptured.environment.remove("NOVELTY_APP_EXTERNAL"); deck.save(uncaptured);
         registrationSql("CREATE TRIGGER fail_game_update BEFORE UPDATE ON games BEGIN SELECT RAISE(ABORT,'injected registration failure'); END");
         runGameTransfer();
         if (gameError.isEmpty() || !installedId.isEmpty() ||
@@ -389,6 +416,12 @@ int main(int argc, char **argv) {
             !QFileInfo(newDevice.game(installedId).executable).isFile() ||
             newDevice.game(installedId).folder != newDevice.root() + "/Game")
             throw std::runtime_error(("LAN game install failed: " + gameError).toStdString());
+        const auto reproduced = newDevice.game(installedId);
+        if (reproduced.name != "Friendly display title" || reproduced.recipeId != "source-only-recipe" || reproduced.locale != "ja_JP.UTF-8" ||
+            reproduced.environment.value("TZ") != "Asia/Tokyo" || !setupComplete(newDevice, reproduced) ||
+            !QFileInfo::exists(reproduced.runner + "/proton") || reproduced.runner == sourceRunner ||
+            canonicalPath(newDevice.prefix(installedId) + "/drive_c/NoveltyGames") != newDevice.root())
+            throw std::runtime_error("LAN install did not reproduce the source environment.");
         if (!senderProtected || newDevice.games().size() != 1 || QFileInfo::exists(newDevice.root() + "/Game/.novelty-transfer.json") ||
             QFileInfo::exists(newDevice.game(installedId).folder + "/saves/slot1.sav"))
             throw std::runtime_error("Retry duplicated the game or transferred saves with installation files.");

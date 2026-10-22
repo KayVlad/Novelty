@@ -21,15 +21,38 @@ QComboBox *backendBox(QWidget *parent, const QString &current, bool allowNative)
 QComboBox *runnerBox(QWidget *parent, const QString &current, const QString &libraryRoot) {
     auto box = new QComboBox(parent); box->setEditable(true); box->setMinimumContentsLength(22);
     box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    for (auto path : installedRunners(libraryRoot)) box->addItem(path);
+    for (const auto &path : installedRunners(libraryRoot)) setRunnerChoice(box, path);
     box->addItems({"ge-proton-latest", "proton-latest", "proton-experimental"});
-    box->setCurrentText(current); return box;
+    setRunnerChoice(box, current);
+    QObject::connect(box, &QComboBox::currentTextChanged, box, [box] { box->setToolTip(runnerChoice(box)); });
+    box->setToolTip(current); return box;
 }
-QString askPresetId(QWidget *parent, const QString &title, const QString &suggested) {
+QString runnerChoice(const QComboBox *box) {
+    const int index = box->currentIndex();
+    if (index >= 0 && box->currentText() == box->itemText(index) && box->itemData(index).isValid())
+        return box->itemData(index).toString();
+    return box->currentText().trimmed();
+}
+void setRunnerChoice(QComboBox *box, const QString &value) {
+    if (!QDir::isAbsolutePath(value)) { box->setCurrentText(value); return; }
+    int index = box->findData(value);
+    if (index < 0) {
+        auto label = QFileInfo(value).fileName();
+        if (label == "ge-proton-latest" || label == "proton-latest" || label == "proton-experimental") label += " (installed)";
+        if (box->findText(label) >= 0) label += " (" + QFileInfo(value).dir().dirName() + ")";
+        const auto base = label; int suffix = 2;
+        while (box->findText(label) >= 0) label = base + " " + QString::number(suffix++);
+        box->addItem(label, value); index = box->count() - 1;
+        box->setItemData(index, value, Qt::ToolTipRole);
+    }
+    box->setCurrentIndex(index);
+}
+QString askPresetId(QWidget *parent, const QString &title, const QString &suggested, const QString &caption) {
     QDialog dialog(parent); dialog.setWindowTitle(title);
     auto layout = new QVBoxLayout(&dialog);
     auto field = new QLineEdit(suggested, &dialog);
-    layout->addWidget(new QLabel("Preset ID (lowercase letters, digits, dots, dashes or underscores)", &dialog));
+    layout->addWidget(new QLabel(caption, &dialog));
+    field->setToolTip("Lowercase letters, digits, dots, dashes or underscores.");
     layout->addWidget(field);
     auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     layout->addWidget(buttons);

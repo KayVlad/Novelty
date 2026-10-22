@@ -56,8 +56,8 @@ int main(int argc, char **argv) {
         const auto sourceRoot = temp.path() + "/source", targetRoot = temp.path() + "/target";
         QDir().mkpath(sourceRoot); QDir().mkpath(targetRoot);
         Library source(sourceRoot), target(targetRoot);
-        // Receiver uses its selected local runner, and prepares the prefix after
-        // transfer without starting the game.
+        // The source environment overrides the receiver default and completes
+        // local preparation automatically without starting the game.
         const auto runner = target.dataRoot() + "/runners/GE-Proton11-7";
         file(runner + "/proton");
         managedRunnerFixture(runner);
@@ -72,10 +72,17 @@ int main(int argc, char **argv) {
              "if [ \"$2\" != \"/c\" ]; then touch \"$WINEPREFIX/played\"; fi\n");
         QFile::setPermissions(umu, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         target.setSettings({{"umu", umu}, {"runner", runner}});
+        const auto sourceRunner = source.dataRoot() + "/runners/GE-Proton11-6";
+        managedRunnerFixture(sourceRunner);
+        file(sourceRunner + "/toolmanifest.vdf", "\"require_tool_appid\" \"4183110\"");
+        source.setSettings({{"umu", umu}, {"runner", sourceRunner}, {"default_recipe", "general-vn"}});
+        file(source.dataRoot() + "/runtime/umu/steamrt4/.installed.ok", "ready");
+        file(source.dataRoot() + "/runtime/umu/steamrt4/_v2-entry-point", "runtime");
+
         for (const auto &name : {"First", "Second"}) {
             const auto folder = sourceRoot + '/' + name;
             file(folder + "/game.exe", "game asset"); file(folder + "/save/slot.dat", "private progress");
-            source.import({inspect(folder)}, {});
+            source.import({inspect(folder)}, sourceRunner);
         }
         QImage artwork(120, 168, QImage::Format_RGB32); artwork.fill(QColor("#e04020"));
         for (const auto &game : source.games()) {
@@ -97,7 +104,8 @@ int main(int argc, char **argv) {
         Window receiver(targetRoot, argv[1]); receiver.show();
         const auto prepared = [&] {
             for (const auto &game : target.games())
-                if (game.runner != runner || !setupComplete(target, game) || target.busy(game.id) ||
+                if (game.runner == runner || runnerVersion(game.runner) != "GE-Proton11-6" || game.locale != "ja_JP.UTF-8" ||
+                    !setupComplete(target, game) || target.busy(game.id) ||
                     target.status(game) != "Ready" ||
                     appliedSaveSnapshotId(target, game.id).isEmpty() ||
                     QFileInfo::exists(target.prefix(game.id) + "/played")) return false;
@@ -131,7 +139,7 @@ int main(int argc, char **argv) {
         require(target.games().size() == 1, "context Install must transfer one game");
         require(table->model()->rowCount() == 2, "installation must replace its remote card, not duplicate it");
         require(QFileInfo::exists(metadataCoverPath(target.dataRoot(), target.games().first().id)), "installed cover persists");
-        require(waitFor(prepared), "context Install must select a local runner and complete setup without playing");
+        require(waitFor(prepared), "context Install must reproduce the source runner and complete setup without playing");
         require(QFileInfo::exists(target.games().first().folder + "/save/slot.dat"), "fresh install applies peer progress after setup");
         require(!appliedSaveSnapshotId(target, target.games().first().id).isEmpty() &&
                 importedSaveCandidates(target, target.games().first().id).isEmpty(),

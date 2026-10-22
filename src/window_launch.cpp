@@ -3,31 +3,42 @@
 namespace novelty {
 void Window::runExecutable(QDialog *manageDialog) {
     const auto g = selected(); if (!library_ || g.id.isEmpty() || model_->remoteGames.contains(g.id)) return;
-    QDialog dialog(manageDialog); dialog.setObjectName("extraLaunchDialog"); dialog.setWindowTitle("Run in prefix — " + g.name); dialog.resize(720, 470);
+    QDialog dialog(manageDialog); dialog.setObjectName("extraLaunchDialog"); dialog.setWindowTitle("Apply patch — " + g.name); dialog.resize(720, 470);
     auto layout = new QVBoxLayout(&dialog);
-    auto note = new QLabel("Run a patch or installer using this game's saved runner and prefix. Changes made by the program persist; the saved game executable and arguments stay unchanged.", &dialog);
+    auto note = new QLabel("Run a patch or installer with this game's saved settings. Changes made by the program persist.", &dialog);
     note->setWordWrap(true); layout->addWidget(note);
     auto form = new QFormLayout;
+    form->setFormAlignment(Qt::AlignTop);
     auto executable = new QLineEdit(&dialog); executable->setObjectName("extraExecutable");
     auto cwd = new QLineEdit(&dialog); cwd->setObjectName("extraCwd"); cwd->setPlaceholderText("Blank = executable's folder");
     auto arguments = new QPlainTextEdit(&dialog); arguments->setObjectName("extraArguments");
     arguments->setPlaceholderText("One argument per line. Spaces within each line are preserved."); arguments->setMaximumHeight(120);
-    form->addRow("Windows executable", pathField(executable, &dialog, false, "Choose a patch or installer .exe"));
+    auto locale = new QComboBox(&dialog); locale->setObjectName("extraLocale");
+    locale->addItem("Game default (" + (g.locale.isEmpty() ? QString("System default") : g.locale) + ')');
+    locale->addItem("System default", QString()); locale->addItem("ja_JP.UTF-8", "ja_JP.UTF-8"); locale->addItem("en_US.UTF-8", "en_US.UTF-8");
+    locale->setToolTip("Applies only to this patch. Game default uses the saved game locale.");
+    form->addRow("Patch", pathField(executable, &dialog, false, "Choose a patch or installer .exe"));
+    form->addRow("Locale", locale);
     form->addRow("Working directory", pathField(cwd, &dialog, true, "Choose working directory"));
     form->addRow("Arguments", arguments); layout->addLayout(form);
     auto status = new QLabel(&dialog); status->setObjectName("extraLaunchStatus"); status->setTextFormat(Qt::PlainText); status->setWordWrap(true); layout->addWidget(status, 1);
     auto buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
-    auto run = buttons->addButton("Run in this prefix", QDialogButtonBox::AcceptRole); run->setObjectName("confirmExtraLaunch"); layout->addWidget(buttons);
-    auto request = [&] { return ExtraLaunch{executable->text().trimmed(), cwd->text().trimmed(), arguments->toPlainText().split('\n', Qt::SkipEmptyParts)}; };
+    auto run = buttons->addButton("Apply patch", QDialogButtonBox::AcceptRole); run->setObjectName("confirmExtraLaunch"); layout->addWidget(buttons);
+    auto request = [&] {
+        ExtraLaunch extra{executable->text().trimmed(), cwd->text().trimmed(), arguments->toPlainText().split('\n', Qt::SkipEmptyParts)};
+        if (locale->currentIndex() > 0) extra.locale = locale->currentData().toString();
+        return extra;
+    };
     auto validate = [&] {
         try {
             if (library_->busy(g.id)) throw std::runtime_error("This game's prefix is in use. Wait until it is free.");
             const auto command = extraLaunchCommand(*library_, library_->game(g.id), request());
-            status->setText("Working directory: " + command.cwd + "\nPrefix: " + library_->prefix(g.id)); run->setEnabled(true);
-        } catch (const std::exception &e) { status->setText(QString::fromUtf8(e.what())); run->setEnabled(false); }
+            status->setText("Ready to apply patch."); status->setToolTip("Working directory: " + command.cwd + "\nPrefix: " + library_->prefix(g.id)); run->setEnabled(true);
+        } catch (const std::exception &e) { status->setText(QString::fromUtf8(e.what())); status->setToolTip({}); run->setEnabled(false); }
     };
     connect(executable, &QLineEdit::textChanged, &dialog, validate); connect(cwd, &QLineEdit::textChanged, &dialog, validate);
     connect(arguments, &QPlainTextEdit::textChanged, &dialog, validate);
+    connect(locale, &QComboBox::currentIndexChanged, &dialog, validate);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] { validate(); if (run->isEnabled()) dialog.accept(); });
     validate(); if (dialog.exec() != QDialog::Accepted) return;
@@ -162,12 +173,13 @@ void Window::launch(bool prepareOnly, const QString &tool, const std::optional<E
         if (extra) {
             arguments.append("--extra-exe=" + extra->executable); arguments.append("--extra-cwd=" + extra->workingDirectory);
             for (const auto &argument : extra->arguments) arguments.append("--extra-arg=" + argument);
+            if (extra->locale) arguments.append("--extra-locale=" + *extra->locale);
         }
         p.setArguments(arguments);
         p.setWorkingDirectory(g.workingDirectory);
         if (!p.startDetached()) throw std::runtime_error("Could not start the launch supervisor.");
         pendingLaunch_ = g.id; pendingInstaller_ = installing; pendingPrepare_ = prepareOnly; launchStarted_ = QDateTime::currentMSecsSinceEpoch();
-        launchPoll_.start(); selectGame(); message(debugWine ? "Launching once with Wine debug…" : installing ? "Opening installer… Choose N:\\ as the destination." : extra ? "Starting executable…" : !tool.isEmpty() ? "Opening " + tool + "…" : prepareOnly ? "Preparing game…" : "Starting game…");
+        launchPoll_.start(); selectGame(); message(debugWine ? "Launching once with Wine debug…" : installing ? "Opening installer… Choose C:\\NoveltyGames\\" + QFileInfo(g.folder).fileName() + " as the destination." : extra ? "Starting executable…" : !tool.isEmpty() ? "Opening " + tool + "…" : prepareOnly ? "Preparing game…" : "Starting game…");
     } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }
 }
 } // namespace novelty

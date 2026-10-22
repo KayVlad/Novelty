@@ -18,7 +18,7 @@ void Window::settings() {
     runner->setObjectName("settingsRunner");
     auto umu = new QLineEdit(s["umu"].toString(), &dialog);
     auto steam = new QLineEdit(s["steam"].toString(), &dialog);
-    form->addRow("Fallback backend", backend); form->addRow("Default Proton directory", runner);
+    form->addRow("Backend", backend); form->addRow("Proton version", runner);
     auto defaultRecipe = new QComboBox(&dialog); defaultRecipe->setObjectName("defaultRecipe");
     if (library_) try {
         for (const auto &recipe : loadRecipes(library_->root())) if (recipe.tier == "general")
@@ -63,7 +63,7 @@ void Window::settings() {
                 "\n\nOnly these portable defaults will be loaded into Settings. Save Settings to keep them.";
             if (QMessageBox::question(&dialog, "Load library preset?", summary) != QMessageBox::Yes) return;
             backend->setCurrentIndex(backend->findData(proposed["backend"].toString()));
-            runner->setCurrentText(proposed["runner"].toString());
+            setRunnerChoice(runner, proposed["runner"].toString());
             defaultRecipe->setCurrentIndex(defaultRecipe->findData(proposed["default_recipe"].toString()));
         } catch (const std::exception &e) { QMessageBox::warning(&dialog, "Cannot import preset", QString::fromUtf8(e.what())); }
     });
@@ -84,13 +84,12 @@ void Window::settings() {
     form->addRow(protonManager);
     connect(protonManager, &QPushButton::clicked, &dialog, [&, this] {
         if (!library_) { QMessageBox::warning(&dialog, "Proton Manager", "Choose a Games folder first."); return; }
-        const auto selected = manageProton(&dialog, *library_, *geUpdates_, runner->currentText());
+        const auto selected = manageProton(&dialog, *library_, *geUpdates_, runnerChoice(runner));
         if (!selected.isEmpty()) {
-            if (runner->findText(selected) < 0) runner->addItem(selected);
-            runner->setCurrentText(selected); managerPinChosen = true;
+            setRunnerChoice(runner, selected); managerPinChosen = true;
         }
     });
-    form->addRow("umu executable", pathField(umu, &dialog, false, "Select umu-run"));
+    form->addRow("umu launcher", pathField(umu, &dialog, false, "Select umu-run"));
     auto getUmu = new QPushButton("Get umu…", &dialog); getUmu->setObjectName("getUmuSettings"); form->addRow(getUmu);
     connect(getUmu, &QPushButton::clicked, &dialog, [&] {
         const auto installed = provisionUmu(&dialog, folderField->text());
@@ -177,7 +176,7 @@ void Window::settings() {
             if (!pendingLaunch_.isEmpty()) throw std::runtime_error("Wait until this launch finishes before switching libraries.");
             openRoot(folder);
         }
-        s["backend"] = backend->currentData().toString(); s["runner"] = runner->currentText();
+        s["backend"] = backend->currentData().toString(); s["runner"] = runnerChoice(runner);
         if (!changedRoot) {
             if (defaultRecipe->currentIndex() < 0) throw std::runtime_error("Choose an available default recipe.");
             s["default_recipe"] = defaultRecipe->currentData().toString();

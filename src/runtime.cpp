@@ -3,6 +3,7 @@
 #include <QtCore/qcoreapplication.h>
 #include <QtCore/qdatetime.h>
 #include <QtCore/qfileinfo.h>
+#include <QtCore/qdir.h>
 #include <QtCore/quuid.h>
 #include <cerrno>
 #include <stdexcept>
@@ -10,6 +11,8 @@
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <sys/syscall.h>
+#include <signal.h>
 #endif
 
 namespace novelty {
@@ -19,13 +22,26 @@ QString bootId() {
     const auto value = file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).trimmed() : QString();
     return QUuid(value).isNull() ? QString() : value;
 }
+QString processStart(qint64 pid) {
+    if (pid <= 1) return {};
+    QFile file("/proc/" + QString::number(pid) + "/stat");
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    const auto bytes = file.readAll();
+    const auto fields = bytes.mid(bytes.lastIndexOf(')') + 2).simplified().split(' ');
+    return fields.size() >= 20 && fields[0] != "Z" && fields[0] != "X" ? QString::fromLatin1(fields[19]) : QString();
+}
 class RuntimeGuard {
 public:
     RuntimeGuard(const Library &lib, const QString &id, PlaytimeSession *playtime)
-        : path_(lib.gamePath(id, "runtime.json")), playtime_(playtime) {
+        : path_(lib.gamePath(id, "runtime.json")), stopPath_(lib.gamePath(id, "force-close.json")), playtime_(playtime) {
 #ifdef __linux__
         if (prctl(PR_GET_CHILD_SUBREAPER, &previous_) != 0 || prctl(PR_SET_CHILD_SUBREAPER, 1L) != 0)
             throw std::runtime_error("Cannot enable descendant process tracking; launch was not started.");
+        auto state = readJson(path_);
+        token_ = state["token"].toString();
+        state["monitor_pid"] = double(getpid()); state["monitor_start"] = processStart(getpid());
+        state["track_game"] = playtime != nullptr;
+        writeJson(path_, state);
 #else
         throw std::runtime_error("Descendant process tracking requires Linux.");
 #endif
@@ -37,6 +53,7 @@ public:
         // A killed monitor cannot execute this cleanup; its marker remains.
         bool stopped = false;
         for (;;) {
+            killIfRequested();
             const auto child = waitpid(-1, nullptr, playtime_ ? WNOHANG : 0);
             if (child > 0) continue;
             if (child == 0) {
@@ -50,14 +67,42 @@ public:
         if (stopped) {
             if (playtime_) playtime_->complete();
             QFile::remove(path_);
+            QFile::remove(stopPath_);
         }
         prctl(PR_SET_CHILD_SUBREAPER, static_cast<long>(previous_));
 #endif
     }
     RuntimeGuard(const RuntimeGuard &) = delete;
     RuntimeGuard &operator=(const RuntimeGuard &) = delete;
+    void killIfRequested() noexcept {
+#ifdef __linux__
+        try {
+            if (!playtime_ || token_.isEmpty()) return;
+            if (!stopping_) stopping_ = readJson(stopPath_)["token"].toString() == token_;
+            if (!stopping_) return;
+            // The monitor remains alive to reap children, finish accounting and
+            // release launch/save barriers. Kill every descendant, including
+            // processes that detached into a new session or were adopted later.
+            for (const auto &name : QDir("/proc").entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                bool numeric = false; const auto pid = name.toLongLong(&numeric);
+                if (!numeric || pid <= 1 || pid == getpid()) continue;
+                const auto start = supervisedWindowProcess(pid, getpid());
+                if (start.isEmpty()) continue;
+                const int descriptor = int(syscall(SYS_pidfd_open, pid, 0));
+                if (descriptor < 0) continue;
+                // pidfd pins the process identity; ancestry and start time are
+                // checked again after opening it so PID reuse cannot target another app.
+                if (supervisedWindowProcess(pid, getpid()) == start)
+                    syscall(SYS_pidfd_send_signal, descriptor, SIGKILL, nullptr, 0);
+                close(descriptor);
+            }
+        } catch (...) { /* Keep monitoring; a later poll can retry the request. */ }
+#endif
+    }
+    bool forced() const { return stopping_; }
 private:
-    QString path_;
+    bool stopping_ = false;
+    QString path_, stopPath_, token_;
     PlaytimeSession *playtime_;
     int previous_ = 0;
 };
@@ -80,14 +125,33 @@ int runTrackedWorker(const Library &lib, const QString &id, const Command &cmd, 
         throw std::runtime_error(("Could not start " + cmd.program + ": " + process.errorString()).toStdString());
     if (trackPlaytime) playtime.start(); // exec succeeded; preparation and sync are outside this invocation.
     while (process.state() != QProcess::NotRunning) {
+        guard.killIfRequested();
         process.waitForReadyRead(250); drain();
         if (trackPlaytime) playtime.checkpoint();
     }
     drain(); log.flush();
+    if (guard.forced()) { log.write("Game force closed with SIGKILL.\n"); log.flush(); return 0; }
     if (process.exitStatus() == QProcess::CrashExit)
         throw std::runtime_error("The launch process crashed. See the launch log.");
     return process.exitCode();
 }
+}
+namespace {
+bool forceCloseTarget(const QJsonObject &state) {
+    const auto pid = qint64(state["monitor_pid"].toDouble());
+    return state["schema"] == 1 && state["track_game"].toBool() &&
+        !QUuid(state["token"].toString()).isNull() && state["boot_id"].toString() == bootId() &&
+        !state["monitor_start"].toString().isEmpty() && processStart(pid) == state["monitor_start"].toString();
+}
+}
+bool canForceCloseGame(const Library &lib, const QString &id) {
+    try { return forceCloseTarget(readJson(lib.gamePath(id, "runtime.json"))); }
+    catch (...) { return false; }
+}
+void forceCloseGame(const Library &lib, const QString &id) {
+    const auto state = readJson(lib.gamePath(id, "runtime.json"));
+    if (!forceCloseTarget(state)) throw std::runtime_error("This game has no active managed game process to force close.");
+    writeJson(lib.gamePath(id, "force-close.json"), {{"token", state["token"]}});
 }
 QString runtimeRecoveryIssue(const Library &lib, const QString &id) {
     const auto path = lib.gamePath(id, "runtime.json");
@@ -116,6 +180,7 @@ int executeTracked(const Library &lib, const QString &id, const Command &cmd, QF
     if (boot.isEmpty()) throw std::runtime_error("Cannot establish the system boot identity; launch was not started.");
     // Publish before fork: a killed caller must never leave an unmarked worker.
     writeJson(lib.gamePath(id, "runtime.json"), {{"schema", 1}, {"boot_id", boot},
+        {"token", QUuid::createUuid().toString(QUuid::WithoutBraces)},
         {"supervisor_pid", QCoreApplication::applicationPid()},
         {"started_at", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}});
     log.flush();

@@ -159,8 +159,13 @@ QJsonObject Game::json() const {
     for (auto it = environment.begin(); it != environment.end(); ++it) env.insert(it.key(), it.value());
     auto overrides = recipeOverrides;
     if (!recipeBase.isEmpty()) {
-        overrides = {};
         auto current = recipeSettingsSnapshot(*this);
+        // Keep explicit equal-to-base values (including intentional empty values).
+        // A changed field still supersedes its previous override; resetting removes it.
+        for (auto it = overrides.begin(); it != overrides.end();) {
+            if (it.key() != "runner" && current[it.key()] != it.value()) it = overrides.erase(it);
+            else ++it;
+        }
         for (auto it = current.begin(); it != current.end(); ++it)
             if (recipeBase[it.key()] != it.value()) overrides[it.key()] = it.value();
         for (auto it = recipeBase.begin(); it != recipeBase.end(); ++it)
@@ -616,7 +621,7 @@ Game Library::selectExecutable(const QString &id, const QString &chosen) {
     if (!mutation.tryLock()) fail("Library maintenance is in progress. Retry selecting the executable shortly.");
     auto g = game(id);
     if (busy(id)) fail("Wait until this game's installation or launch finishes before selecting an executable.");
-    if (!g.executable.isEmpty()) fail("This game already has an executable. Change it in Manage → Launch.");
+    if (!g.executable.isEmpty()) fail("This game already has an executable. Change it in Manage → Setup.");
     if (!QFileInfo(g.folder).isDir() || (!g.folderIdentity.isEmpty() && folderIdentity(g.folder) != g.folderIdentity))
         fail("The game folder is missing or changed. Relink it before selecting an executable.");
     const QFileInfo selected(chosen);
@@ -895,6 +900,7 @@ void Library::recordStatus(const QString &id, const QString &state, const QStrin
     writeJson(gamePath(id, "status.json"), {{"state", state}, {"message", message}, {"updated", now()}});
 }
 QString Library::status(const Game &g) const {
+    if (QFileInfo::exists(g.folder + "/.novelty-transfer.json")) return "Installation pending";
     if (supervisorActive(g.id)) return readJson(gamePath(g.id, "status.json"))["state"].toString("Starting");
     if (!recoveryIssue(g.id).isEmpty()) return "Recovery required";
     if (!QFileInfo(g.folder).isDir() || (!g.executable.isEmpty() && !QFileInfo(g.executable).isFile())) return "Unavailable";

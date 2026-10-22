@@ -1,4 +1,5 @@
 #include "provisioning.h"
+#include "game_environment_bundle.h"
 #include "recipes.h"
 #include "runner_manager.h"
 #include "core.h"
@@ -213,10 +214,12 @@ QString requiredSteamRuntime(const QString &runner, const QString &libraryRoot) 
     return valid.match(variant).hasMatch() ? variant : QString();
 }
 bool provisionSteamRuntime(QWidget *parent, const Library &library, const Game &game) {
-    if (!library.managedRuntimeStorage()) return true; // Legacy libraries keep their existing umu storage until migration.
+    const auto transferredRuntime = gameEnvironmentRuntime(library, game);
+    const bool transferred = QFileInfo(transferredRuntime + "/umu").isDir();
+    if (!library.managedRuntimeStorage() && !transferred) return true; // Legacy libraries keep existing storage; transferred environments stay private.
     const auto variant = requiredSteamRuntime(game.runner, library.root());
     if (variant.isEmpty()) return true; // Let umu handle an unfamiliar custom compatibility tool.
-    const auto runtimeRoot = library.dataRoot() + "/runtime";
+    const auto runtimeRoot = transferred ? transferredRuntime : library.dataRoot() + "/runtime";
     const auto cacheRoot = library.dataRoot() + "/cache";
     const auto installed = runtimeRoot + "/umu/" + variant;
     const auto ready = [&] {
@@ -322,8 +325,11 @@ bool provisionFirstPlay(QWidget *parent, Library &library, Game &game, const QSt
         selectedUmu == "umu-run" && resolveProgram(selectedUmu).isEmpty() &&
         resolveProgram(data + "/tools/umu-run").isEmpty() &&
         resolveProgram(managedUmuPath(library.root())).isEmpty() : resolveProgram(selectedUmu).isEmpty();
-    const auto runtimeVariant = [&] { return library.managedRuntimeStorage() ? requiredSteamRuntime(game.runner, library.root()) : QString(); };
-    const auto runtimePath = [&](const QString &variant) { return data + "/runtime/umu/" + variant; };
+    const auto transferredRuntime = gameEnvironmentRuntime(library, game);
+    const bool managedRuntime = library.managedRuntimeStorage() || QFileInfo(transferredRuntime + "/umu").isDir();
+    const auto runtimeVariant = [&] { return managedRuntime ? requiredSteamRuntime(game.runner, library.root()) : QString(); };
+    const auto runtimeRoot = QFileInfo(transferredRuntime + "/umu").isDir() ? transferredRuntime : data + "/runtime";
+    const auto runtimePath = [&](const QString &variant) { return runtimeRoot + "/umu/" + variant; };
     const auto runtimeReady = [&](const QString &variant) {
         const auto path = runtimePath(variant);
         return QFileInfo(path + "/.installed.ok").isFile() && QFileInfo(path + "/_v2-entry-point").isFile();
@@ -332,8 +338,8 @@ bool provisionFirstPlay(QWidget *parent, Library &library, Game &game, const QSt
         QStringList guarded{data};
         if (needGe) guarded.append(data + "/runners");
         if (needUmu) guarded.append(data + "/tools");
-        if (library.managedRuntimeStorage() && !runtimeVariant().isEmpty())
-            guarded.append({data + "/runtime", data + "/runtime/umu", runtimePath(runtimeVariant()), data + "/cache"});
+        if (managedRuntime && !runtimeVariant().isEmpty())
+            guarded.append({runtimeRoot, runtimeRoot + "/umu", runtimePath(runtimeVariant()), data + "/cache"});
         for (const auto &path : guarded)
             if (QFileInfo(path).isSymbolicLink() || canonicalPath(path) != path)
                 throw std::runtime_error("Managed tool/runtime paths must stay inside Games.");
@@ -389,7 +395,7 @@ bool provisionFirstPlay(QWidget *parent, Library &library, Game &game, const QSt
                 checkedRuntime = true;
                 variant = runtimeVariant();
                 if (!variant.isEmpty()) {
-                    for (const auto &path : {data + "/runtime", data + "/runtime/umu", runtimePath(variant), data + "/cache"})
+                    for (const auto &path : {runtimeRoot, runtimeRoot + "/umu", runtimePath(variant), data + "/cache"})
                         if (QFileInfo(path).isSymbolicLink() || canonicalPath(path) != path) {
                             phase->setText("Managed runtime/cache paths must stay inside Games.");
                             start->setEnabled(false); return;

@@ -1123,9 +1123,11 @@ printf '%s\n' "$HOST_LC_ALL" "$LANG" > "$WINEPREFIX/installer-locale"
 [ -f data.bin ] || exit 42
 [ "$NOVELTY_APP_INSTALL_MODE" = fail ] && exit 7
 [ "$NOVELTY_APP_INSTALL_MODE" = empty ] && exit 0
-mkdir -p "$WINEPREFIX/dosdevices/n:/Novel/renpy" "$WINEPREFIX/dosdevices/n:/Novel/game"
-touch "$WINEPREFIX/dosdevices/n:/Novel/Story.exe" "$WINEPREFIX/dosdevices/n:/Novel/renpy/__init__.py"
-[ "$NOVELTY_APP_INSTALL_MODE" = multiple ] && touch "$WINEPREFIX/dosdevices/n:/Novel/Alt.exe"
+[ -L "$WINEPREFIX/drive_c/NoveltyGames" ] || exit 43
+destination="$WINEPREFIX/drive_c/NoveltyGames/$(basename "$(readlink "$WINEPREFIX/dosdevices/n:")")"
+mkdir -p "$destination/Novel/renpy" "$destination/Novel/game"
+touch "$destination/Novel/Story.exe" "$destination/Novel/renpy/__init__.py"
+[ "$NOVELTY_APP_INSTALL_MODE" = multiple ] && touch "$destination/Novel/Alt.exe"
 exit 0
 )SH");
     QFile::setPermissions(fake, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
@@ -1148,7 +1150,8 @@ exit 0
     const auto installed = lib.game(g.id);
     require(!installed.installPending && installed.installer.isEmpty() && installed.id == g.id && installed.executable == g.folder + "/Novel/Story.exe", "detection selects installed game retaining ID");
     require(installed.engine == "Generic" && installed.recipeId == "general-game", "installed game uses the general recipe");
-    require(canonicalPath(lib.prefix(g.id) + "/dosdevices/n:") == g.folder && setupComplete(lib, installed), "mapped destination and prepared prefix retained");
+    require(canonicalPath(lib.prefix(g.id) + "/dosdevices/n:") == g.folder &&
+            canonicalPath(lib.prefix(g.id) + "/drive_c/NoveltyGames") == lib.root() && setupComplete(lib, installed), "C drive installation alias, legacy mapping and prepared prefix retained");
     QFile invocations(lib.prefix(g.id) + "/installer-invocations");
     require(invocations.open(QIODevice::ReadOnly) && invocations.readAll() == (source + '\n' + QFileInfo(source).absolutePath() + '\n').toUtf8(), "installer keeps external media working directory");
     require(readJson(lib.gamePath(g.id, "extra-launch.json"))["kind"] == "installer", "installer operation audited");
@@ -1182,6 +1185,25 @@ exit 0
     auto conflict = lib.createInstallation("Mapping conflict", source, runner);
     QDir().mkpath(lib.prefix(conflict.id) + "/dosdevices"); QFile::link(root, lib.prefix(conflict.id) + "/dosdevices/n:");
     require(supervise(lib, conflict.id, false, {}, {}, true) == 1 && canonicalPath(lib.prefix(conflict.id) + "/dosdevices/n:") == root, "installer refuses to overwrite conflicting drive mapping");
+    const auto recipeRunner = root + "/.novelty/runners/GE-Proton99-1"; managedRunnerFixture(recipeRunner);
+    const QJsonObject installerRecipe{{"schema", 1}, {"id", "installer-default"}, {"name", "Installer default"},
+        {"inherits", "general-vn"}, {"settings", QJsonObject{{"runner", "GE-Proton99-1"}}}};
+    saveRecipe(root, "general", QJsonDocument(installerRecipe).toJson());
+    lib.setSettings({{"umu", fake}, {"runner", runner}, {"default_recipe", "installer-default"}});
+    auto inherited = lib.createInstallation("Recipe defaults", source);
+    require(inherited.runner == recipeRunner && inherited.locale == "ja_JP.UTF-8" && inherited.environment.value("TZ") == "Asia/Tokyo",
+            "installer inherits effective recipe runner, locale and environment before prefix creation");
+    require(supervise(lib, inherited.id, false, {}, {}, true) == 0 && lib.game(inherited.id).locale == "ja_JP.UTF-8",
+            "recipe defaults survive installation detection");
+    auto systemLocale = lib.createInstallation("Explicit system locale", source, runner, QString());
+    require(systemLocale.locale.isEmpty() && systemLocale.runner == runner, "explicit system locale and runner override recipe defaults");
+    require(supervise(lib, systemLocale.id, false, {}, {}, true) == 0 && lib.game(systemLocale.id).locale.isEmpty() && lib.game(systemLocale.id).runner == runner,
+            "detection preserves explicit system locale and runner choices");
+    auto cConflict = lib.createInstallation("C mapping conflict", source, runner);
+    touch(lib.prefix(cConflict.id) + "/drive_c/NoveltyGames/keep.txt", "keep");
+    require(supervise(lib, cConflict.id, false, {}, {}, true) == 1 && contents(lib.prefix(cConflict.id) + "/drive_c/NoveltyGames/keep.txt") == "keep",
+            "a conflicting C drive directory is never replaced");
+    lib.setSettings({{"umu", fake}, {"runner", runner}, {"default_recipe", "general-game"}});
     touch(root + "/Media/setup.exe"); lib.import({inspect(root + "/Media")}, runner);
     Game media; for (const auto &entry : lib.games()) if (entry.folder == root + "/Media") media = entry;
     lib.createInstallation("Uses media", media.folder + "/setup.exe", runner);
@@ -1318,6 +1340,15 @@ fi
     const auto cmd = extraLaunchCommand(lib, g, extra);
     require(cmd.cwd == QFileInfo(patch).absolutePath() && cmd.arguments.size() == 6 && cmd.arguments[4].isEmpty(), "extra executable uses its own cwd and literal arguments including empty values");
     require(cmd.environment.value("WINEPREFIX") == prefix && cmd.environment.value("PROTONPATH") == runner && cmd.environment.value("HOST_LC_ALL") == g.locale && cmd.environment.value("LANG") == g.locale, "extra executable keeps saved prefix, runner and locale");
+    auto localized = extra; localized.locale = "en_US.UTF-8";
+    const auto english = extraLaunchCommand(lib, g, localized);
+    require(english.environment.value("HOST_LC_ALL") == "en_US.UTF-8" && english.environment.value("LANG") == "en_US.UTF-8" &&
+            lib.game(g.id).json() == saved, "one-time patch locale overrides the process without saving game settings");
+    localized.locale = QString(); auto system = g; system.locale.clear();
+    require(extraLaunchCommand(lib, g, localized).environment == launchCommand(lib, system).environment,
+            "explicit system locale differs from inheriting the saved patch locale");
+    localized.locale = QString(QChar::Null);
+    rejects([&] { extraLaunchCommand(lib, g, localized); }, "invalid one-time locale rejected");
     require(supervise(lib, g.id, false, {}, extra) == 0 && setupComplete(lib, g), "extra executable prepares first and completes");
     auto record = readJson(recordPath);
     require(record["state"] == "complete" && record["executable"] == patch && record["cwd"] == cmd.cwd && record["exit_code"] == 0, "extra operation has durable completion and launch context");

@@ -121,7 +121,8 @@ public:
     Game selectExecutable(const QString &id, const QString &executable);
     Game previewRecipe(const QString &id, const QString &recipeId) const;
     Game applyRecipe(const QString &id, const QString &recipeId);
-    Game createInstallation(const QString &name, const QString &installer, const QString &runner, const QString &locale = {});
+    Game installationDefaults() const;
+    Game createInstallation(const QString &name, const QString &installer, const QString &runner = {}, const std::optional<QString> &locale = {});
     QString detectInstallation(const QString &id);
     QString finishInstallation(const QString &id); // Requires the caller's launch lock.
     QStringList recoverInstallations();
@@ -151,6 +152,7 @@ struct Command {
 struct ExtraLaunch {
     QString executable, workingDirectory;
     QStringList arguments;
+    std::optional<QString> locale = {}; // Unset uses the saved game locale; empty uses the system locale.
 };
 
 Command launchCommand(const Library &, const Game &, bool prepare = false);

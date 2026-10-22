@@ -11,13 +11,31 @@ namespace novelty {
 namespace {
 [[noreturn]] void fail(const QString &message) { throw std::runtime_error(message.toStdString()); }
 }
-Game Library::createInstallation(const QString &name, const QString &installer, const QString &runner, const QString &locale) {
+Game Library::installationDefaults() const {
+    Game g; g.folder = root(); g.workingDirectory = root();
+    for (const auto &recipe : loadRecipes(root()))
+        if (recipe.id == settings()["default_recipe"].toString("general-game")) {
+            applyRecipeToGame(g, recipe); break;
+        }
+    // Installers are Windows programs even when the library's default is native.
+    g.backend = "umu"; g.executable.clear();
+    if (g.runnerSelector.isEmpty()) g.runnerSelector = settings()["runner"].toString();
+    g.runner = resolveRunnerSelector(root(), g.runnerSelector);
+    g.runnerRevision = runnerVersion(g.runner);
+    return g;
+}
+Game Library::createInstallation(const QString &name, const QString &installer, const QString &runner, const std::optional<QString> &locale) {
     const auto title = name.trimmed();
     if (title.isEmpty() || title.startsWith('.') || title.contains('/') || title.contains('\\'))
         fail("Choose a name for a new folder directly inside your Games folder.");
-    Game g; g.id = QUuid::createUuid().toString(QUuid::WithoutBraces); g.name = title;
+    Game g = installationDefaults(); g.id = QUuid::createUuid().toString(QUuid::WithoutBraces); g.name = title;
     g.folder = QDir(root()).filePath(title); g.workingDirectory = g.folder;
-    g.runner = runner; g.runnerRevision = runnerVersion(runner); g.locale = locale;
+    if (!runner.isEmpty()) {
+        g.runnerSelector = QDir::isAbsolutePath(runner) ? QString() : runner;
+        g.runner = resolveRunnerSelector(root(), runner); g.runnerRevision = runnerVersion(g.runner);
+        g.recipeOverrides["runner"] = runner;
+    }
+    if (locale) { g.locale = *locale; g.recipeOverrides["locale"] = locale->isEmpty() ? "system" : *locale; }
     g.installer = canonicalPath(installer); g.installPending = true; g.source = "installer";
     // Validate the destination, executable and backend before creating any game data.
     const auto issue = launchPathIssue(g); if (!issue.isEmpty()) fail(issue);
@@ -48,7 +66,7 @@ QString Library::finishInstallation(const QString &id) {
         fail("The installation folder is missing or changed. Relink it before detecting files.");
     auto candidate = inspect(g.folder, root());
     if (candidate.executables.isEmpty()) {
-        const QString message = "No game executable found in " + g.folder + ". In the installer choose N:\\ as the destination, then use Detect installed files in Manage. Detection checks two subfolder levels.";
+        const QString message = "No game executable found in " + g.folder + ". In the installer choose C:\\NoveltyGames\\" + QFileInfo(g.folder).fileName() + " as the destination, then use Detect installed files in Manage.";
         recordStatus(id, "Installation pending", message); return message;
     }
     if (candidate.executables.size() == 1) {
@@ -62,16 +80,21 @@ QString Library::finishInstallation(const QString &id) {
     if (choice.ambiguous()) {
         for (const auto &recipe : choice.matches) g.recipeCandidates.append(recipe.id);
     } else {
-        const auto installerLocale = g.locale;
+        const auto overrides = g.recipeOverrides;
+        const auto installerRunner = g.runner, installerSelector = g.runnerSelector;
         applyRecipeToGame(g, choice.selected());
         if (choice.selected().tier != "general" && choice.selected().runnerExplicit &&
             g.runner == settings()["runner"].toString())
             { g.runner.clear(); g.runnerRevision.clear(); }
         g.recipeBase = portableGameSettings(g);
-        if (!installerLocale.isEmpty()) g.locale = installerLocale; // Installer language is an explicit saved choice.
+        g.recipeOverrides = overrides;
+        if (overrides.contains("locale")) g.locale = overrides["locale"] == "system" ? QString() : overrides["locale"].toString();
+        if (overrides.contains("runner")) {
+            g.runner = installerRunner; g.runnerSelector = installerSelector; g.runnerRevision = runnerVersion(g.runner);
+        }
     }
     g.installPending = false; g.installer.clear(); store(g);
-    const QString message = g.executable.isEmpty() ? "Installation detected. Choose the game's executable in Manage → Launch." : "Installation detected. Your game is ready to launch.";
+    const QString message = g.executable.isEmpty() ? "Installation detected. Choose the game's executable in Manage → Setup." : "Installation detected. Your game is ready to launch.";
     recordStatus(id, "Ready", message); return message;
 }
 QString Library::detectInstallation(const QString &id) {

@@ -123,7 +123,7 @@ FolderImportResult Library::addFolder(const QString &chosen, const QString &nati
     }
     if (source == destination) {
         if (!previous.id.isEmpty()) {
-            if (!selectedNative.isEmpty()) fail("This game is already registered. Change its executable in Manage → Launch.");
+            if (!selectedNative.isEmpty()) fail("This game is already registered. Change its executable in Manage → Setup.");
             return {previous, {}, false};
         }
     } else {

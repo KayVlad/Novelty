@@ -50,6 +50,7 @@ public:
     QList<bool> launchable, manageable, setupPending;
     QString coverDataRoot;
     bool actionsAllowed = true;
+    bool inspectionAllowed = true;
     QHash<QString, PeerGame> remoteGames;
 };
 
@@ -80,6 +81,8 @@ private:
     void updateRootLink();
     void removeGame(const QString &id, QDialog *manageDialog);
     void runExecutable(QDialog *manageDialog);
+    void forceCloseSelectedGame();
+    void openGameDirectory(bool prefix);
     bool chooseExecutable(const QString &id);
     bool prepareLaunchRuntime(Game &game);
     void queueAutomaticMetadata(const QString &id);
@@ -110,7 +113,7 @@ private:
     QLabel *timePlayed_, *lastPlayed_;
     QLabel *rootLabel_, *title_, *originalTitle_, *detail_, *notice_;
     QPushButton *scanButton_;
-    QAction *listPlay_, *listManage_, *listInstall_;
+    QAction *listPlay_, *listManage_, *listInstall_, *listForceClose_, *listOpenDirectory_, *listOpenPrefix_;
     QLineEdit *search_;
     QFileSystemWatcher watcher_;
     QTimer scanDelay_, scanPoll_, launchPoll_, syncTimer_, playtimeTimer_;

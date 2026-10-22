@@ -1,4 +1,5 @@
 #include "game_environment.h"
+#include "game_environment_bundle.h"
 #include "core.h"
 #include "setup.h"
 #include "recipes.h"
@@ -37,7 +38,7 @@ QProcessEnvironment externalToolEnvironment() {
     return environment;
 }
 Command launchCommand(const Library &lib, const Game &g, bool prepare) {
-    if (!g.recipeCandidates.isEmpty()) fail("Several recipes match this game. Choose one in Manage → Runtime before Play.");
+    if (!g.recipeCandidates.isEmpty()) fail("Several recipes match this game. Choose one in Manage → Setup before Play.");
     if (QFileInfo::exists(g.folder + "/.novelty-transfer.json")) fail("This LAN installation is incomplete. Retry its transfer before Play.");
     if (g.installPending && !prepare) fail("Finish installation in Manage before using Play.");
     const auto pathIssue = launchPathIssue(g);
@@ -89,7 +90,7 @@ Command launchCommand(const Library &lib, const Game &g, bool prepare) {
         fail("The selected Proton version changed. Review the runner in Manage and save to accept its current version.");
     if (!prepare && !QFileInfo(g.executable).isFile()) fail("Choose the game's executable in Manage.");
     if (!QFileInfo(c.cwd).isDir()) fail("The working directory is unavailable.");
-    const bool managedRuntime = lib.managedRuntimeStorage();
+    const bool managedRuntime = lib.managedRuntimeStorage() || QFileInfo(gameEnvironmentRuntime(lib, g) + "/umu").isDir();
     for (auto it = g.environment.begin(); it != g.environment.end(); ++it) {
         if (it.key().isEmpty() || it.key().contains('=') || it.key().contains(QChar::Null) || it.value().contains(QChar::Null)) fail("Invalid environment variable.");
         if (QStringList{"WINEPREFIX", "PROTONPATH", "GAMEID", "PROTON_VERB", "HOME"}.contains(it.key()) ||
@@ -116,7 +117,8 @@ Command launchCommand(const Library &lib, const Game &g, bool prepare) {
             if (QFileInfo(path).isSymbolicLink() || canonicalPath(path) != path)
                 fail("Managed runtime/cache paths must stay inside Games.");
         if (!QDir().mkpath(temporary)) fail("Cannot create temporary runtime storage inside Games.");
-        c.environment.insert("UMU_FOLDERS_PATH", lib.dataRoot() + "/runtime");
+        const auto transferredRuntime = gameEnvironmentRuntime(lib, g);
+        c.environment.insert("UMU_FOLDERS_PATH", QFileInfo(transferredRuntime + "/umu").isDir() ? transferredRuntime : lib.dataRoot() + "/runtime");
         c.environment.insert("XDG_CACHE_HOME", cache);
         c.environment.insert("TMPDIR", temporary);
     }
@@ -142,7 +144,7 @@ Command winetricksCommand(const Library &lib, const Game &g, const QString &verb
     const auto runnerName = QFileInfo(g.runner).fileName();
     if (!runnerName.startsWith("GE-Proton", Qt::CaseInsensitive) &&
         !runnerName.startsWith("UMU-Proton", Qt::CaseInsensitive))
-        fail("Winetricks integration requires a GE-Proton or UMU-Proton runner. Choose one in Manage → Runtime.");
+        fail("Winetricks integration requires a GE-Proton or UMU-Proton runner. Choose one in Manage → Compatibility.");
     const auto bundledWinetricks = QDir(g.runner).filePath("protonfixes/winetricks");
     if (!QFileInfo(bundledWinetricks).isExecutable())
         fail("The selected Proton runner does not include executable Winetricks integration. "
@@ -159,6 +161,12 @@ Command extraLaunchCommand(const Library &lib, const Game &g, const ExtraLaunch 
     const auto cwd = extra.workingDirectory.isEmpty() ? QFileInfo(extra.executable).absolutePath() : extra.workingDirectory;
     if (!QDir::isAbsolutePath(cwd) || !QFileInfo(cwd).isDir()) fail("Choose an existing working directory using its full path.");
     auto context = g;
+    if (extra.locale) {
+        if (extra.locale->size() > 256) fail("Locale is too long.");
+        for (const auto ch : *extra.locale)
+            if (ch.isNull() || ch.category() == QChar::Other_Control) fail("Locale contains an invalid character.");
+        context.locale = *extra.locale;
+    }
     if (context.installPending) { context.installPending = false; context.executable = extra.executable; context.workingDirectory = cwd; }
     auto command = launchCommand(lib, context);
     auto paths = g; paths.executable = canonicalPath(extra.executable); paths.workingDirectory = canonicalPath(cwd);
@@ -206,7 +214,7 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
         const auto requiredApproval = winetricksApproval(lib, g);
         if (!requiredApproval.isEmpty() && requiredApproval != winetricksApprovalToken)
             fail("Winetricks components need approval before preparation: " + pendingWinetricks(lib, g).join(", ") +
-                 ". Open this game in Novelty and choose Play or Prepare to review the changes.");
+                 ". Open this game in Novelty and choose Play or Setup Prefix to review the changes.");
         if (debugWine && (installing || prepareOnly || !tool.isEmpty() || extra || g.backend != "umu"))
             fail("Wine debug is available for a single umu game launch only.");
         if (installing) {
@@ -227,6 +235,7 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
                 {"cwd", cmd.cwd}, {"arguments", QJsonArray::fromStringList(extra->arguments)},
                 {"umu", cmd.program}, {"runner", canonicalPath(g.runner)}, {"runner_version", runnerVersion(g.runner)},
                 {"prefix", lib.prefix(id)}};
+            if (extra->locale) operation["locale"] = *extra->locale;
             const auto previous = readJson(operationPath);
             if (!previous.isEmpty()) writeJson(operationPath + ".previous", previous);
             writeJson(operationPath, operation);
@@ -266,6 +275,7 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
                 return executeTracked(lib, id, winetricksCommand(lib, g, verb), log);
             });
         }
+        ensureGameMappings(lib, g);
         SaveServerConfig saveServer;
         bool serverMode = false;
         QString serverSetupIssue;
@@ -299,16 +309,8 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
         }
         if (!tool.isEmpty()) {
             if (!QFileInfo(cmd.arguments.first()).isFile())
-                fail("The selected runner did not provide " + tool + " in this prefix. Review the runner or use Prepare in Manage.");
+                fail("The selected runner did not provide " + tool + " in this prefix. Review the runner or use Setup Prefix in Manage → Compatibility.");
             log.write(("Prefix tool: " + tool + "\n").toUtf8());
-        }
-        if (installing) {
-            const auto mapping = lib.prefix(id) + "/dosdevices/n:";
-            if (!QDir().mkpath(QFileInfo(mapping).absolutePath())) fail("Cannot create installer drive mapping.");
-            if (QFileInfo::exists(mapping) || QFileInfo(mapping).isSymLink()) {
-                if (canonicalPath(mapping) != canonicalPath(g.folder)) fail("N: already maps to another location. Review the prefix in Manage before retrying.");
-            } else if (!QFile::link(g.folder, mapping)) fail("Cannot map N: to the installation folder.");
-            log.write(("Installer destination: N:\\ → " + g.folder + "\n").toUtf8());
         }
         if (extra) {
             // Recheck after preparation: the selected file or its mount may have disappeared.

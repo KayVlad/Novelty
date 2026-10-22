@@ -1,4 +1,5 @@
 #include "playtime.h"
+#include "runtime.h"
 #include "window_internal.h"
 
 namespace novelty {
@@ -12,7 +13,7 @@ SetupHint setupHint(const Library &lib, const Game &game, const QString &status)
     QStringList messages;
     if (game.executable.isEmpty())
         messages.append(game.installPending ? "Choose a game executable after installation finishes." :
-                        "No executable selected yet. Choose one on Play or in Manage → Overview.");
+                        "No executable selected yet. Choose one on Play or in Manage → Setup.");
     try {
         if (loadSaveConfig(lib, game.id).mappings.isEmpty())
             messages.append("No save folder found yet. Novelty checks again after Play; choose one in Manage → Saves if needed.");
@@ -35,7 +36,7 @@ QVariant GameModel::data(const QModelIndex &i, int role) const {
     if (role == StatusRole) return states.value(i.row());
     if (role == SetupPendingRole) return setupPending.value(i.row());
     if (role == LaunchableRole) return actionsAllowed && launchable.value(i.row());
-    if (role == ManageableRole) return actionsAllowed && manageable.value(i.row());
+    if (role == ManageableRole) return inspectionAllowed && manageable.value(i.row());
     if (role == RemoteRole) return remoteGames.contains(g.id);
     if (role == CoverRole && remoteGames.contains(g.id)) return remoteGames.value(g.id).cover;
     if (role == CoverRole) return games[i.row()].metadata.isEmpty() ? QString() :
@@ -59,8 +60,8 @@ void GameModel::load(const Library &lib, const QList<PeerGame> &peers) {
         const auto state = lib.status(g);
         states.append(state); setupPending.append(setupHint(lib, g, state).pending);
         const bool available = !lib.busy(g.id);
-        manageable.append(available);
-        launchable.append(available && !g.installPending && QFileInfo(g.folder).isDir() &&
+        manageable.append(true);
+        launchable.append(available && !g.installPending && !QFileInfo::exists(g.folder + "/.novelty-transfer.json") && QFileInfo(g.folder).isDir() &&
                           (g.executable.isEmpty() || QFileInfo(g.executable).isFile()));
     }
     for (const auto &peer : peers) {
@@ -84,8 +85,8 @@ bool GameModel::updateState(const Library &lib, const QString &id) {
     for (int row = 0; row < games.size(); ++row) if (games[row].id == id) {
         const auto state = lib.status(games[row]);
         const bool pendingSetup = setupHint(lib, games[row], state).pending;
-        const bool canManage = !lib.busy(id);
-        const bool canLaunch = canManage && !games[row].installPending && QFileInfo(games[row].folder).isDir() &&
+        const bool canManage = true;
+        const bool canLaunch = !lib.busy(id) && !games[row].installPending && !QFileInfo::exists(games[row].folder + "/.novelty-transfer.json") && QFileInfo(games[row].folder).isDir() &&
                                (games[row].executable.isEmpty() || QFileInfo(games[row].executable).isFile());
         if (states.value(row) == state && setupPending.value(row) == pendingSetup &&
             manageable.value(row) == canManage && launchable.value(row) == canLaunch) return false;
@@ -140,6 +141,13 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     connect(listInstall_, &QAction::triggered, this, [this] { installFromPeer(); });
     listManage_->setShortcut(QKeySequence("Ctrl+M")); listManage_->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     table_->addAction(listPlay_); table_->addAction(listManage_); table_->setContextMenuPolicy(Qt::ActionsContextMenu);
+    listForceClose_ = new QAction("Force close", table_); listForceClose_->setObjectName("listForceCloseAction");
+    listOpenDirectory_ = new QAction("Open directory", table_); listOpenDirectory_->setObjectName("listOpenDirectoryAction");
+    listOpenPrefix_ = new QAction("Open Prefix", table_); listOpenPrefix_->setObjectName("listOpenPrefixAction");
+    table_->addActions({listForceClose_, listOpenDirectory_, listOpenPrefix_});
+    connect(listForceClose_, &QAction::triggered, this, &Window::forceCloseSelectedGame);
+    connect(listOpenDirectory_, &QAction::triggered, this, [this] { openGameDirectory(false); });
+    connect(listOpenPrefix_, &QAction::triggered, this, [this] { openGameDirectory(true); });
     table_->setToolTip("Double-click to play. Right-click for Play and Manage, or press Ctrl+M to manage the selected game.");
     connect(listPlay_, &QAction::triggered, this, [this] { launch(); }); connect(listManage_, &QAction::triggered, this, [this] { manage(); });
     grid_ = new GameGrid(this); grid_->setModel(proxy_); grid_->setSelectionModel(table_->selectionModel());
@@ -153,8 +161,19 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
             connect(install, &QAction::triggered, this, [this] { installFromPeer(); });
             menu->popup(position); return;
         }
+        auto forceClose = menu->addAction("Force close"); forceClose->setObjectName("cardForceCloseAction");
+        forceClose->setVisible(library_ && canForceCloseGame(*library_, id));
+        connect(forceClose, &QAction::triggered, this, &Window::forceCloseSelectedGame);
+        auto directory = menu->addAction("Open directory"); directory->setObjectName("cardOpenDirectoryAction");
+        auto prefix = menu->addAction("Open Prefix"); prefix->setObjectName("cardOpenPrefixAction");
+        directory->setEnabled(library_ && QFileInfo(selected().folder).isDir());
+        prefix->setEnabled(library_ && selected().backend == "umu" && QFileInfo(library_->prefix(id)).isDir());
+        connect(directory, &QAction::triggered, this, [this] { openGameDirectory(false); });
+        connect(prefix, &QAction::triggered, this, [this] { openGameDirectory(true); });
+        menu->addSeparator();
         auto manageAction = menu->addAction(uiIcon("manage"), "Manage…"); manageAction->setObjectName("cardManageAction");
         auto removeAction = menu->addAction(uiIcon("trash"), "Delete…"); removeAction->setObjectName("cardDeleteAction");
+        removeAction->setEnabled(library_ && library_->removalIssue(library_->game(id)).isEmpty());
         connect(manageAction, &QAction::triggered, this, [this] { manage(); });
         connect(removeAction, &QAction::triggered, this, [this, id] { removeGame(id, nullptr); });
         menu->popup(position);
@@ -229,7 +248,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         QToolButton { padding: 0; }
         QPushButton:hover, QToolButton:hover { background: #29415f; }
         QPushButton:focus, QToolButton:focus, QLineEdit:focus, QComboBox:focus { border: 1px solid #71b0e0; }
-        QPushButton:disabled { color: #77899f; border-color: #2a3b51; }
+        QPushButton:disabled, QToolButton:disabled { color: #77899f; border-color: #2a3b51; }
         QPushButton#addGameButton, QToolButton:checked { background: #315f87; border-color: #4c80aa; color: #eef5ff; }
         QPushButton#addGameButton:hover { background: #3e729e; }
         QListView { background: transparent; border: none; outline: none; }
@@ -510,6 +529,9 @@ void Window::refresh() {
     selectGame();
 }
 void Window::updatePlaytime() {
+    const auto current = selected();
+    listForceClose_->setVisible(library_ && rootAvailable() && !current.id.isEmpty() &&
+        !model_->remoteGames.contains(current.id) && canForceCloseGame(*library_, current.id));
     const auto game = selected();
     playedTimeRow_->hide();
     for (auto label : {timePlayed_, lastPlayed_}) { label->setText("—"); label->setToolTip({}); }
@@ -528,9 +550,14 @@ void Window::selectGame() {
     const auto g = selected(); const bool valid = library_ && !g.id.isEmpty();
     const bool accessible = rootAvailable();
     model_->actionsAllowed = accessible && pendingLaunch_.isEmpty() && !removing_ && !importing_; grid_->viewport()->update();
+    model_->inspectionAllowed = accessible && !removing_ && !importing_;
     const auto index = table_->currentIndex();
     const bool remote = index.data(RemoteRole).toBool();
     listPlay_->setVisible(!remote); listManage_->setVisible(!remote); listInstall_->setVisible(remote);
+    listForceClose_->setVisible(valid && accessible && !remote && canForceCloseGame(*library_, g.id));
+    listOpenDirectory_->setVisible(!remote); listOpenPrefix_->setVisible(!remote);
+    listOpenDirectory_->setEnabled(valid && accessible && !remote && QFileInfo(g.folder).isDir());
+    listOpenPrefix_->setEnabled(valid && accessible && !remote && g.backend == "umu" && QFileInfo(library_->prefix(g.id)).isDir());
     listInstall_->setEnabled(index.data(LaunchableRole).toBool());
     listPlay_->setEnabled(index.data(LaunchableRole).toBool()); listManage_->setEnabled(index.data(ManageableRole).toBool());
     GameMetadata metadata;
@@ -573,7 +600,7 @@ void Window::selectGame() {
         syncState_->setVisible(!syncState_->text().isEmpty());
         detail_->setText(!accessible ? "Reconnect your Games folder and press Rescan." : launchPathIssue(g));
         if (accessible && state == "Needs setup")
-            detail_->setText("Play will verify setup in the existing prefix before starting the game. You can also use Prepare in Manage → Runtime.");
+            detail_->setText("Play will verify setup in the existing prefix before starting the game. You can also use Setup Prefix in Manage → Compatibility.");
         if (accessible && state == "Recovery required") detail_->setText(library_->recoveryIssue(g.id));
         if (accessible && (state == "Save needs attention" || state == "Needs attention" ||
                            state == "Sync pending" || state == "Save conflict")) {
@@ -619,33 +646,43 @@ void Window::addGame() {
     auto folder = new QLineEdit(&dialog); folder->setObjectName("addGameFolder");
     auto folderNote = new QLabel("Move a game folder into Games, then detect its engine and executable. If it is already directly inside Games, Novelty scans it in place.", &dialog); folderNote->setWordWrap(true);
     folderForm->addRow(folderNote); folderForm->addRow("Game folder", pathField(folder, &dialog, true, "Select game folder"));
-    auto nativeMode = new QCheckBox("Run a native Linux executable directly", &dialog);
-    nativeMode->setObjectName("addGameNativeMode"); folderForm->addRow(nativeMode);
-    auto nativePath = new QLineEdit(&dialog); nativePath->setObjectName("addGameNativeExecutable");
-    nativePath->setPlaceholderText("Executable file inside the game folder");
-    auto nativePicker = pathField(nativePath, &dialog, false, "Select Linux game executable", folder);
-    nativePicker->setEnabled(false); folderForm->addRow("Linux executable", nativePicker);
-    connect(nativeMode, &QCheckBox::toggled, nativePicker, &QWidget::setEnabled);
     tabs->addTab(folderTab, "Select folder");
     auto installerTab = new QWidget(tabs); auto form = new QFormLayout(installerTab);
     auto installer = new QLineEdit(&dialog); installer->setObjectName("addGameInstaller");
     auto name = new QLineEdit(&dialog); name->setObjectName("addGameName");
-    auto runner = runnerBox(&dialog, library_->settings()["runner"].toString(), library_->root()); runner->setObjectName("addGameRunner");
+    const auto defaults = library_->installationDefaults();
+    const auto defaultRunner = defaults.runnerSelector.isEmpty() ? defaults.runner : defaults.runnerSelector;
+    auto runner = runnerBox(&dialog, defaultRunner, library_->root()); runner->setObjectName("addGameRunner");
+    bool runnerEdited = false, localeEdited = false;
+    connect(runner, &QComboBox::currentTextChanged, &dialog, [&] { runnerEdited = true; });
     form->addRow("Windows installer (.exe)", pathField(installer, &dialog, false, "Select Windows installer"));
-    form->addRow("Game / new folder name", name); form->addRow("Proton directory", runner);
+    form->addRow("Game / new folder name", name); form->addRow("Proton version", runner);
     auto installerLanguage = new QComboBox(&dialog); installerLanguage->setObjectName("addGameInstallerLanguage");
-    installerLanguage->addItem("System default", QString()); installerLanguage->addItem("Japanese text (legacy installer)", "ja_JP.UTF-8");
-    installerLanguage->setToolTip("Use Japanese locale for old non-Unicode installers. This locale also stays selected for the installed game; change it later in Manage → Runtime.");
-    form->addRow("Installer text", installerLanguage);
+    installerLanguage->addItem("System default", QString()); installerLanguage->addItem("ja_JP.UTF-8", "ja_JP.UTF-8"); installerLanguage->addItem("en_US.UTF-8", "en_US.UTF-8");
+    installerLanguage->setToolTip("Use ja_JP.UTF-8 for older Japanese installers. The installed game keeps this locale; change it in Manage → Compatibility.");
+    if (installerLanguage->findData(defaults.locale) < 0) installerLanguage->addItem(defaults.locale, defaults.locale);
+    installerLanguage->setCurrentIndex(installerLanguage->findData(defaults.locale));
+    connect(installerLanguage, &QComboBox::currentIndexChanged, &dialog, [&] { localeEdited = true; });
+    form->addRow("Locale", installerLanguage);
     auto manageGe = new QPushButton("Open Proton Manager in Settings…", &dialog); form->addRow(manageGe);
     connect(manageGe, &QPushButton::clicked, &dialog, [&, runner] {
         settings();
+        const QSignalBlocker blockRunner(runner), blockLocale(installerLanguage);
         for (const auto &path : installedRunners(library_->root()))
-            if (runner->findText(path) < 0) runner->addItem(path);
+            if (runner->findData(path) < 0) {
+                const auto current = runnerChoice(runner); setRunnerChoice(runner, path); setRunnerChoice(runner, current);
+            }
+        const auto updated = library_->installationDefaults();
+        if (!runnerEdited) setRunnerChoice(runner, updated.runnerSelector.isEmpty() ? updated.runner : updated.runnerSelector);
+        if (!localeEdited) {
+            if (installerLanguage->findData(updated.locale) < 0) installerLanguage->addItem(updated.locale, updated.locale);
+            installerLanguage->setCurrentIndex(installerLanguage->findData(updated.locale));
+        }
     });
     auto destination = new QLabel(&dialog); destination->setObjectName("installerDestination"); destination->setTextFormat(Qt::PlainText);
     destination->setWordWrap(true); destination->setTextInteractionFlags(Qt::TextSelectableByMouse); form->addRow(destination);
-    auto updateDestination = [=, this] { destination->setText("In the installer, choose N:\\ as the destination. It maps to:\n" +
+    auto updateDestination = [=, this] { destination->setText("In the installer, choose C:\\NoveltyGames\\" +
+        (name->text().trimmed().isEmpty() ? "<game name>" : name->text().trimmed()) + " as the destination. It maps to:\n" +
         library_->root() + '/' + (name->text().trimmed().isEmpty() ? "<game name>" : name->text().trimmed()) +
         "\n\nThe installer runs with umu / Proton in this game's own prefix. After it closes, Novelty scans the folder. If it offers to launch the game, leave that unchecked."); };
     connect(name, &QLineEdit::textChanged, &dialog, updateDestination); updateDestination();
@@ -659,16 +696,14 @@ void Window::addGame() {
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
         try {
             installing = tabs->currentIndex() == 1;
-            if (installing) addedId = library_->createInstallation(name->text(), installer->text(), runner->currentText(), installerLanguage->currentData().toString()).id;
+            if (installing) addedId = library_->createInstallation(name->text(), installer->text(), runnerEdited ? runnerChoice(runner) : QString(),
+                localeEdited ? std::optional<QString>(installerLanguage->currentData().toString()) : std::nullopt).id;
             else {
                 const auto chosen = folder->text();
                 if (chosen.trimmed().isEmpty() || !QFileInfo(chosen).isDir()) throw std::runtime_error("Choose an existing game folder.");
                 const auto root = library_->root();
-                const auto nativeLauncher = nativeMode->isChecked() ? nativePath->text().trimmed() : QString();
-                if (nativeMode->isChecked() && nativeLauncher.isEmpty())
-                    throw std::runtime_error("Choose the Linux executable inside this game folder.");
-                auto transfer = std::async(std::launch::async, [root, chosen, nativeLauncher] {
-                    Library worker(root); return worker.addFolder(chosen, nativeLauncher);
+                auto transfer = std::async(std::launch::async, [root, chosen] {
+                    Library worker(root); return worker.addFolder(chosen);
                 });
                 importing_ = true;
                 RemovalProgress progress(&dialog); progress.setWindowTitle("Moving game into Games");
@@ -791,3 +826,19 @@ bool Window::chooseExecutable(const QString &id) {
     return false;
 }
 } // namespace novelty
+
+namespace novelty {
+void Window::forceCloseSelectedGame() {
+    try {
+        const auto game = selected(); if (!library_ || game.id.isEmpty() || model_->remoteGames.contains(game.id)) return;
+        forceCloseGame(*library_, game.id);
+        message("Force closing " + game.name + "…");
+    } catch (const std::exception &error) { message(QString::fromUtf8(error.what())); }
+}
+void Window::openGameDirectory(bool prefix) {
+    const auto game = selected(); if (!library_ || game.id.isEmpty() || model_->remoteGames.contains(game.id)) return;
+    const auto path = prefix ? library_->prefix(game.id) : game.folder;
+    if (!QFileInfo(path).isDir()) { message("Directory unavailable: " + path); return; }
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path))) message("Could not open directory: " + path);
+}
+}

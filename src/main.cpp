@@ -82,6 +82,7 @@ int main(int argc, char **argv) {
     parser.addOption({"extra-exe", "Run a Windows .exe once in the --run installation's prefix", "path"});
     parser.addOption({"extra-cwd", "Working directory for --extra-exe (defaults to its folder)", "path"});
     parser.addOption({"extra-arg", "One literal argument for --extra-exe; repeat as needed", "argument"});
+    parser.addOption({"extra-locale", "Locale for --extra-exe only (empty uses the system locale)", "locale"});
     parser.addOption({"debug-wine", "Enable Wine loader/exception traces for this --run only"});
     parser.addOption({"approve-winetricks", "Approval fingerprint for the pending recipe components", "fingerprint"});
     parser.addOption({"peer-checked", "The window already checked reachable peers before this launch"});
@@ -98,10 +99,11 @@ int main(int argc, char **argv) {
                 (parser.isSet("approve-winetricks") && !(parser.isSet("run") || parser.isSet("prepare") || parser.isSet("install"))))
                 throw std::runtime_error("Choose exactly one of --run, --prepare, --install, --list or --sync-server-game. --prefix-tool requires --run and a tool name.");
             std::optional<novelty::ExtraLaunch> extra;
-            if (parser.isSet("extra-exe") || parser.isSet("extra-cwd") || parser.isSet("extra-arg")) {
+            if (parser.isSet("extra-exe") || parser.isSet("extra-cwd") || parser.isSet("extra-arg") || parser.isSet("extra-locale")) {
                 if (!parser.isSet("run") || !parser.isSet("extra-exe") || parser.value("extra-exe").isEmpty() || parser.isSet("prefix-tool"))
-                    throw std::runtime_error("--extra-exe requires --run and cannot be combined with --prefix-tool. Extra arguments/cwd require --extra-exe.");
+                    throw std::runtime_error("--extra-exe requires --run and cannot be combined with --prefix-tool. Extra arguments, cwd and locale require --extra-exe.");
                 extra = novelty::ExtraLaunch{parser.value("extra-exe"), parser.value("extra-cwd"), parser.values("extra-arg")};
+                if (parser.isSet("extra-locale")) extra->locale = parser.value("extra-locale");
             }
             if (parser.isSet("debug-wine") && (!parser.isSet("run") || parser.isSet("prefix-tool") || extra))
                 throw std::runtime_error("--debug-wine requires an ordinary --run game launch.");

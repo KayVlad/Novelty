@@ -9,6 +9,7 @@
 #include <QtCore/qlockfile.h>
 #include <QtCore/qset.h>
 #include <QtCore/qtimer.h>
+#include <QtCore/qtemporarydir.h>
 #include <future>
 #include <thread>
 
@@ -28,6 +29,7 @@ public:
     std::function<void(const QString &, const QJsonObject &)> onPreview;
     std::function<QJsonObject(const QString &)> previewData;
     std::function<void(qint64, qint64)> onProgress;
+    std::function<void(const QString &)> onStatus;
     std::function<void(const QString &)> onInstalled;
     std::function<void(const QString &)> onError;
 private:
@@ -49,11 +51,12 @@ private:
     Library &library_;
     LanConnection &connection_;
     LanSaveExchange &router_;
-    QTimer timeout_, manifestPoll_, resumePoll_, sendingTimeout_;
+    QTimer timeout_, manifestPoll_, resumePoll_, sendingTimeout_, finalPoll_;
     QString requestId_, remoteGameId_, stage_, sendingFolder_, sendingRequest_;
     QString previewId_;
     QJsonObject descriptor_;
     QJsonObject sendingDescriptor_;
+    std::shared_ptr<QTemporaryDir> sendingEnvironment_;
     QList<Entry> entries_, sendingEntries_;
     QSet<QString> receivedPaths_;
     QSet<QString> verifiedStagedFiles_;
@@ -72,6 +75,8 @@ private:
     std::jthread resumeWorker_;
     std::future<QSet<QString>> resumeFuture_;
     std::shared_ptr<QLockFile> sendingGameLock_;
+    std::jthread finalWorker_;
+    std::future<QString> finalFuture_;
 };
 
 // Validate the complete untrusted manifest before creating or fetching files.

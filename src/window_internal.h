@@ -78,6 +78,8 @@ public:
 QWidget *pathField(QLineEdit *edit, QWidget *parent, bool directory, const QString &caption, QLineEdit *initialFolder = nullptr);
 QComboBox *backendBox(QWidget *parent, const QString &current, bool allowNative = true);
 QComboBox *runnerBox(QWidget *parent, const QString &current, const QString &libraryRoot);
-QString askPresetId(QWidget *parent, const QString &title, const QString &suggested);
+QString runnerChoice(const QComboBox *box);
+void setRunnerChoice(QComboBox *box, const QString &value);
+QString askPresetId(QWidget *parent, const QString &title, const QString &suggested, const QString &caption = "Preset ID");
 QStringList metadataStrings(const QJsonValue &value);
 } // namespace novelty

@@ -121,6 +121,7 @@ void Window::installFromPeer() {
             auto router = new LanSaveExchange(*library_, connection, &connection);
             auto exchange = new LanGameExchange(*library_, connection, *router, &connection);
             exchange->onError = failed;
+            exchange->onStatus = [status](const QString &text) { status->setText(text); };
             exchange->onProgress = [&](qint64 done, qint64 total) {
                 status->setText("Transferring verified game files: " + QString::number(double(done) / 1048576.0, 'f', 1) +
                     " / " + QString::number(double(total) / 1048576.0, 'f', 1) + " MiB");

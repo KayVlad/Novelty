@@ -2,6 +2,7 @@
 #include <QtCore/qdatetime.h>
 #include <QtCore/qcryptographichash.h>
 #include <QtCore/qfileinfo.h>
+#include <QtCore/qdir.h>
 #include <QtCore/qjsonarray.h>
 #include <QtCore/qset.h>
 #include <QtCore/quuid.h>
@@ -44,6 +45,32 @@ void validateWinetricks(const QStringList &verbs) {
     for (const auto &verb : verbs)
         if (!allowed.contains(verb))
             throw std::runtime_error(("Unsupported Winetricks verb: " + verb).toStdString());
+}
+void ensureGameMappings(const Library &lib, const Game &g) {
+    if (g.backend != "umu") return;
+    const auto receipt = lib.gamePath(g.id, "mappings.json");
+    const auto previous = readJson(receipt);
+    const QJsonObject targets{{"library", lib.root()}, {"game", g.folder}};
+    const QList<QPair<QString, QString>> mappings{{"drive_c/NoveltyGames", "library"}, {"dosdevices/n:", "game"}};
+    // Validate every destination before changing any of them. Only a previously
+    // recorded Novelty link may be rebound after a library or game folder move.
+    for (const auto &mapping : mappings) {
+        const QFileInfo info(lib.prefix(g.id) + '/' + mapping.first);
+        if (!info.exists() && !info.isSymLink()) continue;
+        const auto target = info.symLinkTarget();
+        if (!info.isSymLink() || (target != targets[mapping.second].toString() && target != previous[mapping.second].toString()))
+            throw std::runtime_error(("Game mapping conflicts with an existing path: " + info.absoluteFilePath()).toStdString());
+    }
+    for (const auto &mapping : mappings) {
+        const auto path = lib.prefix(g.id) + '/' + mapping.first;
+        const auto target = targets[mapping.second].toString();
+        const QFileInfo info(path);
+        if (info.isSymLink() && info.symLinkTarget() == target) continue;
+        if (info.isSymLink() && !QFile::remove(path)) throw std::runtime_error("Cannot update managed game mapping.");
+        if (!QDir().mkpath(info.absolutePath()) || !QFile::link(target, path))
+            throw std::runtime_error(("Cannot create game mapping: " + path).toStdString());
+    }
+    writeJson(receipt, targets);
 }
 QStringList pendingWinetricks(const Library &lib, const Game &g) {
     validateWinetricks(g.winetricks);

@@ -4,6 +4,7 @@
 
 namespace novelty {
 bool setupComplete(const Library &, const Game &);
+void ensureGameMappings(const Library &, const Game &);
 void validateWinetricks(const QStringList &verbs);
 QStringList pendingWinetricks(const Library &, const Game &);
 QString winetricksApproval(const Library &, const Game &);
