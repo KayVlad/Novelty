@@ -3,17 +3,12 @@
 #include "app_settings.h"
 #include <QtCore/qdir.h>
 #include <QtCore/qdatetime.h>
-#include <QtCore/qeventloop.h>
 #include <QtCore/qfile.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qjsonarray.h>
 #include <QtCore/qjsondocument.h>
 #include <QtCore/qlockfile.h>
 #include <QtCore/qregularexpression.h>
-#include <QtCore/qtimer.h>
-#include <QtNetwork/qnetworkaccessmanager.h>
-#include <QtNetwork/qnetworkreply.h>
-#include <QtNetwork/qnetworkrequest.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -200,41 +195,6 @@ QList<GeRelease> parseGeCatalog(const QByteArray &json) {
     }
     std::sort(releases.begin(), releases.end(), [](const auto &a, const auto &b) { return newerGeVersion(a.version, b.version); });
     return releases;
-}
-GeCatalog fetchGeCatalog(const QString &libraryRoot, const QUrl &endpoint, int timeoutMs) {
-    GeCatalog result;
-    const auto cachePath = QDir(libraryRoot).filePath(".novelty/ge-catalog.json");
-    if (endpoint.scheme() != "https" && endpoint.scheme() != "file")
-        result.error = "Catalog URL must use HTTPS.";
-    else {
-        QNetworkAccessManager manager;
-        QNetworkRequest request(endpoint);
-        request.setRawHeader("User-Agent", "Novelty/1");
-        request.setRawHeader("Accept", "application/vnd.github+json");
-        auto reply = manager.get(request);
-        QEventLoop loop;
-        QTimer timeout; timeout.setSingleShot(true);
-        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
-        timeout.start(qBound(100, timeoutMs, 30000)); loop.exec();
-        if (reply->isFinished() && reply->error() == QNetworkReply::NoError) {
-            try {
-                result.releases = parseGeCatalog(reply->read(2 * 1024 * 1024 + 1));
-                if (result.releases.isEmpty()) result.error = "The service returned no supported GE builds.";
-                else if (endpoint.host() == "api.github.com") cacheGeCatalog(libraryRoot, result.releases);
-            } catch (const std::exception &e) { result.error = QString::fromUtf8(e.what()); }
-        } else result.error = reply->isFinished() ? reply->errorString() : "GE release service timed out.";
-        reply->abort(); reply->deleteLater();
-    }
-    if (!result.releases.isEmpty()) return result;
-    try {
-        const auto cached = readJson(cachePath);
-        if (cached["schema"] == 1 && cached["releases"].isArray()) {
-            result.releases = parseGeCatalog(QJsonDocument(cached["releases"].toArray()).toJson());
-            result.fromCache = !result.releases.isEmpty();
-        }
-    } catch (...) { /* Preserve the original service error. */ }
-    return result;
 }
 QList<ManagedRunner> managedGeRunners(const Library &lib) {
     QList<ManagedRunner> entries;

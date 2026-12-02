@@ -21,8 +21,6 @@ namespace {
 void check(QSqlQuery &q) { if (!q.exec()) fail(q.lastError().text()); }
 void sql(QSqlDatabase db, const QString &text) { QSqlQuery q(db); if (!q.exec(text)) fail(q.lastError().text()); }
 bool safeId(const QString &id) { return !QUuid(id).isNull(); }
-}
-namespace {
 bool within(const QString &path, const QString &directory) {
     return path == directory || path.startsWith(directory == "/" ? directory : directory + '/');
 }

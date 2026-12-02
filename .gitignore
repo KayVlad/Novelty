@@ -20,5 +20,6 @@ __pycache__/
 .env.*
 *.pem
 *.key
+*.tar.gz
 /core
 /core.*

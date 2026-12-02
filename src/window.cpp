@@ -247,7 +247,6 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         QWidget#detailPanel { background: #122237; border: 1px solid #263b55; border-radius: 9px; }
         QWidget#detailContent, QWidget#gamePlayedTimeRow, QWidget#detailViewport, QScrollArea { background: #122237; }
         QLabel#metadataTags { background: #21344d; border-radius: 4px; padding: 4px 8px; color: #b7c8dc; font-size: 12px; }
-        QFrame#separator { color: #30425b; }
         QLineEdit, QPlainTextEdit, QComboBox { background: #15263b; border: 1px solid #2e425f; border-radius: 6px; padding: 11px; selection-background-color: #315f87; }
         QPushButton, QToolButton { background: #1b2c43; border: 1px solid #354b69; border-radius: 6px; padding: 10px 14px; min-height: 22px; }
         QDialog QLineEdit, QDialog QPlainTextEdit, QDialog QComboBox { padding: 6px 8px; }
@@ -396,9 +395,6 @@ Window::~Window() {
     peerDiscovery_.reset();
     for (auto connection : catalogueConnections_) { connection->close(); delete connection; }
     catalogueConnections_.clear();
-    for (auto connection : autoConnections_) { connection->close(); delete connection; }
-    autoConnections_.clear();
-    activePeerIds_.clear();
     saveListener_.reset();
 }
 void Window::retryPendingServerSaves() {
@@ -470,9 +466,6 @@ void Window::openRoot(const QString &root, bool allowCreation, const QString &in
     peerDiscovery_.reset();
     for (auto connection : catalogueConnections_) { connection->close(); delete connection; }
     catalogueConnections_.clear(); cataloguePeers_.clear(); peerGames_.clear(); peerLastAttempt_.clear();
-    for (auto connection : autoConnections_) { connection->close(); delete connection; }
-    autoConnections_.clear();
-    activePeerIds_.clear();
     saveListener_.reset();
     library_ = std::move(next); rootPath_ = library_->root(); copyTracker_.clear(); scanDelay_.stop();
     geUpdates_ = std::make_unique<GeUpdateManager>(rootPath_, this);
@@ -846,9 +839,6 @@ bool Window::chooseExecutable(const QString &id) {
     } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }
     return false;
 }
-} // namespace novelty
-
-namespace novelty {
 void Window::forceCloseSelectedGame() {
     try {
         const auto game = selected(); if (!library_ || game.id.isEmpty() || model_->remoteGames.contains(game.id)) return;

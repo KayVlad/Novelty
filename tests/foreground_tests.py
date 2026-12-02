@@ -85,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix='novelty-foreground-') as directory:
         assert session['elapsed_ms'] > focus['foreground_ms'] and focus['observed_ms'] >= focus['foreground_ms']
         assert sum(r['elapsed_ms'] for r in rows(root,'play_focus_days')) == focus['foreground_ms']
         assert stats(root,ident)['foreground_ms'] == focus['foreground_ms']
-        assert stats(root,ident)['foreground_ms'] == stats(root,ident)['foreground_ms']
+        assert stats(root,ident)['total_ms'] == session['elapsed_ms']
         # An actual UMU-style child remains supervised after the headless/GUI caller dies.
         proton, pg, pi = fixture('Proton',True); state(pid_file=str(pg/'pid'))
         caller=run(proton,pi); wait(lambda:(pg/'pid').exists(),'Proton child did not start')

@@ -109,10 +109,7 @@ private:
     QSet<QString> cataloguePeers_;
     QHash<QString, QList<PeerGame>> peerGames_;
     QHash<QString, qint64> peerLastAttempt_;
-    QSet<LanConnection *> autoConnections_;
-    QSet<QString> activePeerIds_;
     QString lanListenIssue_;
-    QString syncQueueIssue_;
     GameModel *model_;
     QSortFilterProxyModel *proxy_;
     QTableView *table_;

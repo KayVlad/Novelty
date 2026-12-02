@@ -17,16 +17,10 @@ public:
     void locate(const SaveConfig &);
     void fetch(const QString &localGameId, const QString &remoteProfileGameId,
                const QString &snapshotId);
-    void offer(const QString &gameId, const QString &snapshotId);
-    void acknowledgeOffer(const QString &offerId, const QString &snapshotId);
-    void deferOffer(const QString &offerId, const QString &reason);
     std::function<void(const QJsonArray &)> onMatches;
     std::function<void(const SaveImportResult &)> onImported;
     std::function<void(qint64, qint64)> onProgress;
     std::function<void(const QString &)> onError;
-    std::function<void(const QJsonObject &)> onOffer;
-    std::function<void(const QString &gameId, const QString &snapshotId)> onAcknowledged;
-    std::function<void(const QString &)> onDeferred;
     std::function<void(const QJsonObject &)> onOtherMessage;
     std::function<void()> onTransportDrain;
 private:
@@ -44,7 +38,6 @@ private:
     Library &library_;
     LanConnection &connection_;
     QString locateRequest_, fetchRequest_, localGameId_, remoteGameId_, requestedSnapshot_;
-    QString outgoingOfferId_, offeredGameId_, offeredSnapshot_;
     QString stage_, incomingPath_, outgoingFolder_, outgoingRequest_;
     QFile incomingFile_, outgoingFile_;
     QCryptographicHash incomingHash_{QCryptographicHash::Sha256};

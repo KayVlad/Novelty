@@ -15,9 +15,7 @@ struct GameMetadata {
     QImage cover;
     QString description;
     QStringList tags;
-    std::optional<QString> language;
     std::optional<QString> playtime;
-    std::optional<QString> lastPlayed;
     bool remote = false;
 };
 enum GameRole { EngineRole = Qt::UserRole + 1, StatusRole, LaunchableRole, ManageableRole, CoverRole, SetupPendingRole, RemoteRole };

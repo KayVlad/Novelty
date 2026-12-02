@@ -111,32 +111,6 @@ void LanSaveExchange::fetch(const QString &localGameId, const QString &remotePro
     transferTimeout_.start(90000);
 }
 
-void LanSaveExchange::offer(const QString &gameId, const QString &snapshotId) {
-    if (!connection_.ready() || !outgoingOfferId_.isEmpty() || !uuid(snapshotId) ||
-        appliedSaveSnapshotId(library_, gameId) != snapshotId)
-        throw std::runtime_error("Only the current verified save head can be offered.");
-    const auto config = loadSaveConfig(library_, gameId);
-    if (config.mappings.isEmpty()) throw std::runtime_error("Choose a save location before offering saves.");
-    verifiedSaveSnapshotBundle(library_, gameId, snapshotId);
-    outgoingOfferId_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    offeredGameId_ = gameId; offeredSnapshot_ = snapshotId;
-    connection_.send({{"type", "save-offer"}, {"request_id", outgoingOfferId_},
-        {"profile_game_id", config.profileGameId}, {"snapshot_id", snapshotId},
-        {"game_identity", config.gameIdentity}, {"release_identity", config.releaseIdentity},
-        {"save_compatibility", config.saveCompatibility}});
-}
-
-void LanSaveExchange::acknowledgeOffer(const QString &offerId, const QString &snapshotId) {
-    if (!connection_.ready() || !uuid(offerId) || !uuid(snapshotId))
-        throw std::runtime_error("Invalid save offer acknowledgement.");
-    connection_.send({{"type", "save-ack"}, {"request_id", offerId}, {"snapshot_id", snapshotId}});
-}
-
-void LanSaveExchange::deferOffer(const QString &offerId, const QString &reason) {
-    if (!connection_.ready() || !uuid(offerId)) throw std::runtime_error("Invalid save offer response.");
-    connection_.send({{"type", "save-defer"}, {"request_id", offerId}, {"reason", reason.left(160)}});
-}
-
 void LanSaveExchange::sendError(const QString &requestId, const QString &message) {
     if (uuid(requestId)) connection_.send({{"type", "save-error"}, {"request_id", requestId},
                                             {"message", message.left(160)}});
@@ -329,31 +303,6 @@ void LanSaveExchange::handle(const QJsonObject &message) {
     const auto type = message["type"].toString();
     const auto id = message["request_id"].toString();
     try {
-        if (type == "save-offer") {
-            if (!uuid(id) || !uuid(message["profile_game_id"].toString()) ||
-                !uuid(message["snapshot_id"].toString()) ||
-                message["game_identity"].toString().size() > 256 ||
-                message["release_identity"].toString().size() > 256 ||
-                message["save_compatibility"].toString().size() > 256)
-                throw std::runtime_error("Malformed peer save offer.");
-            if (onOffer) onOffer(message);
-            else deferOffer(id, "This device cannot accept saves right now.");
-            return;
-        }
-        if (type == "save-ack" || type == "save-defer") {
-            if (id != outgoingOfferId_ || !uuid(id)) throw std::runtime_error("Unexpected save offer response.");
-            if (type == "save-ack") {
-                if (message["snapshot_id"].toString() != offeredSnapshot_)
-                    throw std::runtime_error("Peer acknowledged a different save snapshot.");
-                const auto gameId = offeredGameId_, snapshotId = offeredSnapshot_;
-                outgoingOfferId_.clear(); offeredGameId_.clear(); offeredSnapshot_.clear();
-                if (onAcknowledged) onAcknowledged(gameId, snapshotId);
-            } else {
-                outgoingOfferId_.clear(); offeredGameId_.clear(); offeredSnapshot_.clear();
-                if (onDeferred) onDeferred(message["reason"].toString().left(160));
-            }
-            return;
-        }
         if (type == "save-locate") { answerLocate(message); return; }
         if (type == "save-get") { answerFetch(message); return; }
         if (type == "save-found") {

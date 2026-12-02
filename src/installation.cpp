@@ -72,11 +72,7 @@ QString Library::finishInstallation(const QString &id) {
         const QString message = "No game executable found in " + g.folder + ". In the installer choose C:\\NoveltyGames\\" + QFileInfo(g.folder).fileName() + " as the destination, then use Detect installed files in Manage.";
         recordStatus(id, "Installation pending", message); return message;
     }
-    if (candidate.executables.size() == 1) {
-        g.executable = candidate.executables.first();
-        const auto nested = inspect(QFileInfo(g.executable).absolutePath(), root());
-        if (nested.engine != "Generic") { candidate.engine = nested.engine; candidate.evidence = nested.evidence; }
-    }
+    if (candidate.executables.size() == 1) g.executable = candidate.executables.first();
     g.workingDirectory = g.executable.isEmpty() ? g.folder : QFileInfo(g.executable).absolutePath();
     const auto recipe = defaultRecipe(root(), settings()["default_recipe"].toString());
     const auto overrides = g.recipeOverrides;

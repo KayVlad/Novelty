@@ -252,7 +252,6 @@ int main(int argc, char **argv) {
                                               QJsonObject{{"name", "GE-Proton11-7.sha512sum"}}}}},
             QJsonObject{{"tag_name", "bad"}}}).toJson());
         check(catalog.size() == 1 && catalog.first().version == "GE-Proton11-7", "official catalog parse filters unsupported tags");
-        check(!fetchGeCatalog(root, QUrl("file:///nonexistent-catalog"), 100).error.isEmpty(), "unavailable catalog is visible");
         const auto version = QString("GE-Proton99-1"), runner = root + "/.novelty/runners/" + version;
         file(runner + "/proton", "#!/bin/sh\n");
         QFile::setPermissions(runner + "/proton", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);

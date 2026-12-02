@@ -75,13 +75,11 @@ QIcon uiIcon(const QString &name) {
     else if (name == "grid") for (int y : {5, 14}) for (int x : {5, 14}) p.drawRoundedRect(QRectF(x, y, 5, 5), 1, 1);
     else if (name == "list") for (int y : {6, 12, 18}) { p.drawPoint(5, y); p.drawLine(10, y, 20, y); }
     else if (name == "search") { p.drawEllipse(QRectF(4, 4, 11, 11)); p.drawLine(14, 14, 20, 20); }
-    else if (name == "folder") { QPainterPath path; path.moveTo(3, 7); path.lineTo(3, 19); path.lineTo(21, 19); path.lineTo(21, 8); path.lineTo(11, 8); path.lineTo(9, 5); path.lineTo(3, 5); path.closeSubpath(); p.drawPath(path); }
     else if (name == "play") { p.setBrush(QColor("#d2ddec")); p.setPen(Qt::NoPen); QPainterPath path; path.moveTo(8, 5); path.lineTo(19, 12); path.lineTo(8, 19); path.closeSubpath(); p.drawPath(path); }
     else if (name == "trash") { p.setPen(QPen(QColor("#e99494"), 1.7)); p.drawLine(5, 6, 19, 6); p.drawLine(9, 3, 15, 3); p.drawRect(QRectF(7, 7, 10, 14)); p.drawLine(10, 10, 10, 17); p.drawLine(14, 10, 14, 17); }
     else if (name == "rescan") { p.drawArc(QRectF(4, 4, 16, 16), 35 * 16, 280 * 16); p.drawLine(19, 4, 20, 10); p.drawLine(20, 10, 14, 9); }
     else if (name == "gear") { p.drawEllipse(QRectF(6, 6, 12, 12)); p.drawEllipse(QRectF(10, 10, 4, 4)); for (int a = 0; a < 360; a += 45) { p.save(); p.translate(12, 12); p.rotate(a); p.drawLine(0, -7, 0, -10); p.restore(); } }
     else if (name == "manage") { for (int x : {6, 12, 18}) p.drawLine(x, 4, x, 20); p.setBrush(QColor("#14263b")); p.drawEllipse(QPointF(6, 9), 2, 2); p.drawEllipse(QPointF(12, 15), 2, 2); p.drawEllipse(QPointF(18, 8), 2, 2); }
-    else if (name == "gamepad") { p.drawRoundedRect(QRectF(2, 6, 20, 13), 4, 4); p.drawLine(6, 12, 12, 12); p.drawLine(9, 9, 9, 15); p.drawPoint(16, 10); p.drawPoint(19, 14); }
     return QIcon(pix);
 }
 Cover::Cover(QWidget *parent) : QWidget(parent) { setFixedHeight(200); setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); }
