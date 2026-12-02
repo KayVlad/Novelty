@@ -168,7 +168,8 @@ ServerRevisionConflict::ServerRevisionConflict(int revision)
     : std::runtime_error("Server save revision changed; the upload was not published."),
       currentRevision(revision) {}
 
-SaveServerStore::SaveServerStore(const QString &root) : root_(QDir::cleanPath(QFileInfo(root).absoluteFilePath())) {
+SaveServerStore::SaveServerStore(const QString &root) : root_(canonicalPath(root)) {
+    if (QFileInfo(root).isSymbolicLink()) fail("Server storage cannot pass through symbolic links: " + root);
     noLinks(root_);
     if (!QDir().mkpath(root_)) fail("Cannot create save server storage.");
     if (!QFile::setPermissions(root_, QFileDevice::ReadOwner | QFileDevice::WriteOwner |

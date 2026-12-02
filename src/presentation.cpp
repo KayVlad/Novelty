@@ -15,6 +15,7 @@ constexpr int cardInset = 10;
 int cardHeight(int width) { return qRound((width - cardInset) * 4.0 / 3.0) + cardInset; }
 QCache<QString, QImage> &coverCache() { static QCache<QString, QImage> cache(32 * 1024); return cache; }
 void drawCover(QPainter &p, const QRectF &r, const QString &name, const QImage &image = {}, bool remote = false) {
+    if (r.width() <= 0 || r.height() <= 0) return;
     p.save(); p.setClipRect(r, Qt::IntersectClip);
     if (!image.isNull()) {
         const double targetRatio = r.width() / r.height();

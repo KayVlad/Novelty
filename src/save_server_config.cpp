@@ -8,6 +8,7 @@
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qjsondocument.h>
 #include <QtCore/qjsonobject.h>
+#include <QtCore/qlockfile.h>
 #include <QtCore/qsavefile.h>
 #include <QtCore/quuid.h>
 #include <stdexcept>
@@ -23,8 +24,13 @@ QString configPath(const Library &library) {
         id.toUtf8(), QCryptographicHash::Sha256).toHex()) + ".json";
 }
 void noLinks(const QString &path) {
-    auto current = QString("/");
-    for (const auto &part : QDir::cleanPath(QFileInfo(path).absoluteFilePath()).split('/', Qt::SkipEmptyParts)) {
+    const auto base = appDataDirectory();
+    if (QFileInfo(base).isSymbolicLink()) fail("Save server settings path is a symbolic link.");
+    const auto relative = QDir(base).relativeFilePath(QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
+    if (QDir::isAbsolutePath(relative) || relative == ".." || relative.startsWith("../"))
+        fail("Save server settings path is outside application data.");
+    auto current = base;
+    for (const auto &part : relative.split('/', Qt::SkipEmptyParts)) {
         current = QDir(current).filePath(part);
         if (QFileInfo(current).isSymbolicLink()) fail("Save server settings path is a symbolic link.");
     }
@@ -64,14 +70,17 @@ void saveSaveServerConfig(const Library &library, const SaveServerConfig &config
     if (!QDir().mkpath(directory()) || !QFile::setPermissions(directory(),
             QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
         fail("Cannot create private save server settings directory.");
+    QLockFile lock(path + ".lock"); lock.setStaleLockTime(0);
+    if (!lock.tryLock(5000)) fail("Save server settings are busy. Retry shortly.");
     QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly)) fail("Cannot write save server settings.");
+    if (!file.open(QIODevice::WriteOnly) ||
+        !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        fail("Cannot write save server settings.");
     const QJsonObject object{{"schema", 1}, {"profile_id", library.profileId()},
                              {"enabled", config.enabled}, {"url", config.url.toString()},
                              {"token", QString::fromLatin1(config.token)}, {"server_id", config.serverId}};
     const auto bytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
-    if (bytes.size() > 8192 || file.write(bytes) != bytes.size() || !file.commit() ||
-        !QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+    if (bytes.size() > 8192 || file.write(bytes) != bytes.size() || !file.commit())
         fail("Cannot publish private save server settings.");
 }
 

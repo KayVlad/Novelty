@@ -4,6 +4,7 @@
 #include <QtCore/qdir.h>
 #include <QtCore/qfile.h>
 #include <QtCore/qfileinfo.h>
+#include <QtCore/qhash.h>
 #include <QtCore/qjsonarray.h>
 #include <QtCore/qjsondocument.h>
 #include <QtCore/qjsonobject.h>
@@ -16,7 +17,9 @@
 #include <openssl/rand.h>
 #include <openssl/x509v3.h>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <sys/stat.h>
 
 namespace novelty {
 bool validDeviceName(const QString &name) {
@@ -87,8 +90,32 @@ void writePrivate(const QString &path, const QByteArray &bytes) {
     file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
     if (file.write(bytes) != bytes.size() || !file.commit()) fail("Cannot save local device identity.");
 }
+struct FileStamp {
+    dev_t dev = 0; ino_t ino = 0; mode_t mode = 0; off_t size = 0;
+    time_t mSec = 0; long mNsec = 0; time_t cSec = 0; long cNsec = 0;
+    bool operator==(const FileStamp &) const = default;
+};
+bool statNoFollow(const QString &path, FileStamp &stamp) {
+    struct stat st{};
+    if (::lstat(QFile::encodeName(path).constData(), &st) != 0 || S_ISLNK(st.st_mode)) return false;
+    stamp = {st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtim.tv_sec, st.st_mtim.tv_nsec, st.st_ctim.tv_sec, st.st_ctim.tv_nsec};
+    return true;
+}
+struct CachedIdentity { FileStamp dir, cert, key; DeviceIdentity value; };
+struct CachedPeers { FileStamp file; QString profileId; QList<TrustedPeer> peers; };
+std::mutex cacheMutex;
+QHash<QString, CachedIdentity> identityCache;
+QHash<QString, CachedPeers> peersCache;
+
 DeviceIdentity readIdentity(const QString &directory) {
     const auto certificatePath = directory + "/certificate.pem", keyPath = directory + "/private-key.pem";
+    FileStamp dirStamp, certStamp, keyStamp;
+    if (statNoFollow(directory, dirStamp) && statNoFollow(certificatePath, certStamp) && statNoFollow(keyPath, keyStamp)) {
+        std::lock_guard lock(cacheMutex);
+        const auto it = identityCache.constFind(directory);
+        if (it != identityCache.constEnd() && it->dir == dirStamp && it->cert == certStamp && it->key == keyStamp)
+            return it->value;
+    }
     const QFileInfo certInfo(certificatePath), keyInfo(keyPath);
     if (QFileInfo(directory).isSymbolicLink() || certInfo.isSymbolicLink() || keyInfo.isSymbolicLink() ||
         !certInfo.isFile() || !keyInfo.isFile() || keyInfo.permissions() & (QFile::ReadGroup | QFile::ReadOther | QFile::WriteGroup | QFile::WriteOther))
@@ -113,11 +140,23 @@ DeviceIdentity readIdentity(const QString &directory) {
     const auto fingerprint = QString::fromLatin1(QCryptographicHash::hash(QByteArray(reinterpret_cast<char *>(der), size),
                                                                           QCryptographicHash::Sha256).toHex());
     OPENSSL_free(der);
-    return {certificatePath, keyPath, fingerprint};
+    DeviceIdentity identity{certificatePath, keyPath, fingerprint};
+    if (statNoFollow(directory, dirStamp) && statNoFollow(certificatePath, certStamp) && statNoFollow(keyPath, keyStamp)) {
+        std::lock_guard lock(cacheMutex);
+        identityCache.insert(directory, {dirStamp, certStamp, keyStamp, identity});
+    }
+    return identity;
 }
 QString peersPath(const Library &lib) { return lib.dataRoot() + "/devices/" + lib.profileId() + "/peers.json"; }
 QList<TrustedPeer> readPeers(const Library &lib) {
     const auto path = peersPath(lib);
+    FileStamp stamp;
+    if (statNoFollow(path, stamp)) {
+        std::lock_guard lock(cacheMutex);
+        const auto it = peersCache.constFind(path);
+        if (it != peersCache.constEnd() && it->file == stamp && it->profileId == lib.profileId())
+            return it->peers;
+    }
     const QFileInfo info(path);
     if (!info.exists() && !info.isSymbolicLink()) return {};
     if (!info.isFile() || info.isSymbolicLink() || info.size() > 256 * 1024 ||
@@ -150,6 +189,10 @@ QList<TrustedPeer> readPeers(const Library &lib) {
             fail("Trusted-device record has a duplicate identity.");
         peers.append(peer);
     }
+    if (statNoFollow(path, stamp)) {
+        std::lock_guard lock(cacheMutex);
+        peersCache.insert(path, {stamp, lib.profileId(), peers});
+    }
     return peers;
 }
 void writePeers(const Library &lib, const QList<TrustedPeer> &peers) {
@@ -159,12 +202,15 @@ void writePeers(const Library &lib, const QList<TrustedPeer> &peers) {
         if (!peer.address.isEmpty()) { record["address"] = peer.address; record["port"] = int(peer.port); }
         records.append(record);
     }
-    QSaveFile file(peersPath(lib));
+    const auto path = peersPath(lib);
+    QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) ||
         !file.setPermissions(QFile::ReadOwner | QFile::WriteOwner)) fail("Cannot protect trusted-device records.");
     const auto bytes = QJsonDocument(QJsonObject{{"schema", 1}, {"profile_id", lib.profileId()},
                                                  {"peers", records}}).toJson(QJsonDocument::Compact);
     if (file.write(bytes) != bytes.size() || !file.commit()) fail("Cannot save trusted-device records.");
+    std::lock_guard lock(cacheMutex);
+    peersCache.remove(path);
 }
 } // namespace
 

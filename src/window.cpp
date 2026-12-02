@@ -370,7 +370,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         refreshPeerGames(); retryPendingServerSaves(); selectGame();
     });
     playtimeTimer_.setInterval(1000);
-    connect(&playtimeTimer_, &QTimer::timeout, this, [this] { updatePlaytime(); });
+    connect(&playtimeTimer_, &QTimer::timeout, this, [this] { if (library_ && isVisible()) updatePlaytime(); });
     playtimeTimer_.start();
     selectGame();
     const auto initial = root.isEmpty() ? loadAppSettings()["gamesRoot"].toString() : root;
@@ -549,10 +549,9 @@ void Window::refresh() {
     selectGame();
 }
 void Window::updatePlaytime() {
-    const auto current = selected();
-    listForceClose_->setVisible(library_ && rootAvailable() && !current.id.isEmpty() &&
-        !model_->remoteGames.contains(current.id) && canForceCloseGame(*library_, current.id));
     const auto game = selected();
+    listForceClose_->setVisible(library_ && rootAvailable() && !game.id.isEmpty() &&
+        !model_->remoteGames.contains(game.id) && canForceCloseGame(*library_, game.id));
     playedTimeRow_->hide();
     for (auto label : {timePlayed_, lastPlayed_}) { label->setText("—"); label->setToolTip({}); }
     if (!library_ || game.id.isEmpty() || !rootAvailable() || model_->remoteGames.contains(game.id)) return;

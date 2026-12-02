@@ -142,7 +142,7 @@ SteamShortcutResult addSteamShortcut(const Library &lib, const Game &game, const
     quint32 appId = quint32(quint8(digest[0])) | (quint32(quint8(digest[1])) << 8) |
                     (quint32(quint8(digest[2])) << 16) | (quint32(quint8(digest[3])) << 24);
     appId |= 0x80000000u;
-    while (appIds.contains(appId)) ++appId;
+    while (appIds.contains(appId)) appId = (appId + 1u) | 0x80000000u;
     QByteArray entry; key(entry, 0, QByteArray::number(nextIndex));
     integer(entry, "appid", appId);
     string(entry, "appname", game.name.toUtf8());

@@ -194,13 +194,13 @@ void Window::settings() {
         }
         if (!selected) { selectedOwner = prepareSetupLibrary(selectedRoot, desired["default_recipe"].toString()); selected = selectedOwner.get(); }
         const auto before = selected->settings();
-        if (managerPinChosen || desired["runner"] != before["runner"]) syncGeProvisioningPolicy(*selected, desired["runner"].toString());
         if (desired != before) selected->setSettings(desired);
         try { if (serverChanged) saveSaveServerConfig(*selected, configured); }
         catch (...) {
             if (desired != before && selected->settings() == desired) selected->setSettings(before);
             throw;
         }
+        if (managerPinChosen || desired["runner"] != before["runner"]) syncGeProvisioningPolicy(*selected, desired["runner"].toString());
         loadForm(desired, configured);
         if (serverChanged) {
             for (const auto &game : selected->games()) {
@@ -280,8 +280,14 @@ void Window::settings() {
     });
     connect(protonManager, &QPushButton::clicked, &dialog, [&] {
         try { if (!activeOperation()) return; } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); return; }
-        const auto choice = manageProton(&dialog, *library_, *geUpdates_, runnerValue());
+        const auto currentSelection = runnerValue();
+        const auto choice = manageProton(&dialog, *library_, *geUpdates_, currentSelection);
+        const QSignalBlocker blockRunner(runner);
+        runner->clear(); runner->addItem("Automatic", QString());
+        for (const auto &path : installedRunners(selectedRoot)) setRunnerChoice(runner, path);
+        runner->addItems({"ge-proton-latest", "proton-latest", "proton-experimental"});
         if (!choice.isEmpty()) { chooseRunner(choice); managerPinChosen = true; }
+        else chooseRunner(currentSelection);
     });
     connect(getUmu, &QPushButton::clicked, &dialog, [&] {
         try { if (!activeOperation()) return; } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); return; }

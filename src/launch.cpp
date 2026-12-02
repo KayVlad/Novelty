@@ -78,15 +78,20 @@ Command launchCommand(const Library &lib, const Game &g, bool prepare) {
     }
     if (g.backend != "umu") fail("Unsupported launch backend.");
     auto umu = g.umuLauncher.isEmpty() ? lib.settings()["umu"].toString() :
-               g.umuResolved;
+               (g.umuResolved.isEmpty() ? resolveUmuSelector(lib.root(), g.umuLauncher) : g.umuResolved);
     if (umu == "umu-run" && resolveProgram(umu).isEmpty()) {
         umu = lib.dataRoot() + "/tools/umu-run";
         if (resolveProgram(umu).isEmpty()) umu = managedUmuPath(lib.root());
     }
     c.program = resolveProgram(umu);
     if (c.program.isEmpty()) fail("umu-run was not found. Install umu-launcher or set its executable in Settings.");
-    if (!runnerInstallationReady(lib.root(), g.runner)) fail("The selected Proton installation is missing or unverified. Review its path in Manage or Proton Manager.");
-    if (!g.runnerRevision.isEmpty() && runnerVersion(g.runner) != g.runnerRevision)
+    auto effectiveRunner = g.runner;
+    if (effectiveRunner.isEmpty() && !g.runnerSelector.isEmpty())
+        effectiveRunner = resolveRunnerSelector(lib.root(), g.runnerSelector);
+    if (effectiveRunner.isEmpty() && g.runnerSelector.isEmpty())
+        effectiveRunner = resolveRunnerSelector(lib.root(), lib.settings()["runner"].toString());
+    if (!runnerInstallationReady(lib.root(), effectiveRunner)) fail("The selected Proton installation is missing or unverified. Review its path in Manage or Proton Manager.");
+    if (!g.runner.isEmpty() && !g.runnerRevision.isEmpty() && runnerVersion(effectiveRunner) != g.runnerRevision)
         fail("The selected Proton version changed. Review the runner in Manage and save to accept its current version.");
     if (!prepare && !QFileInfo(g.executable).isFile()) fail("Choose the game's executable in Manage.");
     if (!QFileInfo(c.cwd).isDir()) fail("The working directory is unavailable.");
@@ -103,7 +108,7 @@ Command launchCommand(const Library &lib, const Game &g, bool prepare) {
         c.environment.insert("LANG", g.locale);
     }
     c.environment.insert("WINEPREFIX", lib.prefix(g.id));
-    c.environment.insert("PROTONPATH", canonicalPath(g.runner));
+    c.environment.insert("PROTONPATH", canonicalPath(effectiveRunner));
     c.environment.insert("GAMEID", g.umuGameId.isEmpty() ? "umu-default" : g.umuGameId);
     c.environment.insert("STORE", g.store.isEmpty() ? "none" : g.store);
     c.environment.insert("PROTON_VERB", "waitforexitandrun");
@@ -210,10 +215,15 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
     const auto operationPath = lib.gamePath(id, "extra-launch.json");
     try {
         auto g = lib.game(id);
-        if (g.backend == "umu" && g.runner.isEmpty() && !g.runnerSelector.isEmpty()) {
-            g.runner = resolveRunnerSelector(lib.root(), g.runnerSelector);
-            if (!g.runner.isEmpty()) g.runnerRevision = runnerVersion(g.runner);
+        if (g.backend == "umu" && g.runner.isEmpty()) {
+            const auto selector = !g.runnerSelector.isEmpty() ? g.runnerSelector : lib.settings()["runner"].toString();
+            if (!selector.isEmpty()) {
+                g.runner = resolveRunnerSelector(lib.root(), selector);
+                if (!g.runner.isEmpty()) g.runnerRevision = runnerVersion(g.runner);
+            }
         }
+        if (g.backend == "umu" && !g.umuLauncher.isEmpty() && g.umuResolved.isEmpty())
+            g.umuResolved = resolveUmuSelector(lib.root(), g.umuLauncher);
         const auto requiredApproval = winetricksApproval(lib, g);
         if (!requiredApproval.isEmpty() && requiredApproval != winetricksApprovalToken)
             fail("Winetricks components need approval before preparation: " + pendingWinetricks(lib, g).join(", ") +
@@ -254,7 +264,7 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
         const auto logPath = lib.gamePath(id, "launch.log");
         QFile::remove(logPath + ".previous"); QFile::rename(logPath, logPath + ".previous");
         QFile log(logPath);
-        if (!log.open(QIODevice::WriteOnly)) fail("Cannot create launch log: " + log.errorString());
+        if (!log.open(QIODevice::WriteOnly | QIODevice::Append)) fail("Cannot create launch log: " + log.errorString());
         log.write(("Novelty 0.1 | " + now() + "\nGame: " + g.name + "\nBackend: " + g.backend + "\n" +
                    (debugWine ? "One-launch Wine debug: +seh,+loaddll (log capped at 1 MiB)\n" : "")).toUtf8());
         if (g.backend == "steam") {

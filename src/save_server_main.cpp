@@ -159,8 +159,16 @@ private:
             const auto colon = line.indexOf(':');
             if (colon <= 0 || line.contains('\0')) { error(400, "Bad Request", "bad_header"); return false; }
             const auto name = line.left(colon).toLower();
-            if (headers.contains(name)) { error(400, "Bad Request", "duplicate_header"); return false; }
-            headers.insert(name, line.mid(colon + 1).trimmed());
+            const auto value = line.mid(colon + 1).trimmed();
+            if (headers.contains(name)) {
+                const bool singleValued = name == "host" || name == "content-length" || name == "transfer-encoding" ||
+                    name == "expect" || name == "authorization" || name == "x-expected-revision" ||
+                    name.startsWith("x-novelty-");
+                if (singleValued) { error(400, "Bad Request", "duplicate_header"); return false; }
+                headers[name] = headers[name] + ", " + value;
+                continue;
+            }
+            headers.insert(name, value);
         }
         const auto authorization = headers.value("authorization");
         const auto presented = authorization.mid(7);
@@ -284,7 +292,7 @@ private:
     }
     void beginDownload(const ServerSaveRevision &current) {
         download_.setFileName(stage_->path() + "/download.nvsb");
-        if (!download_.open(QIODevice::ReadOnly)) fail("Cannot open server download.");
+        if (!download_.open(QIODevice::ReadOnly)) { error(500, "Internal Server Error", "storage_error"); return; }
         answered_ = true; timeout_.start(30000);
         QByteArray message = "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\n";
         message += "Content-Type: application/vnd.novelty.save-bundle-v1\r\n";

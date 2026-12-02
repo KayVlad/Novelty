@@ -4,6 +4,7 @@
 #include "save_server_config.h"
 #include "save_server_sync.h"
 #include "app_settings.h"
+#include "runtime.h"
 #include <QtWidgets/qapplication.h>
 #include <QtCore/qcommandlineparser.h>
 #include <QtCore/qcoreapplication.h>
@@ -64,7 +65,7 @@ int main(int argc, char **argv) {
     bool headless = false;
     for (int i = 1; i < argc; ++i) {
         const auto option = QByteArray(argv[i]).split('=').first();
-        if (option == "--install" || option == "--debug-wine" || option == "--run" || option == "--prepare" || option == "--sync-server-game" || option == "--prefix-tool" || option == "--peer-checked" || option == "--approve-winetricks" || option.startsWith("--extra-") || option == "--list" || option == "--version" || option == "--help") headless = true;
+        if (option == "--monitor" || option == "--install" || option == "--debug-wine" || option == "--run" || option == "--prepare" || option == "--sync-server-game" || option == "--prefix-tool" || option == "--peer-checked" || option == "--approve-winetricks" || option.startsWith("--extra-") || option == "--list" || option == "--version" || option == "-v" || option == "--help" || option == "-h") headless = true;
     }
     std::unique_ptr<QCoreApplication> app;
     if (headless) app = std::make_unique<QCoreApplication>(argc, argv);
@@ -73,6 +74,7 @@ int main(int argc, char **argv) {
     QCommandLineParser parser; parser.setApplicationDescription("A focused visual novel launcher for Linux and Steam Deck.");
     parser.addHelpOption(); parser.addVersionOption();
     parser.addOption({"root", "Main Games folder", "path"});
+    parser.addOption({"monitor", "Internal detached launch monitor", "spec"});
     parser.addOption({"run", "Launch a saved installation without opening the UI", "id"});
     parser.addOption({"novelty-shortcut", "Steam shortcut identity marker", "identity"});
     parser.addOption({"install", "Run the installer for a pending installation", "id"});
@@ -92,6 +94,11 @@ int main(int argc, char **argv) {
     parser.process(*app);
     try {
         if (headless) {
+            if (parser.isSet("monitor")) {
+                if (parser.optionNames().size() != 1 || !parser.positionalArguments().isEmpty())
+                    throw std::runtime_error("Use --monitor internally only.");
+                return novelty::runMonitorFromSpec(parser.value("monitor"));
+            }
             if (!parser.isSet("root")) throw std::runtime_error("--root is required for headless commands.");
             if (int(parser.isSet("run")) + int(parser.isSet("prepare")) + int(parser.isSet("list")) + int(parser.isSet("install")) + int(parser.isSet("sync-server-game")) != 1 ||
                 (parser.isSet("prefix-tool") && (!parser.isSet("run") || parser.value("prefix-tool").isEmpty())) ||

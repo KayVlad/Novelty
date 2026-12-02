@@ -15,10 +15,11 @@ Game Library::installationDefaults() const {
     Game g; g.folder = root(); g.workingDirectory = root();
     for (const auto &recipe : loadRecipes(root()))
         if (recipe.id == settings()["default_recipe"].toString("general-game")) {
-            applyRecipeToGame(g, recipe); break;
+            applyRecipeToGame(g, recipe, root()); break;
         }
     // Installers are Windows programs even when the library's default is native.
     g.backend = "umu"; g.executable.clear();
+    if (!g.recipeBase.isEmpty()) g.recipeBase["backend"] = "umu";
     if (g.runnerSelector.isEmpty()) g.runnerSelector = settings()["runner"].toString();
     g.runner = resolveRunnerSelector(root(), g.runnerSelector);
     g.runnerRevision = runnerVersion(g.runner);
@@ -83,17 +84,12 @@ QString Library::finishInstallation(const QString &id) {
         for (const auto &recipe : choice.matches) g.recipeCandidates.append(recipe.id);
     } else {
         const auto overrides = g.recipeOverrides;
-        const auto installerRunner = g.runner, installerSelector = g.runnerSelector;
-        applyRecipeToGame(g, choice.selected());
+        applyRecipeToGame(g, choice.selected(), root());
         if (choice.selected().tier != "general" && choice.selected().runnerExplicit &&
             g.runner == settings()["runner"].toString())
             { g.runner.clear(); g.runnerRevision.clear(); }
-        g.recipeBase = portableGameSettings(g);
-        g.recipeOverrides = overrides;
-        if (overrides.contains("locale")) g.locale = overrides["locale"] == "system" ? QString() : overrides["locale"].toString();
-        if (overrides.contains("runner")) {
-            g.runner = installerRunner; g.runnerSelector = installerSelector; g.runnerRevision = runnerVersion(g.runner);
-        }
+        g.recipeBase = recipeSettingsSnapshot(g);
+        replayRecipeOverrides(root(), g, overrides);
     }
     g.installPending = false; g.installer.clear(); store(g);
     const QString message = g.executable.isEmpty() ? "Installation detected. Choose the game's executable in Manage → Setup." : "Installation detected. Your game is ready to launch.";

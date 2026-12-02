@@ -191,11 +191,11 @@ void Window::devices() {
             if (QHostAddress(host->text().trimmed()).isNull()) {
                 state->setText("Enter the other device's LAN IP address."); return;
             }
-            auto connection = new LanConnection(*library_, true, &pair);
-            attach(connection, true);
             bool validPort = false;
             const auto number = port->text().toUShort(&validPort);
-            if (!validPort || number == 0) { state->setText("Enter a valid port."); connection->deleteLater(); active = nullptr; return; }
+            if (!validPort || number == 0) { state->setText("Enter a valid port."); return; }
+            auto connection = new LanConnection(*library_, true, &pair);
+            attach(connection, true);
             connection->connectTo(host->text().trimmed(), number);
         });
         connect(checkedCode, &QCheckBox::toggled, &pair, [&](bool checked) {

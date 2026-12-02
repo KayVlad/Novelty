@@ -442,11 +442,12 @@ QStringList recipeExecutables(const Recipe &recipe, const QString &gameFolder, c
         (QFileInfo(path).suffix().compare("exe", Qt::CaseInsensitive) == 0 ? windows : native).append(path);
     return windows.isEmpty() ? native : windows;
 }
-void applyRecipeToGame(Game &game, const Recipe &recipe) {
+void applyRecipeToGame(Game &game, const Recipe &recipe, const QString &libraryRoot) {
     // Missing fields have neutral defaults from the bundled base recipe. Always
     // assign them so applying a different recipe cannot retain old launch values.
     auto settings = QJsonDocument::fromJson(defaults::game).object()["settings"].toObject();
     for (auto it = recipe.settings.begin(); it != recipe.settings.end(); ++it) settings[it.key()] = it.value();
+    const auto root = libraryRoot.isEmpty() ? QFileInfo(game.folder).absolutePath() : libraryRoot;
     game.recipeId = recipe.id; game.recipeRevision = QString::fromLatin1(recipe.revision);
     game.recipeOverrides = {};
     game.recipeCandidates.clear(); game.category = recipe.category;
@@ -457,7 +458,7 @@ void applyRecipeToGame(Game &game, const Recipe &recipe) {
     if (!game.runnerSelector.isEmpty()) { game.runner.clear(); game.runnerRevision.clear(); }
     game.umuLauncher = settings["umu_launcher"].toString();
     game.umuResolved = game.umuLauncher.isEmpty() ? QString() :
-        resolveUmuSelector(QFileInfo(game.folder).absolutePath(), game.umuLauncher);
+        resolveUmuSelector(root, game.umuLauncher);
     game.umuGameId = settings["umu_game_id"].toString();
     game.store = settings["store"].toString();
     game.steamId = settings["steam_id"].toString();
@@ -481,6 +482,47 @@ void applyRecipeToGame(Game &game, const Recipe &recipe) {
     if (const auto relative = settings["working_directory"].toString(); !relative.isEmpty())
         game.workingDirectory = relative == "." ? game.folder : canonicalPath(checkedPath(game.folder, relative));
     game.recipeBase = recipeSettingsSnapshot(game);
+}
+void replayRecipeOverrides(const QString &libraryRoot, Game &updated, const QJsonObject &overrides) {
+    for (auto it = overrides.begin(); it != overrides.end(); ++it) {
+        const auto key = it.key();
+        const auto value = it.value();
+        if (key == "engine") updated.engine = value.toString();
+        else if (key == "backend") updated.backend = value.toString();
+        else if (key == "executable") {
+            const auto rel = value.toString();
+            updated.executable = (value.isNull() || rel.isEmpty()) ? QString() : canonicalPath(QDir(updated.folder).filePath(rel));
+        } else if (key == "working_directory") {
+            const auto rel = value.toString();
+            updated.workingDirectory = rel == "." ? updated.folder :
+                (value.isNull() || rel.isEmpty()) ? QString() : canonicalPath(QDir(updated.folder).filePath(rel));
+        } else if (key == "runner") {
+            const auto selector = value.toString();
+            if (selector.isEmpty()) { updated.runner.clear(); updated.runnerSelector.clear(); updated.runnerRevision.clear(); }
+            else if (QDir::isAbsolutePath(selector)) { updated.runner = selector; updated.runnerSelector.clear(); updated.runnerRevision = runnerVersion(selector); }
+            else if (isRunnerAlias(selector)) { updated.runner.clear(); updated.runnerSelector = selector; updated.runnerRevision.clear(); }
+            else { updated.runnerSelector = selector; updated.runner = resolveRunnerSelector(libraryRoot, selector); updated.runnerRevision = runnerVersion(updated.runner); }
+        } else if (key == "umu_launcher") {
+            updated.umuLauncher = value.toString();
+            updated.umuResolved = updated.umuLauncher.isEmpty() ? QString() : resolveUmuSelector(libraryRoot, updated.umuLauncher);
+        } else if (key == "umu_game_id") updated.umuGameId = value.toString();
+        else if (key == "store") updated.store = value.toString();
+        else if (key == "steam_id") updated.steamId = value.toString();
+        else if (key == "locale") updated.locale = value == "system" ? QString() : value.toString();
+        else if (key == "arguments") {
+            updated.arguments.clear();
+            for (const auto &argument : value.toArray()) updated.arguments.append(argument.toString());
+        } else if (key == "environment") {
+            updated.environment.clear();
+            const auto environment = value.toObject();
+            for (auto env = environment.begin(); env != environment.end(); ++env)
+                updated.environment[env.key()] = env.value().toString();
+        } else if (key == "winetricks") {
+            updated.winetricks.clear();
+            for (const auto &verb : value.toArray()) updated.winetricks.append(verb.toString());
+        } else if (key == "save_candidates") updated.recipeSaves = value.toArray();
+    }
+    updated.recipeOverrides = overrides;
 }
 QJsonObject recipeSettingsSnapshot(const Game &game) {
     QJsonObject settings{{"backend", game.backend}, {"engine", game.engine},
@@ -700,11 +742,12 @@ void removeRecipe(const QString &libraryRoot, const QString &tier, const QString
     if (!QFileInfo(path).isFile() || QFileInfo(path).isSymbolicLink() || !QFile::remove(path))
         fail("Cannot remove recipe " + path);
 }
-QString resolveRunnerSelector(const QString &libraryRoot, const QString &selector) {
+QString resolveRunnerSelector(const QString &libraryRoot, const QString &selector, const QStringList *cachedInventory) {
     if (selector.isEmpty()) return {};
     if (QDir::isAbsolutePath(selector))
         return runnerInstallationReady(libraryRoot, selector) ? canonicalPath(selector) : QString();
-    const auto runners = installedRunners(libraryRoot);
+    const auto owned = cachedInventory ? QStringList{} : installedRunners(libraryRoot);
+    const auto &runners = cachedInventory ? *cachedInventory : owned;
     QString winner; QList<int> best;
     for (const auto &runner : runners) {
         const auto name = QFileInfo(runner).fileName();

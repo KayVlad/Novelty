@@ -2,6 +2,7 @@
 #include "filesystem_durability.h"
 #include "core.h"
 #include "recipes.h"
+#include "runner_manager.h"
 #include "runtime.h"
 #include <QtCore/qdir.h>
 #include <QtCore/qdiriterator.h>
@@ -187,13 +188,13 @@ FolderImportResult Library::addFolder(const QString &chosen, const QString &nati
             if (choice.ambiguous()) {
                 for (const auto &recipe : choice.matches) g.recipeCandidates.append(recipe.id);
             } else {
-                applyRecipeToGame(g, choice.selected());
+                applyRecipeToGame(g, choice.selected(), root());
                 if (choice.selected().tier == "general" && candidate.native) {
                     g.backend = "native"; g.runner.clear(); g.runnerRevision.clear(); g.runnerSelector.clear();
                 }
                 if (choice.selected().settings.contains("runner") &&
                     ((choice.selected().tier != "general" && choice.selected().runnerExplicit) ||
-                     !QFileInfo(QDir(g.runner).filePath("proton")).isFile())) {
+                     (!isRunnerAlias(g.runner) && !QFileInfo(QDir(g.runner).filePath("proton")).isFile()))) {
                     g.runner.clear(); g.runnerRevision.clear();
                 }
                 executables = recipeExecutables(choice.selected(), path, executables);
@@ -206,9 +207,9 @@ FolderImportResult Library::addFolder(const QString &chosen, const QString &nati
                 g.executable = movedPath(selectedNative, source, path);
                 if (!nativeExecutable(g.executable)) fail("The selected Linux executable changed during import.");
                 g.workingDirectory = QFileInfo(g.executable).absolutePath();
-                g.backend = "native"; g.runner.clear(); g.runnerRevision.clear();
+                g.backend = "native"; g.runner.clear(); g.runnerRevision.clear(); g.runnerSelector.clear();
             }
-            if (!choice.ambiguous()) g.recipeBase = portableGameSettings(g);
+            if (!choice.ambiguous()) g.recipeBase = recipeSettingsSnapshot(g);
         } else {
             g = previous; g.folder = path; g.executable = movedPath(g.executable, source, path);
             g.workingDirectory = movedPath(g.workingDirectory, source, path);

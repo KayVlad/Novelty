@@ -81,12 +81,15 @@ void await(QNetworkReply &reply, int timeoutMs, QFile *download = nullptr, bool 
     else if (download) drain();
     if (writeFailed) fail("Save server download exceeded its limit or could not be staged.");
     if (!timeout.isActive() || (transfer && !lifetime.isActive())) fail("Save server request timed out.");
-    if (status(reply) < 200 || status(reply) >= 300) {
-        if (status(reply) == 409) {
+    const int code = status(reply);
+    if (code == 0 && reply.error() != QNetworkReply::NoError)
+        fail("Save server is unavailable: " + reply.errorString());
+    if (code < 200 || code >= 300) {
+        if (code == 409) {
             const auto object = QJsonDocument::fromJson(reply.readAll()).object();
             throw RemoteRevisionConflict(object["current_revision"].toInt(-1));
         }
-        fail("Save server rejected the request (HTTP " + QString::number(status(reply)) + ").");
+        fail("Save server rejected the request (HTTP " + QString::number(code) + ").");
     }
     if (reply.error() != QNetworkReply::NoError)
         fail("Save server is unavailable: " + reply.errorString());

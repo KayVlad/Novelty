@@ -32,7 +32,8 @@ bool recipeMatches(const Recipe &, const QString &gameFolder, const QStringList 
 QString recipePath(const QString &libraryRoot, const QString &tier, const QString &id);
 void saveRecipe(const QString &libraryRoot, const QString &tier, const QByteArray &json);
 void removeRecipe(const QString &libraryRoot, const QString &tier, const QString &id);
-void applyRecipeToGame(Game &, const Recipe &);
+void applyRecipeToGame(Game &, const Recipe &, const QString &libraryRoot = {});
+void replayRecipeOverrides(const QString &libraryRoot, Game &updated, const QJsonObject &overrides);
 QJsonObject recipeSettingsSnapshot(const Game &);
 QJsonObject portableGameSettings(const Game &, QStringList *omissions = nullptr);
 QJsonObject gameRecipeDocument(const Game &, const QString &id, const QString &libraryRoot, const Recipe *parent = nullptr,
@@ -43,7 +44,7 @@ QJsonObject parseLibraryPreset(const QByteArray &);
 QJsonObject applyLibraryPreset(const QJsonObject &current, const QJsonObject &document,
                                const QString &libraryRoot);
 QStringList recipeExecutables(const Recipe &, const QString &gameFolder, const QStringList &found);
-QString resolveRunnerSelector(const QString &libraryRoot, const QString &selector);
+QString resolveRunnerSelector(const QString &libraryRoot, const QString &selector, const QStringList *cachedInventory = nullptr);
 QString resolveUmuSelector(const QString &libraryRoot, const QString &selector);
 
 } // namespace novelty

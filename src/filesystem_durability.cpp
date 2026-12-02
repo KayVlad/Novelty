@@ -39,10 +39,22 @@ void tree(const std::filesystem::path &path) {
 void persistTree(const QString &path) { tree(std::filesystem::path(QFile::encodeName(path).constData())); }
 void persistParent(const QString &path) {
     // Include ancestors: mkpath may have created several previously unpersisted directories.
+    // Resolve canonical parent first so OS-level symlinks (e.g. /home -> /var/home on Bazzite) work.
     auto parent = QFileInfo(path).absolutePath();
     while (!checkedExists(parent) && parent != "/") parent = QFileInfo(parent).absolutePath();
+    parent = canonicalPath(parent);
+    const auto immediate = parent;
     while (true) {
-        flush(parent, true);
+        const int fd = open(QFile::encodeName(parent).constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY);
+        if (fd < 0) {
+            if (parent != immediate && (errno == EACCES || errno == EPERM)) break;
+            failure(parent);
+        }
+        int result;
+        do { result = fsync(fd); } while (result < 0 && errno == EINTR);
+        const int error = errno;
+        close(fd);
+        if (result < 0) { errno = error; failure(parent); }
         if (parent == "/") break;
         parent = QFileInfo(parent).absolutePath();
     }

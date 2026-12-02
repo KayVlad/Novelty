@@ -1,5 +1,6 @@
 #include "playtime.h"
 #include "playtime_chart.h"
+#include "game_environment.h"
 #include <QtCore/qlocale.h>
 #include "window_internal.h"
 #include <QtCore/qregularexpression.h>
@@ -578,9 +579,6 @@ void Window::manage() {
     compatibilityForm->addRow("Proton version", inheritedRow("runner", runner)); compatibilityForm->addRow("Locale", inheritedRow("locale", locale));
     compatibilityForm->addRow("Winetricks components", inheritedRow("winetricks", requestedWinetricks));
     compatibilityForm->addRow("Effective setup", effective);
-    connect(runner, &QComboBox::currentTextChanged, &d, updateEffective);
-    connect(locale, &QComboBox::currentTextChanged, &d, updateEffective);
-    connect(backend, &QComboBox::currentIndexChanged, &d, updateEffective);
     updateOrigins(); updateEffective();
     locale->lineEdit()->setPlaceholderText("System default");
     locale->setToolTip("Used by the game and patches. ja_JP.UTF-8 can fix garbled text in older Japanese installers.");
@@ -868,7 +866,7 @@ void Window::manage() {
         } catch (const std::exception &e) { saveMessage->setText(QString::fromUtf8(e.what())); }
     });
     connect(resolveServer, &QPushButton::clicked, &d, [&, renderSnapshots, renderSaveStatus] {
-        if (mappingPath->isModified() || serverGameKey->isModified()) { saveMessage->setText("Save the new location or server link before resolving server saves."); return; }
+        if (mappingsDirty() || serverGameKey->isModified()) { saveMessage->setText("Save the new location or server link before resolving server saves."); return; }
         try {
             const auto config = loadSaveServerConfig(*library_);
             const auto root = library_->root(), id = g.id;
@@ -1074,10 +1072,18 @@ void Window::manage() {
             beforeSettings.remove("metadata"); currentSettings.remove("metadata");
             if (beforeSettings != currentSettings) throw std::runtime_error("Settings changed outside this dialog. Reopen Manage before saving.");
             edited.metadata = current.metadata;
-            edited.name = name->text().trimmed(); edited.executable = exe->text(); edited.workingDirectory = cwd->text();
+            edited.name = name->text().trimmed(); edited.executable = exe->text(); edited.workingDirectory = cwd->text().trimmed();
             if (resetKeys.contains("runner")) edited.selectRunner({});
-            else if (runnerEdited) edited.selectRunner(runnerChoice(runner));
+            else if (runnerEdited) {
+                const auto chosen = runnerChoice(runner).trimmed();
+                if (chosen.isEmpty() && !edited.recipeBase.value("runner").toString().isEmpty()) {
+                    edited.runner.clear(); edited.runnerRevision.clear(); edited.runnerSelector.clear();
+                    edited.recipeOverrides["runner"] = QString();
+                } else edited.selectRunner(chosen);
+            }
             edited.locale = locale->currentText(); edited.backend = backend->currentData().toString(); edited.steamId = steamId->text().trimmed();
+            if (edited.backend == "umu" && !edited.workingDirectory.isEmpty() && !QFileInfo(edited.workingDirectory).isDir())
+                throw std::runtime_error("Choose an existing working directory.");
             const auto launcher = umuSelector->text().trimmed(), gameId = umuGameId->text().trimmed();
             if (!launcher.isEmpty() && !QDir::isAbsolutePath(launcher) &&
                 !QRegularExpression("^umu-(latest|[0-9]+(?:[.][0-9]+)*)$").match(launcher).hasMatch())
@@ -1100,10 +1106,19 @@ void Window::manage() {
             edited.arguments = args->toPlainText().split('\n', Qt::SkipEmptyParts); edited.environment.clear();
             for (auto line : env->toPlainText().split('\n', Qt::SkipEmptyParts)) {
                 const int pos = line.indexOf('='); if (pos <= 0) throw std::runtime_error("Environment entries must use KEY=value.");
-                edited.environment.insert(line.left(pos).trimmed(), line.mid(pos + 1));
+                const auto key = line.left(pos).trimmed(), val = line.mid(pos + 1);
+                if (!supportedGameEnvironment(key, val))
+                    throw std::runtime_error(("Unsupported game environment variable " + key + ".").toStdString());
+                edited.environment.insert(key, val);
             }
             const auto effectiveSettings = recipeSettingsSnapshot(edited);
-            for (const auto &key : explicitEdits) if (key != "runner") edited.recipeOverrides[key] = effectiveSettings[key];
+            static const QSet<QString> resettable{"backend", "runner", "locale", "winetricks"};
+            for (const auto &key : explicitEdits) {
+                if (key == "runner") continue;
+                if (!resettable.contains(key) && !g.recipeOverrides.contains(key) &&
+                    effectiveSettings[key] == edited.recipeBase.value(key)) continue;
+                edited.recipeOverrides[key] = effectiveSettings[key];
+            }
             for (const auto &key : resetKeys) edited.recipeOverrides.remove(key);
             if (auto installer = d.findChild<QLineEdit *>("pendingInstaller")) edited.installer = installer->text().trimmed();
             const auto saveConfig = editedSaveMappings();
@@ -1121,7 +1136,7 @@ void Window::manage() {
             if (savePathChanged && !loadSaveConfig(*library_, g.id).mappings.isEmpty()) {
                 const auto root = library_->root(), id = g.id;
                 try {
-                    runSaveOperation(this, "Checking saved progress",
+                    runSaveOperation(&d, "Checking saved progress",
                         "Verifying the selected save location…", [root, id] {
                             Library worker(root);
                             return createSaveSnapshot(worker, id);
@@ -1217,19 +1232,29 @@ void Window::manage() {
         saveCandidates->setEnabled(editable);
     };
     updateEditing(); updateDetails();
-    connect(&statisticsPoll, &QTimer::timeout, &d, [&] {
+    qint64 lastLogSize = -1, lastLogMtime = -1, lastOpMtime = -1;
+    connect(&statisticsPoll, &QTimer::timeout, &d, [&, lastLogSize, lastLogMtime, lastOpMtime]() mutable {
         try {
             updateEditing(); updateDetails();
             if (!log->textCursor().hasSelection()) {
-                QFile currentLog(library_->gamePath(g.id, "launch.log"));
-                if (currentLog.open(QIODevice::ReadOnly)) {
-                    auto contents = QString::fromUtf8(currentLog.read(1024 * 1024));
-                    const auto operation = readJson(library_->gamePath(g.id, "extra-launch.json"));
-                    if (!operation.isEmpty()) contents += "\nLast one-time executable operation:\n" + QString::fromUtf8(QJsonDocument(operation).toJson());
-                    if (contents != log->toPlainText()) {
-                        const int position = log->verticalScrollBar()->value();
-                        const bool tail = position == log->verticalScrollBar()->maximum();
-                        log->setPlainText(contents); log->verticalScrollBar()->setValue(tail ? log->verticalScrollBar()->maximum() : position);
+                const auto logPath = library_->gamePath(g.id, "launch.log");
+                const auto opPath = library_->gamePath(g.id, "extra-launch.json");
+                const QFileInfo logInfo(logPath), opInfo(opPath);
+                const qint64 logSize = logInfo.exists() ? logInfo.size() : -1;
+                const qint64 logMtime = logInfo.exists() ? logInfo.lastModified().toMSecsSinceEpoch() : -1;
+                const qint64 opMtime = opInfo.exists() ? opInfo.lastModified().toMSecsSinceEpoch() : -1;
+                if (logSize != lastLogSize || logMtime != lastLogMtime || opMtime != lastOpMtime) {
+                    lastLogSize = logSize; lastLogMtime = logMtime; lastOpMtime = opMtime;
+                    QFile currentLog(logPath);
+                    if (currentLog.open(QIODevice::ReadOnly)) {
+                        auto contents = QString::fromUtf8(currentLog.read(1024 * 1024));
+                        const auto operation = readJson(opPath);
+                        if (!operation.isEmpty()) contents += "\nLast one-time executable operation:\n" + QString::fromUtf8(QJsonDocument(operation).toJson());
+                        if (contents != log->toPlainText()) {
+                            const int position = log->verticalScrollBar()->value();
+                            const bool tail = position == log->verticalScrollBar()->maximum();
+                            log->setPlainText(contents); log->verticalScrollBar()->setValue(tail ? log->verticalScrollBar()->maximum() : position);
+                        }
                     }
                 }
             }
@@ -1274,7 +1299,7 @@ void Window::removeGame(const QString &id, QDialog *manageDialog) {
             QMessageBox::warning(this, "Removal incomplete", result.recoveryMessage + "\n\nUse Rescan to retry recovery. Remaining folders:\n\n" + result.cleanupPaths.join("\n\n"));
         }
     } catch (const std::exception &e) {
-        removing_ = false; refresh(); scanDelay_.start(); QMessageBox::warning(manageDialog, "Cannot remove game", QString::fromUtf8(e.what()));
+        removing_ = false; refresh(); scanDelay_.start(); QMessageBox::warning(manageDialog ? static_cast<QWidget *>(manageDialog) : this, "Cannot remove game", QString::fromUtf8(e.what()));
     }
 }
 void Window::relinkGame() {

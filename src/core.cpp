@@ -261,14 +261,22 @@ QJsonObject storedGame(const QString &root, const Game &game) {
     }
     return data;
 }
-Game resolvedGame(const QString &root, const QJsonObject &data) {
+Game resolvedGame(const QString &root, const QJsonObject &data, std::optional<QStringList> *cachedRunners = nullptr) {
+    auto resolve = [&](const QString &selector) -> QString {
+        if (selector.isEmpty() || QDir::isAbsolutePath(selector)) return resolveRunnerSelector(root, selector);
+        if (cachedRunners) {
+            if (!*cachedRunners) *cachedRunners = installedRunners(root);
+            return resolveRunnerSelector(root, selector, &**cachedRunners);
+        }
+        return resolveRunnerSelector(root, selector);
+    };
     auto game = Game::fromJson(data);
     game.folder = resolvedPath(root, game.folder);
     game.executable = resolvedPath(root, game.executable);
     game.workingDirectory = resolvedPath(root, game.workingDirectory);
     if (isRunnerAlias(game.runner)) {
         if (game.runnerSelector.isEmpty()) game.runnerSelector = game.runner;
-        game.runner = resolveRunnerSelector(root, game.runner);
+        game.runner = resolve(game.runner);
     } else game.runner = resolvedPath(root, game.runner);
     game.installer = resolvedPath(root, game.installer);
     game.umuResolved = resolvedPath(root, game.umuResolved);
@@ -283,11 +291,11 @@ Game resolvedGame(const QString &root, const QJsonObject &data) {
     const auto prior = game.recipeOverrides.value("runner").toString();
     if (!inherited.isEmpty() && game.runnerSelector == inherited &&
         !prior.isEmpty() && canonicalPath(prior) == canonicalPath(game.runner) &&
-        (canonicalPath(prior) == resolveRunnerSelector(root, inherited) ||
+        (canonicalPath(prior) == resolve(inherited) ||
          prior == root + "/.novelty/runners/" + inherited))
         game.recipeOverrides.remove("runner");
     if (isRunnerAlias(game.runnerSelector)) {
-        game.runner = resolveRunnerSelector(root, game.runnerSelector);
+        game.runner = resolve(game.runnerSelector);
         game.runnerRevision = game.runner.isEmpty() ? QString() : runnerVersion(game.runner);
     }
     return game;
@@ -333,7 +341,12 @@ Candidate inspect(const QString &folder, const QString &libraryRoot) {
     c.folder = canonicalPath(folder); c.name = QFileInfo(c.folder).fileName();
     const auto all = findExecutables(c.folder, &c.watchDirectories, &c.native);
     const auto root = libraryRoot.isEmpty() ? QFileInfo(c.folder).absolutePath() : libraryRoot;
-    const auto selection = selectRecipe(root, c.folder, all, "general-game");
+    QString defaultRecipe = "general-game";
+    if (QFileInfo(root + "/.novelty/settings.json").isFile()) {
+        try { defaultRecipe = loadLibrarySettings(root)["default_recipe"].toString("general-game"); }
+        catch (const std::exception &) { /* Keep bundled fallback if library settings are unreadable. */ }
+    }
+    const auto selection = selectRecipe(root, c.folder, all, defaultRecipe);
     if (!selection.empty() && !selection.ambiguous()) {
         const auto recipe = selection.selected();
         c.executables = recipeExecutables(recipe, c.folder, all);
@@ -527,7 +540,8 @@ void Library::rebaseMovedLibrary() {
 QList<Game> Library::games() const {
     QList<Game> out; QSqlQuery q(db_);
     if (!q.exec("SELECT config FROM games ORDER BY json_extract(config, '$.name') COLLATE NOCASE")) fail(q.lastError().text());
-    while (q.next()) out.append(resolvedGame(root_, QJsonDocument::fromJson(q.value(0).toByteArray()).object()));
+    std::optional<QStringList> cachedRunners;
+    while (q.next()) out.append(resolvedGame(root_, QJsonDocument::fromJson(q.value(0).toByteArray()).object(), &cachedRunners));
     return out;
 }
 Game Library::game(const QString &id) const {
@@ -644,7 +658,7 @@ Game Library::selectExecutable(const QString &id, const QString &chosen) {
             g.recipeCandidates.clear();
             for (const auto &recipe : choice.matches) g.recipeCandidates.append(recipe.id);
         } else if (choice.selected().tier != "general") {
-            applyRecipeToGame(g, choice.selected());
+            applyRecipeToGame(g, choice.selected(), root_);
             g.executable = path; g.workingDirectory = QFileInfo(path).absolutePath();
             g.recipeBase = recipeSettingsSnapshot(g);
         }
@@ -787,7 +801,7 @@ int Library::import(const QList<Candidate> &candidates, const QString &runner) {
         if (choice.ambiguous()) {
             for (const auto &recipe : choice.matches) g.recipeCandidates.append(recipe.id);
         } else {
-            applyRecipeToGame(g, choice.selected());
+            applyRecipeToGame(g, choice.selected(), root_);
             if (choice.selected().tier == "general" && c.native) {
                 g.backend = "native"; g.runner.clear(); g.runnerRevision.clear(); g.runnerSelector.clear();
             }
@@ -815,7 +829,7 @@ Game Library::previewRecipe(const QString &id, const QString &recipeId) const {
     for (const auto &recipe : loadRecipes(root_)) if (recipe.id == recipeId) chosen = recipe;
     if (chosen.id.isEmpty()) fail("Recipe is unavailable: " + recipeId);
     auto updated = g;
-    applyRecipeToGame(updated, chosen);
+    applyRecipeToGame(updated, chosen, root_);
     if (!g.recipeBase.isEmpty() || chosen.settings.contains("runner"))
         { updated.runner.clear(); updated.runnerRevision.clear(); }
     const auto candidates = recipeExecutables(chosen, g.folder, found);
@@ -836,40 +850,7 @@ Game Library::previewRecipe(const QString &id, const QString &recipeId) const {
     auto overrides = g.recipeOverrides;
     if (g.recipeBase.isEmpty() && !g.runner.isEmpty() && !overrides.contains("runner"))
         overrides["runner"] = g.runner; // A legacy/manual runner is an intentional local choice.
-    for (auto it = overrides.begin(); it != overrides.end(); ++it) {
-        const auto key = it.key();
-        const auto value = it.value();
-        if (key == "engine") updated.engine = value.toString();
-        else if (key == "backend") updated.backend = value.toString();
-        else if (key == "executable") updated.executable = value.isNull() ? QString() :
-            canonicalPath(QDir(g.folder).filePath(value.toString()));
-        else if (key == "working_directory") updated.workingDirectory = value == "." ? g.folder :
-            value.isNull() ? QString() : canonicalPath(QDir(g.folder).filePath(value.toString()));
-        else if (key == "runner") {
-            const auto selector = value.toString();
-            if (QDir::isAbsolutePath(selector)) { updated.runner = selector; updated.runnerSelector.clear(); }
-            else { updated.runner.clear(); updated.runnerSelector = selector; }
-        } else if (key == "umu_launcher") {
-            updated.umuLauncher = value.toString();
-            updated.umuResolved = resolveUmuSelector(root_, updated.umuLauncher);
-        } else if (key == "umu_game_id") updated.umuGameId = value.toString();
-        else if (key == "store") updated.store = value.toString();
-        else if (key == "steam_id") updated.steamId = value.toString();
-        else if (key == "locale") updated.locale = value == "system" ? QString() : value.toString();
-        else if (key == "arguments") {
-            updated.arguments.clear();
-            for (const auto &argument : value.toArray()) updated.arguments.append(argument.toString());
-        } else if (key == "environment") {
-            updated.environment.clear();
-            const auto environment = value.toObject();
-            for (auto env = environment.begin(); env != environment.end(); ++env)
-                updated.environment[env.key()] = env.value().toString();
-        } else if (key == "winetricks") {
-            updated.winetricks.clear();
-            for (const auto &verb : value.toArray()) updated.winetricks.append(verb.toString());
-        } else if (key == "save_candidates") updated.recipeSaves = value.toArray();
-    }
-    updated.recipeOverrides = overrides;
+    replayRecipeOverrides(root_, updated, overrides);
     return updated;
 }
 Game Library::applyRecipe(const QString &id, const QString &recipeId) {
@@ -914,13 +895,20 @@ QString Library::status(const Game &g) const {
     if (last["state"] == "Save needs attention" || !pendingSaveSnapshotIssue(*this, g.id).isEmpty()) return "Save needs attention";
     if (last["state"] == "Sync pending" || last["state"] == "Save conflict") return last["state"].toString();
     if (g.installPending) return "Installation pending";
-    if (QFileInfo::exists(g.folder + "/.novelty-transfer.json")) return "Transfer incomplete";
     if (g.backend == "steam") return g.steamId.isEmpty() ? "Needs Steam shortcut" : "Steam shortcut";
     if (g.backend == "native") return g.executable.isEmpty() ? "Choose executable" :
         nativeExecutable(g.executable) ? "Ready" : "Executable not runnable";
     if (g.executable.isEmpty()) return "Choose executable";
-    if (!runnerInstallationReady(root_, g.runner)) return g.runner.isEmpty() ? "Choose runner" : "Runner unavailable";
-    if (!g.runnerRevision.isEmpty() && runnerVersion(g.runner) != g.runnerRevision) return "Runner changed";
+    auto effectiveRunner = g.runner;
+    QString effectiveSelector = g.runnerSelector;
+    if (effectiveRunner.isEmpty() && effectiveSelector.isEmpty()) {
+        try { effectiveSelector = settings()["runner"].toString(); } catch (const std::exception &) {}
+    }
+    if (effectiveRunner.isEmpty() && !effectiveSelector.isEmpty())
+        effectiveRunner = resolveRunnerSelector(root_, effectiveSelector);
+    if (!runnerInstallationReady(root_, effectiveRunner))
+        return (g.runner.isEmpty() && effectiveSelector.isEmpty()) ? "Choose runner" : "Runner unavailable";
+    if (!g.runner.isEmpty() && !g.runnerRevision.isEmpty() && runnerVersion(effectiveRunner) != g.runnerRevision) return "Runner changed";
     QString umu;
     try { umu = g.umuLauncher.isEmpty() ? settings()["umu"].toString() : g.umuResolved; }
     catch (const std::exception &) { return "Settings invalid"; }

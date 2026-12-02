@@ -818,16 +818,17 @@ void LanGameExchange::releaseSending() {
 void LanGameExchange::fail(const QString &reason) {
     const auto outgoing = sendingRequest_;
     releaseSending();
-    if (!connection_.ready()) return;
     timeout_.stop(); manifestPoll_.stop(); resumePoll_.stop(); finalPoll_.stop();
-    if (!outgoing.isEmpty()) {
+    if (resumeWorker_.joinable()) resumeWorker_.request_stop();
+    currentFile_.close();
+    if (!connection_.ready()) {
+        if (onError) onError(reason);
+        return;
+    }
+    if (!outgoing.isEmpty() && requestId_.isEmpty()) {
         try { connection_.send({{"type", "game-error"}, {"request_id", outgoing}, {"message", reason.left(180)}}); return; }
         catch (...) { /* Transport failure still closes the connection below. */ }
     }
-    if (manifestWorker_.joinable()) manifestWorker_.request_stop();
-    if (resumeWorker_.joinable()) resumeWorker_.request_stop();
-    sendingGameLock_.reset();
-    currentFile_.close(); sendingFile_.close();
     if (onError) onError(reason);
     connection_.close();
 }
@@ -862,8 +863,7 @@ void LanGameExchange::handle(const QJsonObject &message) {
             for (const auto &game : games) if (!validSummary(game.toObject()))
                 throw std::runtime_error("Peer game catalogue is invalid.");
             const auto name = message["device_name"].toString().trimmed();
-            if (!name.isEmpty() && name.size() <= 80 && !std::any_of(name.begin(), name.end(),
-                    [](QChar c) { return c.unicode() < 32 || c.unicode() == 127; })) {
+            if (validDeviceName(name)) {
                 for (const auto &peer : trustedPeers(library_)) if (peer.fingerprint == connection_.peerFingerprint() &&
                     (peer.name == "Other device" || peer.name == "Paired device"))
                     approvePairedPeer(library_, peer.fingerprint, name);

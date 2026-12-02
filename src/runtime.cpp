@@ -4,6 +4,10 @@
 #include <QtCore/qdatetime.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qdir.h>
+#include <QtCore/qjsonarray.h>
+#include <QtCore/qjsondocument.h>
+#include <QtCore/qjsonobject.h>
+#include <QtCore/qsavefile.h>
 #include <QtCore/quuid.h>
 #include <cerrno>
 #include <stdexcept>
@@ -32,8 +36,10 @@ QString processStart(qint64 pid) {
 }
 class RuntimeGuard {
 public:
-    RuntimeGuard(const Library &lib, const QString &id, PlaytimeSession *playtime)
-        : path_(lib.gamePath(id, "runtime.json")), stopPath_(lib.gamePath(id, "force-close.json")), playtime_(playtime) {
+    RuntimeGuard(const QString &root, const QString &id, PlaytimeSession *playtime)
+        : path_(root + "/.novelty/installations/" + id + "/runtime.json"),
+          stopPath_(root + "/.novelty/installations/" + id + "/force-close.json"),
+          playtime_(playtime) {
 #ifdef __linux__
         if (prctl(PR_GET_CHILD_SUBREAPER, &previous_) != 0 || prctl(PR_SET_CHILD_SUBREAPER, 1L) != 0)
             throw std::runtime_error("Cannot enable descendant process tracking; launch was not started.");
@@ -107,9 +113,9 @@ private:
     PlaytimeSession *playtime_;
     int previous_ = 0;
 };
-int runTrackedWorker(const Library &lib, const QString &id, const Command &cmd, QFile &log, bool trackPlaytime) {
-    PlaytimeSession playtime(lib.root(), id, log);
-    RuntimeGuard guard(lib, id, trackPlaytime ? &playtime : nullptr);
+int runTrackedWorker(const QString &root, const QString &id, const Command &cmd, QFile &log, bool trackPlaytime) {
+    PlaytimeSession playtime(root, id, log);
+    RuntimeGuard guard(root, id, trackPlaytime ? &playtime : nullptr);
     QProcess process;
     process.setProgram(cmd.program); process.setArguments(cmd.arguments);
     process.setWorkingDirectory(cmd.cwd); process.setProcessEnvironment(cmd.environment);
@@ -171,6 +177,32 @@ QString runtimeRecoveryIssue(const Library &lib, const QString &id) {
         return "Process recovery data is unreadable or damaged. Game operations are blocked until this record can be inspected and recovered.";
     }
 }
+int runMonitorFromSpec(const QString &specPath) {
+#ifdef __linux__
+    const auto spec = readJson(specPath);
+    QFile::remove(specPath);
+    const auto root = spec["root"].toString(), id = spec["id"].toString(), logPath = spec["log_path"].toString();
+    if (root.isEmpty() || id.isEmpty() || logPath.isEmpty()) return 1;
+    Command cmd;
+    cmd.program = spec["program"].toString();
+    cmd.cwd = spec["cwd"].toString();
+    for (const auto &arg : spec["arguments"].toArray()) cmd.arguments.append(arg.toString());
+    const auto env = spec["environment"].toObject();
+    cmd.environment = QProcessEnvironment();
+    for (auto it = env.begin(); it != env.end(); ++it) cmd.environment.insert(it.key(), it.value().toString());
+    QFile log(logPath);
+    if (!log.open(QIODevice::WriteOnly | QIODevice::Append)) return 1;
+    try {
+        return runTrackedWorker(root, id, cmd, log, spec["track_playtime"].toBool());
+    } catch (const std::exception &e) {
+        log.write("Novelty monitor: "); log.write(e.what()); log.write("\n"); log.flush();
+        return 1;
+    }
+#else
+    Q_UNUSED(specPath);
+    return 1;
+#endif
+}
 int executeTracked(const Library &lib, const QString &id, const Command &cmd, QFile &log, bool trackPlaytime) {
 #ifdef __linux__
     // The worker is the backend's parent and subreaper. If the headless caller is
@@ -179,23 +211,56 @@ int executeTracked(const Library &lib, const QString &id, const Command &cmd, QF
     if (!issue.isEmpty()) throw std::runtime_error(issue.toStdString());
     const auto boot = bootId();
     if (boot.isEmpty()) throw std::runtime_error("Cannot establish the system boot identity; launch was not started.");
+    const auto token = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    auto monitorBinary = QCoreApplication::applicationFilePath();
+    if (QFileInfo(monitorBinary).fileName() != "novelty") {
+        const auto sibling = QCoreApplication::applicationDirPath() + "/novelty";
+        if (QFileInfo(sibling).isExecutable()) monitorBinary = sibling;
+    }
+    const bool useExec = QFileInfo(monitorBinary).fileName() == "novelty" && QFileInfo(monitorBinary).isExecutable();
+    QString specPath;
+    QByteArray exeBytes, specBytes;
+    if (useExec) {
+        specPath = lib.gamePath(id, "monitor-" + token + ".json");
+        QJsonObject env;
+        for (const auto &key : cmd.environment.keys()) env.insert(key, cmd.environment.value(key));
+        QSaveFile specFile(specPath);
+        if (!specFile.open(QIODevice::WriteOnly) ||
+            !specFile.setPermissions(QFile::ReadOwner | QFile::WriteOwner))
+            throw std::runtime_error("Cannot write monitor launch specification.");
+        const auto bytes = QJsonDocument(QJsonObject{
+            {"schema", 1}, {"root", lib.root()}, {"id", id}, {"program", cmd.program},
+            {"arguments", QJsonArray::fromStringList(cmd.arguments)}, {"cwd", cmd.cwd},
+            {"environment", env}, {"log_path", log.fileName()}, {"track_playtime", trackPlaytime}
+        }).toJson(QJsonDocument::Compact);
+        if (specFile.write(bytes) != bytes.size() || !specFile.commit())
+            throw std::runtime_error("Cannot publish monitor launch specification.");
+        exeBytes = QFile::encodeName(monitorBinary);
+        specBytes = QFile::encodeName(specPath);
+    }
     // Publish before fork: a killed caller must never leave an unmarked worker.
     writeJson(lib.gamePath(id, "runtime.json"), {{"schema", 1}, {"boot_id", boot},
-        {"token", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+        {"token", token},
         {"supervisor_pid", QCoreApplication::applicationPid()},
         {"started_at", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}});
     log.flush();
     const pid_t worker = fork();
     if (worker < 0) {
+        if (!specPath.isEmpty()) QFile::remove(specPath);
         QFile::remove(lib.gamePath(id, "runtime.json")); // No backend or monitor was started.
         throw std::runtime_error("Could not start the process monitor.");
     }
     if (worker == 0) {
-        int code = 1;
-        try {
-            if (setsid() < 0) throw std::runtime_error("Could not detach the process monitor.");
-            code = runTrackedWorker(lib, id, cmd, log, trackPlaytime);
+        if (setsid() < 0) _exit(1);
+        if (useExec) {
+            // Async-signal-safe exec into a pristine monitor process (no inherited Qt/SQLite state).
+            char flag[] = "--monitor";
+            char *const argv[] = {exeBytes.data(), flag, specBytes.data(), nullptr};
+            execv(exeBytes.constData(), argv);
+            _exit(127);
         }
+        int code = 1;
+        try { code = runTrackedWorker(lib.root(), id, cmd, log, trackPlaytime); }
         catch (const std::exception &e) { log.write("Novelty monitor: "); log.write(e.what()); log.write("\n"); log.flush(); }
         _exit(code >= 0 && code <= 255 ? code : 1);
     }
@@ -204,6 +269,8 @@ int executeTracked(const Library &lib, const QString &id, const Command &cmd, QF
         if (errno == EINTR) continue;
         throw std::runtime_error("Could not wait for the process monitor; recovery evidence was kept.");
     }
+    if (!specPath.isEmpty()) QFile::remove(specPath);
+    if (log.isOpen()) log.seek(log.size());
     if (!WIFEXITED(status)) throw std::runtime_error("The process monitor stopped unexpectedly; recovery evidence was kept.");
     return WEXITSTATUS(status);
 #else

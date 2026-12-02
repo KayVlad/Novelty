@@ -74,7 +74,7 @@ bool PlaytimeChart::event(QEvent *event) {
             const auto i = std::clamp(int((help->pos().x()-plot.left())/plot.width()*days_.size()), 0, int(days_.size()-1));
             const auto &day = days_[i];
             QToolTip::showText(help->globalPos(), day.day.toString("dd-MM-yyyy") + "\nPlaytime: " + duration(day.foregroundMs) + "\nCumulative: " + duration(day.cumulativeMs), this);
-        }
+        } else QToolTip::hideText();
         return true;
     }
     return QWidget::event(event);
@@ -87,7 +87,7 @@ void PlaytimeHeatmap::setDays(const QList<PlaytimeDay> &days) { days_ = days; up
 QRectF PlaytimeHeatmap::cellRect(QDate day) const {
     if (days_.isEmpty()) return {};
     const auto first = days_.first().day.addDays(1-days_.first().day.dayOfWeek());
-    const auto columns = first.daysTo(days_.last().day)/7+1;
+    const auto columns = std::max<qint64>(1, first.daysTo(days_.last().day)/7+1);
     const double step = std::min(15.0, std::max(1.0, (width()-53.0)/columns));
     const auto index = first.daysTo(day);
     return QRectF(43 + index/7*step, 32 + index%7*14, std::max(1.0, step-2), 12);

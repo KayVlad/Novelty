@@ -243,6 +243,7 @@ void writeGameEnvironment(const Library &lib, const Game &original, const QStrin
 }
 Game restoreGameEnvironment(const Library &lib, const Game &local, const QString &archive, const QString &sha256) {
     save_detail::noLinks(archive);
+    if (!sha256.isEmpty() && hashFile(archive, {}) != sha256) fail("Received game environment checksum mismatch.");
     QFile input(archive); if (!input.open(QIODevice::ReadOnly)) fail("Received game environment is missing.");
     const auto manifest = readHeader(input);
     if (manifest["architecture"] != QSysInfo::currentCpuArchitecture()) fail("The source environment uses a different CPU architecture.");
