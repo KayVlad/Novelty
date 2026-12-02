@@ -413,21 +413,45 @@ void Window::manage() {
     auto recipeChoice = new QComboBox(&d); recipeChoice->setObjectName("matchingRecipes");
     auto applyMatchedRecipe = new QPushButton("Apply recipe…", &d); applyMatchedRecipe->setObjectName("applyMatchedRecipe");
     applyMatchedRecipe->setToolTip("Preview and apply immediately. Pending edits must be saved first.");
+    auto importGameRecipe = new QPushButton("Import…", &d); importGameRecipe->setObjectName("importGameRecipe");
+    importGameRecipe->setToolTip("Import a standalone recipe JSON file into this library so you can apply it to this game.");
     auto recipeState = new QLabel("Current: " + recipeName +
         (g.recipeOverrides.isEmpty() ? QString() : " (Modified)"), &d);
     recipeState->setWordWrap(true); recipeState->setTextFormat(Qt::PlainText);
-    try {
-        const auto found = inspect(g.folder, library_->root()).executables;
-        const auto selection = selectRecipe(library_->root(), g.folder, found,
-            librarySettings["default_recipe"].toString());
-        for (const auto &recipe : selection.matches) recipeChoice->addItem(recipe.name, recipe.id);
-        recipeChoice->insertSeparator(recipeChoice->count());
-        for (const auto &recipe : loadRecipes(library_->root()))
-            if (recipeChoice->findData(recipe.id) < 0) recipeChoice->addItem(recipe.name + " (manual)", recipe.id);
-        if (recipeChoice->findData(g.recipeId) >= 0) recipeChoice->setCurrentIndex(recipeChoice->findData(g.recipeId));
-    } catch (const std::exception &e) { recipeChoice->addItem(QString::fromUtf8(e.what())); applyMatchedRecipe->setEnabled(false); }
+    const auto loadRecipeChoices = [&, this](const QString &preferredId) {
+        recipeChoice->clear();
+        try {
+            const auto all = loadRecipes(library_->root());
+            bool addedGeneral = false;
+            for (const auto &recipe : all) if (recipe.tier == "general") { recipeChoice->addItem(recipe.name, recipe.id); addedGeneral = true; }
+            bool addedSeparator = false;
+            for (const auto &recipe : all) if (recipe.tier == "games") {
+                if (addedGeneral && !addedSeparator) { recipeChoice->insertSeparator(recipeChoice->count()); addedSeparator = true; }
+                recipeChoice->addItem(recipe.name, recipe.id);
+            }
+            const int idx = recipeChoice->findData(preferredId);
+            if (idx >= 0) recipeChoice->setCurrentIndex(idx);
+            applyMatchedRecipe->setEnabled(recipeChoice->count() > 0);
+        } catch (const std::exception &e) { recipeChoice->addItem(QString::fromUtf8(e.what())); applyMatchedRecipe->setEnabled(false); }
+    };
+    loadRecipeChoices(g.recipeId);
     recipeState->setObjectName("currentRecipe");
     setupForm->addRow("Recipe", recipeChoice); setupForm->addRow("", recipeState);
+    connect(importGameRecipe, &QPushButton::clicked, &d, [&, loadRecipeChoices] {
+        try {
+            const auto path = QFileDialog::getOpenFileName(&d, "Import recipe", {}, "JSON files (*.json)");
+            if (path.isEmpty()) return;
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("Could not read recipe.");
+            const auto bytes = file.read(256 * 1024 + 1);
+            const auto parsed = parseRecipe(bytes, path, "games");
+            if (QFileInfo::exists(recipePath(library_->root(), "games", parsed.id)) &&
+                QMessageBox::question(&d, "Replace recipe?", "Replace the existing " + parsed.id + " recipe?") != QMessageBox::Yes) return;
+            saveRecipe(library_->root(), "games", bytes);
+            loadRecipeChoices(parsed.id);
+            message("Imported recipe “" + parsed.name + "”. Click Apply recipe… to preview and apply it.");
+        } catch (const std::exception &e) { QMessageBox::warning(&d, "Cannot import recipe", QString::fromUtf8(e.what())); }
+    });
     connect(applyMatchedRecipe, &QPushButton::clicked, &d, [&, recipeChoice, id = g.id] {
         if (!ensureSaved()) return;
         try {
@@ -443,9 +467,6 @@ void Window::manage() {
             for (const auto &key : keys) if (before[key] != after[key])
                 changes.append(key + ": " + QString::fromUtf8(QJsonDocument(QJsonArray{before[key], after[key]}).toJson(QJsonDocument::Compact)));
             if (current.runner != proposed.runner) changes.append("installed runner: " + current.runner + " → " + proposed.runner);
-            for (const auto &recipe : loadRecipes(library_->root())) if (recipe.id == selectedId &&
-                recipe.tier != "general" && !recipeMatches(recipe, current.folder, inspect(current.folder, library_->root()).executables))
-                changes.prepend("This recipe does not match the detected game files. You are choosing it manually.");
             const auto summary = (changes.isEmpty() ? "No effective settings change." : changes.join("\n")) +
                 "\n\nThe existing prefix, save mappings and server link stay in place. A changed runner or new Winetricks request may change the prefix during a later confirmed Setup Prefix.";
             if (QMessageBox::question(&d, "Apply recipe?", summary, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
@@ -455,7 +476,7 @@ void Window::manage() {
     });
     auto exportPreset = new QPushButton("Export recipe…", &d); exportPreset->setObjectName("exportGameRecipe");
     exportPreset->setToolTip("Exports saved settings. Pending edits must be saved first.");
-    setupForm->addRow("", manageActions(setupTab, {applyMatchedRecipe}));
+    setupForm->addRow("", manageActions(setupTab, {applyMatchedRecipe, importGameRecipe}));
     connect(exportPreset, &QPushButton::clicked, &d, [&, id = g.id] {
         if (!ensureSaved()) return;
         try {
@@ -463,11 +484,7 @@ void Window::manage() {
             const auto proposedId = askPresetId(&d, "Export recipe", saved.name.toLower().replace(' ', '-') + "-custom", "Recipe ID");
             if (proposedId.isEmpty()) return;
             QStringList omissions;
-            QJsonObject document;
-            const auto recipes = loadRecipes(library_->root());
-            const Recipe *parent = nullptr;
-            for (const auto &recipe : recipes) if (recipe.id == saved.recipeId) { parent = &recipe; break; }
-            document = gameRecipeDocument(saved, proposedId, library_->root(), parent, &omissions);
+            const auto document = gameRecipeDocument(saved, proposedId, library_->root(), &omissions);
             const auto path = QFileDialog::getSaveFileName(&d, "Export recipe", proposedId + ".json", "JSON files (*.json)");
             if (path.isEmpty()) return;
             const auto bytes = QJsonDocument(document).toJson(QJsonDocument::Indented);

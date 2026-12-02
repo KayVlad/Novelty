@@ -130,10 +130,9 @@ void testEditableRecipes(const QString &base) {
     touch(game + "/Folder/renpy/__init__.py", "renpy");
     QDir().mkpath(game + "/Folder/game");
     Library library(root);
-    const QStringList executables{game + "/Folder/Story.exe"};
-    auto selected = selectRecipe(root, game, executables, "general-vn");
-    require(!selected.ambiguous() && selected.selected().id == "general-vn",
-            "nested Ren'Py structure uses the selected general recipe");
+    auto selected = defaultRecipe(root, "general-vn");
+    require(selected.id == "general-vn",
+            "nested game uses the selected default general recipe");
     touch(game + "/Folder/game/saves/slot.sav", "progress");
     library.import({inspect(game, root)}, {});
     const auto nestedGame = library.games().first();
@@ -142,33 +141,20 @@ void testEditableRecipes(const QString &base) {
         return mapping.scope == "game" && mapping.path == "Folder/game/saves";
     }),
             "generic nested save candidates remain relative to the imported game folder");
-    const auto specific = [](const QString &id, const QJsonArray &conditions) {
+    const auto specific = [](const QString &id, const QString &executable) {
         return QJsonDocument(QJsonObject{{"schema", 1}, {"id", id}, {"name", "Story settings"},
-            {"match", QJsonObject{{"all", conditions}}},
-            {"settings", QJsonObject{{"executable", "Folder/Story.exe"}, {"runner", "proton-experimental"},
+            {"settings", QJsonObject{{"executable", executable}, {"runner", "proton-experimental"},
                 {"saves", QJsonArray{QJsonObject{{"scope", "game"}, {"path", "Folder/game/saves"}}}}}}}).toJson();
     };
-    const QJsonArray exact{QJsonObject{{"file", "Folder/Story.exe"}}, QJsonObject{{"file_glob", "Folder/*.dat"}},
-        QJsonObject{{"file", "marker.txt"}}};
-    touch(game + "/Folder/assets.dat", "archive");
-    saveRecipe(root, "games", specific("story", exact));
-    selected = selectRecipe(root, game, executables, "general-vn");
-    require(selected.selected().id == "general-vn", "every game recipe condition is required");
-    touch(game + "/marker.txt");
-    selected = selectRecipe(root, game, executables, "general-vn");
-    require(!selected.ambiguous() && selected.selected().id == "story", "specific game recipe precedes general");
+    saveRecipe(root, "games", specific("story", "Folder/Story.exe"));
+    Recipe story;
+    for (const auto &r : loadRecipes(root)) if (r.id == "story") story = r;
+    require(story.id == "story", "saved standalone game recipe loads");
     Game configured; configured.folder = game;
-    applyRecipeToGame(configured, selected.selected());
+    applyRecipeToGame(configured, story, root);
     require(configured.executable == game + "/Folder/Story.exe" && configured.runnerSelector == "proton-experimental" &&
             configured.recipeSaves.size() == 1, "recipe settings use paths relative to the top-level game folder");
-    saveRecipe(root, "games", specific("story-alternative", exact));
-    selected = selectRecipe(root, game, executables, "general-vn");
-    require(selected.ambiguous() && selected.matches.size() == 2, "equal-tier complete matches require a choice");
-    QFile::remove(game + "/marker.txt");
-    QFile::remove(game + "/Folder/renpy/__init__.py");
-    selected = selectRecipe(root, game, executables, "general-vn");
-    require(selected.selected().id == "general-vn", "selected default is the final fallback");
-    rejects([&] { saveRecipe(root, "games", specific("bad", QJsonArray{QJsonObject{{"file", "../escape"}}})); },
+    rejects([&] { saveRecipe(root, "games", specific("bad", "../escape.exe")); },
             "recipe paths cannot escape the game folder");
 }
 void testLegacyRuntimeMigration(const QString &base) {
@@ -1200,7 +1186,8 @@ exit 0
     require(supervise(lib, conflict.id, false, {}, {}, true) == 1 && canonicalPath(lib.prefix(conflict.id) + "/dosdevices/n:") == root, "installer refuses to overwrite conflicting drive mapping");
     const auto recipeRunner = root + "/.novelty/runners/GE-Proton99-1"; managedRunnerFixture(recipeRunner);
     const QJsonObject installerRecipe{{"schema", 1}, {"id", "installer-default"}, {"name", "Installer default"},
-        {"inherits", "general-vn"}, {"settings", QJsonObject{{"runner", "GE-Proton99-1"}}}};
+        {"category", "visual_novel"}, {"settings", QJsonObject{{"runner", "GE-Proton99-1"},
+            {"locale", "ja_JP.UTF-8"}, {"environment", QJsonObject{{"TZ", "Asia/Tokyo"}}}}}};
     saveRecipe(root, "general", QJsonDocument(installerRecipe).toJson());
     lib.setSettings({{"umu", fake}, {"runner", runner}, {"default_recipe", "installer-default"}});
     auto inherited = lib.createInstallation("Recipe defaults", source);
@@ -1593,27 +1580,21 @@ touch "$WINEPREFIX/played"; exit 0
     require(g.winetricks.isEmpty() && supervise(lib, id, true) == 0 &&
             !QFileInfo::exists(prefix + "/winetricks-calls"), "clean General VN Prepare has no component install");
     touch(prefix + "/save.dat", "keep save");
-    const auto parent = QJsonObject{{"schema", 1}, {"id", "media-base"}, {"name", "Media base"},
-        {"inherits", "general-game"}, {"match", QJsonObject{}},
-        {"settings", QJsonObject{{"winetricks", QJsonArray{"quartz", "wmp11", "quartz"}},
-            {"environment", QJsonObject{{"TZ", "Asia/Tokyo"}}}}}};
-    saveRecipe(root, "default", QJsonDocument(parent).toJson());
     const auto writeGame = [&](const QJsonArray &verbs) {
         saveRecipe(root, "games", QJsonDocument(QJsonObject{{"schema", 1}, {"id", "media-game"},
-            {"name", "Media game"}, {"inherits", "media-base"},
-            {"match", QJsonObject{{"all", QJsonArray{QJsonObject{{"file", "game.exe"}}}}}},
+            {"name", "Media game"}, {"category", "game"},
             {"settings", QJsonObject{{"winetricks", verbs},
-                {"environment", QJsonObject{{"NOVELTY_APP_CUSTOM", "value"}}}}}}).toJson());
+                {"environment", QJsonObject{{"TZ", "Asia/Tokyo"}, {"NOVELTY_APP_CUSTOM", "value"}}}}}}).toJson());
     };
-    writeGame(QJsonArray{"wmp11", "qasf"});
+    writeGame(QJsonArray{"quartz", "wmp11", "quartz", "qasf"});
     auto effective = loadRecipes(root);
     for (const auto &recipe : effective) if (recipe.id == "media-game") {
         require(recipe.settings["winetricks"].toArray() == QJsonArray({"quartz", "wmp11", "qasf"}) &&
                 recipe.settings["environment"].toObject()["TZ"] == "Asia/Tokyo" &&
                 recipe.settings["environment"].toObject()["NOVELTY_APP_CUSTOM"] == "value",
-                "inheritance merges environment and deduplicates components in parent-first order");
+                "standalone recipe deduplicates components in order");
     }
-    auto invalid = parent; invalid["id"] = "bad-verb";
+    QJsonObject invalid{{"schema", 1}, {"id", "bad-verb"}, {"name", "Bad"}, {"category", "game"}};
     invalid["settings"] = QJsonObject{{"winetricks", QJsonArray{"quartz; rm -rf /"}}};
     rejects([&] { saveRecipe(root, "default", QJsonDocument(invalid).toJson()); }, "recipe cannot inject a command");
     invalid["settings"] = QJsonObject{{"winetricks", QJsonArray{"-q"}}};
@@ -1624,18 +1605,6 @@ touch "$WINEPREFIX/played"; exit 0
     rejects([&] { saveRecipe(root, "default", QJsonDocument(invalid).toJson()); }, "recipe cannot add an executable command field");
     invalid["settings"] = QJsonObject{{"winetricks", QJsonArray{QJsonObject{{"url", "https://example.invalid/install.exe"}}}}};
     rejects([&] { saveRecipe(root, "default", QJsonDocument(invalid).toJson()); }, "recipe cannot add an installer URL in a component entry");
-    invalid["id"] = "missing-parent"; invalid["inherits"] = "absent-recipe"; invalid["settings"] = QJsonObject{};
-    rejects([&] { saveRecipe(root, "default", QJsonDocument(invalid).toJson()); }, "editor refuses missing parent");
-    touch(recipePath(root, "default", "missing-parent"), QJsonDocument(invalid).toJson());
-    rejects([&] { loadRecipes(root); }, "missing recipe parent is rejected");
-    QFile::remove(recipePath(root, "default", "missing-parent"));
-    auto cycleA = invalid, cycleB = invalid;
-    cycleA["id"] = "cycle-a"; cycleA["inherits"] = "cycle-b";
-    cycleB["id"] = "cycle-b"; cycleB["inherits"] = "cycle-a";
-    touch(recipePath(root, "default", "cycle-a"), QJsonDocument(cycleA).toJson());
-    touch(recipePath(root, "default", "cycle-b"), QJsonDocument(cycleB).toJson());
-    rejects([&] { loadRecipes(root); }, "recipe inheritance cycle is rejected");
-    QFile::remove(recipePath(root, "default", "cycle-a")); QFile::remove(recipePath(root, "default", "cycle-b"));
     lib.applyRecipe(id, "media-game"); g = lib.game(id); g.runner = runner; lib.save(g); g = lib.game(id);
     require(g.winetricks == QStringList({"quartz", "wmp11", "qasf"}), "resolved verbs persist with the game");
     require(supervise(lib, id, false) == 1 && !QFileInfo::exists(prefix + "/winetricks-calls") &&

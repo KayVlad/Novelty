@@ -3,7 +3,6 @@
   "id": "general-game",
   "name": "Game",
   "category": "game",
-  "match": {},
   "settings": {
     "engine": "Generic",
     "backend": "umu",

@@ -2,13 +2,33 @@
   "schema": 1,
   "id": "general-vn",
   "name": "Visual Novel",
-  "inherits": "general-game",
   "category": "visual_novel",
-  "match": {},
   "settings": {
+    "engine": "Generic",
+    "backend": "umu",
+    "runner": "",
+    "umu_launcher": "",
+    "umu_game_id": "",
+    "store": "",
+    "steam_id": "",
     "locale": "ja_JP.UTF-8",
+    "arguments": [],
     "environment": {
       "TZ": "Asia/Tokyo"
-    }
+    },
+    "winetricks": [],
+    "save_candidates": [],
+    "ignore_executables": [
+      "unins*",
+      "*uninstall*",
+      "setup.exe",
+      "install.exe",
+      "python*.exe",
+      "zsync*.exe",
+      "crashreporter.exe",
+      "*/lib/*",
+      "*/ost/*",
+      "*/soundtrack/*"
+    ]
   }
 }

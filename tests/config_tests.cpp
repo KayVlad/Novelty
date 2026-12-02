@@ -78,16 +78,16 @@ void recipeContract(const QString &base) {
     const auto older = library.dataRoot() + "/runners/GE-Proton96-1", newer = library.dataRoot() + "/runners/GE-Proton96-2";
     managedRunnerFixture(older); managedRunnerFixture(newer);
     library.setSettings({{"runner", newer}});
-    auto bytes = recipe("configured-game", {{"inherits", "general-game"},
-        {"match", QJsonObject{{"all", QJsonArray{QJsonObject{{"file", "game.exe"}}}}}}},
+    auto bytes = recipe("configured-game", {{"category", "game"}},
         {{"runner", "GE-Proton96-1"}, {"locale", "ja_JP.UTF-8"}, {"arguments", QJsonArray{"recipe argument"}},
          {"environment", QJsonObject{{"NOVELTY_APP_RECIPE", "original"}}}, {"umu_launcher", "umu-latest"},
          {"umu_game_id", "umu-recipe"}, {"store", "gog"}, {"steam_id", "123"}});
     saveRecipe(root, "games", bytes);
     library.import({inspect(folder, root)}, newer);
+    library.applyRecipe(library.games().first().id, "configured-game");
     auto game = library.games().first();
     check(game.runnerSelector == "GE-Proton96-1" && game.runner.isEmpty() && game.umuLauncher == "umu-latest" &&
-          game.umuGameId == "umu-recipe" && game.store == "gog" && game.steamId == "123", "recipe defines launch configuration ahead of library defaults");
+          game.umuGameId == "umu-recipe" && game.store == "gog" && game.steamId == "123", "applied recipe defines launch configuration ahead of library defaults");
     game.locale = "en_US.UTF-8"; game.arguments = {"manual argument"}; game.environment = {{"NOVELTY_APP_MANUAL", "yes"}};
     game.umuGameId = "umu-custom"; game.store = "itchio"; game.steamId = "456"; game.umuLauncher.clear();
     game.selectRunner("ge-proton-latest"); library.save(game);
@@ -104,14 +104,12 @@ void recipeContract(const QString &base) {
           game.environment == QMap<QString, QString>{{"NOVELTY_APP_MANUAL", "yes"}} && game.umuLauncher.isEmpty() &&
           game.umuGameId == "umu-custom" && game.store == "itchio" && game.steamId == "456" && game.runner == newer,
           "reapplying an edited recipe preserves explicit overrides including cleared values");
-    Recipe parent;
-    for (const auto &entry : loadRecipes(root)) if (entry.id == "configured-game") parent = entry;
-    const auto exported = gameRecipeDocument(game, parent.id, root, &parent);
-    check(!exported.contains("inherits") && exported["match"] == parent.match &&
-          exported["settings"].toObject()["umu_game_id"] == "umu-custom", "export can explicitly replace the source with complete settings and its matching rules");
+    const auto exported = gameRecipeDocument(game, "configured-game", root);
+    check(!exported.contains("inherits") && !exported.contains("match") &&
+          exported["settings"].toObject()["umu_game_id"] == "umu-custom", "export produces a standalone recipe with complete effective settings");
     saveRecipe(root, "games", QJsonDocument(exported).toJson());
     Game fresh; fresh.folder = folder;
-    for (const auto &entry : loadRecipes(root)) if (entry.id == parent.id) applyRecipeToGame(fresh, entry);
+    for (const auto &entry : loadRecipes(root)) if (entry.id == "configured-game") applyRecipeToGame(fresh, entry, root);
     check(fresh.locale == game.locale && fresh.store == game.store && fresh.umuGameId == game.umuGameId &&
           fresh.steamId == game.steamId && fresh.arguments == game.arguments && fresh.environment == game.environment,
           "exported effective configuration recreates the customized launch settings");
@@ -123,12 +121,12 @@ void recipeContract(const QString &base) {
     delegated.import({inspect(delegatedFolder, delegatedRoot)}, "ge-proton-latest");
     auto inherited = delegated.games().first(); inherited.locale = "en_US.UTF-8"; delegated.save(inherited);
     check(!delegated.game(inherited.id).recipeOverrides.contains("runner"), "resolved library runner does not become a per-game override on Save");
-    saveRecipe(delegatedRoot, "games", recipe("exact-runner", {{"inherits", "general-game"}}, {{"runner", "GE-Proton96-1"}}));
+    saveRecipe(delegatedRoot, "games", recipe("exact-runner", {{"category", "game"}}, {{"runner", "GE-Proton96-1"}}));
     delegated.applyRecipe(inherited.id, "exact-runner");
     check(delegated.game(inherited.id).runnerSelector == "GE-Proton96-1" && delegated.game(inherited.id).locale == "en_US.UTF-8",
           "a later recipe runner takes effect while an unrelated explicit override survives");
     // A standalone recipe must not accidentally retain fields from a previously applied recipe.
-    applyRecipeToGame(fresh, parseRecipe(recipe("neutral", {}, {}), {}, "games"));
+    applyRecipeToGame(fresh, parseRecipe(recipe("neutral", {}, {}), {}, "games"), root);
     check(fresh.locale.isEmpty() && fresh.arguments.isEmpty() && fresh.environment.isEmpty() &&
           fresh.umuGameId.isEmpty() && fresh.store.isEmpty() && fresh.steamId.isEmpty(), "recipe application assigns neutral values for omitted launch fields");
 }
@@ -157,10 +155,10 @@ int main(int argc, char **argv) {
                       entry.settings["runner"] == "" && entry.settings["locale"] == "system",
                       "game general preset uses the supplied defaults");
             if (entry.id == "general-vn")
-                check(entry.name == "Visual Novel" && entry.inherits == "general-game" &&
+                check(entry.name == "Visual Novel" && entry.category == "visual_novel" &&
                       entry.settings["runner"] == "" && entry.settings["locale"] == "ja_JP.UTF-8" &&
                       entry.settings["environment"].toObject()["TZ"] == "Asia/Tokyo",
-                      "visual novel general preset inherits the game defaults and sets locale and time zone");
+                      "visual novel general preset sets locale and time zone standalone");
         }
         rejects([&] { saveRecipe(root, "engines", recipe("new-engine", {}, {})); });
         file(recipePath(root, "general", "legacy-profile"),
@@ -181,77 +179,41 @@ int main(int argc, char **argv) {
              recipe("generic-vn-v1", {{"inherits", "generic-game-v1"}, {"category", "visual_novel"}},
                     {{"setup_profile", "generic-proton-v1"}}));
         const auto legacyEngine = oldRoot + "/.novelty/recipes/engines/renpy-bundled-v1.json";
-        file(legacyEngine,
-             recipe("renpy-bundled-v1", {{"inherits", "generic-vn-v1"},
-                 {"match", QJsonObject{{"all", QJsonArray{QJsonObject{{"type", "file"}, {"path", "renpy/__init__.py"}},
-                                                       QJsonObject{{"type", "directory"}, {"path", "game"}}}}}}},
-                    {{"setup_profile", "renpy-bundled-v1"}, {"save_strategy", "renpy"},
-                     {"save_candidates", QJsonArray{QJsonObject{{"scope", "game"}, {"path", "game/saves"}}}}}));
+        file(legacyEngine, "invalid old engine recipe");
         file(oldFolder + "/renpy/__init__.py");
         QDir().mkpath(oldFolder + "/game");
         Library olderLibrary(oldRoot);
-        const auto oldChoice = selectRecipe(oldRoot, oldFolder, {}, "generic-vn-v1");
-        check(oldChoice.selected().id == "generic-vn-v1" && QFileInfo::exists(legacyEngine),
-              "older engine recipes remain on disk but do not match automatically");
-        file(oldRoot + "/.novelty/recipes/engines/unused.json", "invalid old recipe");
-        check(selectRecipe(oldRoot, oldFolder, {}, "generic-vn-v1").selected().id == "generic-vn-v1",
-              "unused older engine files do not affect recipe loading");
+        check(defaultRecipe(oldRoot, "generic-vn-v1").id == "generic-vn-v1" && QFileInfo::exists(legacyEngine),
+              "older engine files remain ignored on disk without affecting recipe loading");
         bool legacyVisible = false;
         for (const auto &entry : loadRecipes(oldRoot)) if (entry.id == "renpy-bundled-v1") legacyVisible = true;
         check(!legacyVisible, "older engine recipes are not selectable");
-        saveRecipe(oldRoot, "games", recipe("legacy-game", {{"inherits", "renpy-bundled-v1"},
-            {"match", QJsonObject{{"all", QJsonArray{QJsonObject{{"file", "renpy/__init__.py"}}}}}}}, {}));
-        const auto inheritedChoice = selectRecipe(oldRoot, oldFolder, {}, "generic-vn-v1");
-        check(inheritedChoice.selected().id == "legacy-game" &&
-              !inheritedChoice.selected().settings.contains("save_strategy") &&
-              inheritedChoice.selected().settings["save_candidates"].toArray().size() == 1 &&
-              inheritedChoice.selected().category == "visual_novel",
-              "older recipes retain explicit save paths without the obsolete strategy");
-        const auto inherited = recipe("vn-game", {{"inherits", "general-vn"},
-            {"match", QJsonObject{{"all", QJsonArray{QJsonObject{{"type", "file"}, {"path", "Story.exe"}}}},
-                                   {"any", QJsonArray{QJsonObject{{"type", "directory"}, {"path", "assets"}},
-                                                      QJsonObject{{"type", "file"}, {"path", "marker.dat"}}}}}}},
-            {{"engine", "unknown"}, {"environment", QJsonObject{{"TZ", "Asia/Tokyo"}}}});
-        saveRecipe(root, "games", inherited);
-        check(!recipeMatches(loadRecipes(root).last(), folder, {folder + "/Story.exe"}), "any clause requires evidence");
-        file(folder + "/marker.dat");
-        auto selection = selectRecipe(root, folder, {folder + "/Story.exe"}, "general-game");
-        check(selection.selected().id == "vn-game" && selection.selected().category == "visual_novel" &&
-              selection.selected().settings["engine"] == "unknown", "JSON category independent of engine");
+        const auto vnRecipe = recipe("vn-game", {{"category", "visual_novel"}},
+            {{"engine", "unknown"}, {"locale", "ja_JP.UTF-8"}, {"environment", QJsonObject{{"TZ", "Asia/Tokyo"}}}});
+        saveRecipe(root, "games", vnRecipe);
         library.import({inspect(folder, root)}, {});
         auto game = library.games().first();
-        check(game.category == "visual_novel" && game.engine == "unknown", "import persists JSON category");
+        library.applyRecipe(game.id, "vn-game");
+        game = library.game(game.id);
+        check(game.category == "visual_novel" && game.engine == "unknown", "manual apply persists JSON category");
         game.locale = "en_US.UTF-8"; game.environment["NOVELTY_APP_CUSTOM"] = "value"; library.save(game);
         game = library.game(game.id);
         check(game.recipeOverrides.contains("locale") && game.recipeOverrides.contains("environment"), "manual edits have explicit provenance");
-        saveRecipe(root, "games", recipe("vn-game", {{"inherits", "general-vn"},
-            {"match", QJsonObject{{"all", QJsonArray{QJsonObject{{"type", "file"}, {"path", "Story.exe"}}}}}}},
-            {{"engine", "unknown"}, {"environment", QJsonObject{{"TZ", "Europe/Dublin"}}}}));
+        saveRecipe(root, "games", recipe("vn-game", {{"category", "visual_novel"}},
+            {{"engine", "unknown"}, {"locale", "ja_JP.UTF-8"}, {"environment", QJsonObject{{"TZ", "Europe/Dublin"}}}}));
         const auto preview = library.previewRecipe(game.id, "vn-game");
         check(preview.locale == "en_US.UTF-8" && preview.environment["NOVELTY_APP_CUSTOM"] == "value", "preview preserves user edits");
         library.applyRecipe(game.id, "vn-game"); game = library.game(game.id);
         check(game.environment["NOVELTY_APP_CUSTOM"] == "value" && game.locale == "en_US.UTF-8", "applying new revision preserves overrides");
         QStringList omissions;
-        const auto recipes = loadRecipes(root);
-        const Recipe *parent = nullptr;
-        for (const auto &entry : recipes) if (entry.id == "vn-game") parent = &entry;
-        check(parent, "parent recipe exists");
-        const auto exported = gameRecipeDocument(game, "story-custom", root, parent, &omissions);
-        check(exported["inherits"] == "vn-game" && exported["settings"].toObject()["locale"] == "en_US.UTF-8",
-              "portable game export records only changes");
+        const auto exported = gameRecipeDocument(game, "story-custom", root, &omissions);
+        check(!exported.contains("inherits") && exported["settings"].toObject()["locale"] == "en_US.UTF-8",
+              "portable game export records standalone settings");
         saveRecipe(root, "games", QJsonDocument(exported).toJson());
-        bool exportedMatches = false;
-        for (const auto &entry : loadRecipes(root)) if (entry.id == "story-custom")
-            exportedMatches = recipeMatches(entry, folder, {folder + "/Story.exe"});
-        check(!exportedMatches, "export remains manual without reviewed match");
         QTemporaryDir second; check(second.isValid(), "second disposable library");
         const auto secondRoot = second.path(), secondFolder = secondRoot + "/Story";
         file(secondFolder + "/Story.exe", "game");
-        file(secondFolder + "/marker.dat");
         Library another(secondRoot);
-        QFile parentFile(recipePath(root, "games", "vn-game"));
-        check(parentFile.open(QIODevice::ReadOnly), "read exported parent");
-        saveRecipe(secondRoot, "games", parentFile.readAll());
         saveRecipe(secondRoot, "games", QJsonDocument(exported).toJson());
         another.import({inspect(secondFolder, secondRoot)}, {});
         const auto transferred = another.games().first();
@@ -259,11 +221,10 @@ int main(int argc, char **argv) {
         const auto roundTrip = another.game(transferred.id);
         check(roundTrip.category == game.category && roundTrip.engine == game.engine &&
               roundTrip.locale == game.locale && roundTrip.environment == game.environment,
-              "portable game export applies on a second disposable library");
-        rejects([&] { removeRecipe(root, "games", "vn-game"); });
-        QFile::remove(recipePath(root, "games", "vn-game")); // Simulate a missing external source file.
+              "standalone game export applies on a second disposable library without any parent recipe");
+        removeRecipe(root, "games", "vn-game");
         check(library.game(game.id).executable == game.executable && library.game(game.id).locale == game.locale,
-              "saved launch config survives missing recipe");
+              "saved launch config survives removed recipe");
         QFile::remove(recipePath(root, "games", "story-custom"));
         const auto global = libraryPresetDocument({{"default_recipe", "general-game"}, {"backend", "umu"},
             {"runner", "/home/user/private/GE"}, {"token", "secret"}}, "portable", root, &omissions);
@@ -345,11 +306,11 @@ int main(int argc, char **argv) {
             QString id;
             {
                 Library runners(root);
-                saveRecipe(root, "games", recipe("runner-a", {{"match", QJsonObject{{"all", QJsonArray{
-                    QJsonObject{{"file", "Story.exe"}}}}}}}, {{"runner", a}}));
+                saveRecipe(root, "games", recipe("runner-a", {{"category", "game"}}, {{"runner", a}}));
                 runners.import({inspect(gameFolder, root)}, {});
                 auto game = runners.games().first(); id = game.id;
-                check(game.runnerSelector == a && game.runner.isEmpty(), "recipe A imports as a selector without a resolved path");
+                runners.applyRecipe(id, "runner-a"); game = runners.game(id);
+                check(game.runnerSelector == a && game.runner.isEmpty(), "recipe A applies as a selector without a resolved path");
                 game.runner = resolveRunnerSelector(root, a); // First Play resolves the recipe's runner.
                 runners.save(game); game = runners.game(id);
                 check(game.runner == root + "/.novelty/runners/" + a && !game.recipeOverrides.contains("runner"),
@@ -383,7 +344,7 @@ int main(int argc, char **argv) {
                     {"NOVELTY_APP_CDN_URL", "https://example.invalid/assets"}};
                 runners.save(game); game = runners.game(id);
                 QStringList omissions;
-                const auto exported = gameRecipeDocument(game, "portable-runner", root, nullptr, &omissions);
+                const auto exported = gameRecipeDocument(game, "portable-runner", root, &omissions);
                 const auto bytes = QJsonDocument(exported).toJson();
                 const auto environment = exported["settings"].toObject()["environment"].toObject();
                 check(environment["TZ"] == "Asia/Tokyo" && environment["NOVELTY_APP_CUSTOM"] == "portable" &&
@@ -399,13 +360,6 @@ int main(int argc, char **argv) {
                 check(exported["settings"].toObject()["runner"] == c &&
                       parseRecipe(bytes, {}, "games").settings["environment"].toObject() == environment,
                       "explicit runner and sanitized environment round trip as a valid recipe");
-                Recipe privateParent; privateParent.id = "private-parent";
-                privateParent.settings = {{"environment", QJsonObject{{"API_TOKEN", "parent-secret"}}}};
-                QStringList parentOmissions;
-                const auto standalone = gameRecipeDocument(game, "standalone-private", root, &privateParent, &parentOmissions);
-                check(!standalone.contains("inherits") && !QJsonDocument(standalone).toJson().contains("parent-secret") &&
-                      parentOmissions.join(' ').contains("standalone recipe"),
-                      "export does not inherit a parent that would restore omitted secrets");
             }
             Library reopened(root);
             auto game = reopened.game(id);

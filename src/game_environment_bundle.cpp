@@ -275,7 +275,7 @@ Game restoreGameEnvironment(const Library &lib, const Game &local, const QString
     config["runner"] = targets["runner"]; config["runner_selector"] = QString();
     config["umu_launcher"] = targets["tool"]; config["umu_resolved"] = targets["tool"];
     auto game = Game::fromJson(config);
-    if (game.backend != "umu" || !game.recipeCandidates.isEmpty()) fail("Source environment needs a resolved Proton game configuration.");
+    if (game.backend != "umu") fail("Source environment needs a resolved Proton game configuration.");
     validateWinetricks(game.winetricks);
     for (auto it = game.environment.begin(); it != game.environment.end(); ++it)
         if (!supportedGameEnvironment(it.key(), it.value())) fail("Unsupported environment variable in source game: " + it.key());

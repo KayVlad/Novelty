@@ -38,7 +38,6 @@ QProcessEnvironment externalToolEnvironment() {
     return environment;
 }
 Command launchCommand(const Library &lib, const Game &g, bool prepare) {
-    if (!g.recipeCandidates.isEmpty()) fail("Several recipes match this game. Choose one in Manage → Setup before Play.");
     if (QFileInfo::exists(g.folder + "/.novelty-transfer.json")) fail("This LAN installation is incomplete. Retry its transfer before Play.");
     if (g.installPending && !prepare) fail("Finish installation in Manage before using Play.");
     const auto pathIssue = launchPathIssue(g);

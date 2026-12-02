@@ -186,7 +186,6 @@ QJsonObject Game::json() const {
             {"engine", engine}, {"category", category}, {"evidence", evidence},
             {"recipe_id", recipeId}, {"recipe_revision", recipeRevision},
             {"recipe_base", recipeBase}, {"recipe_overrides", overrides},
-            {"recipe_candidates", QJsonArray::fromStringList(recipeCandidates)},
             {"winetricks", QJsonArray::fromStringList(winetricks)},
             {"recipe_saves", recipeSaves},
             {"runner_selector", runnerSelector}, {"umu_launcher", umuLauncher}, {"umu_resolved", umuResolved},
@@ -223,7 +222,6 @@ Game Game::fromJson(const QJsonObject &j) {
     g.recipeBase.remove("save_strategy");
     g.recipeOverrides = j["recipe_overrides"].toObject(); g.recipeOverrides.remove("setup_profile");
     g.recipeOverrides.remove("save_strategy");
-    for (const auto &value : j["recipe_candidates"].toArray()) g.recipeCandidates.append(value.toString());
     for (const auto &value : j["winetricks"].toArray()) g.winetricks.append(value.toString());
     g.recipeSaves = j["recipe_saves"].toArray();
     g.runnerSelector = j["runner_selector"].toString(); g.umuLauncher = j["umu_launcher"].toString();
@@ -341,24 +339,18 @@ Candidate inspect(const QString &folder, const QString &libraryRoot) {
     c.folder = canonicalPath(folder); c.name = QFileInfo(c.folder).fileName();
     const auto all = findExecutables(c.folder, &c.watchDirectories, &c.native);
     const auto root = libraryRoot.isEmpty() ? QFileInfo(c.folder).absolutePath() : libraryRoot;
-    QString defaultRecipe = "general-game";
+    QString defaultId = "general-game";
     if (QFileInfo(root + "/.novelty/settings.json").isFile()) {
-        try { defaultRecipe = loadLibrarySettings(root)["default_recipe"].toString("general-game"); }
+        try { defaultId = loadLibrarySettings(root)["default_recipe"].toString("general-game"); }
         catch (const std::exception &) { /* Keep bundled fallback if library settings are unreadable. */ }
     }
-    const auto selection = selectRecipe(root, c.folder, all, defaultRecipe);
-    if (!selection.empty() && !selection.ambiguous()) {
-        const auto recipe = selection.selected();
-        c.executables = recipeExecutables(recipe, c.folder, all);
-        c.native = recipe.settings["backend"] == "native" ||
-            (recipe.tier == "general" && !c.executables.isEmpty() &&
-             std::all_of(c.executables.begin(), c.executables.end(), nativeExecutable));
-        c.engine = recipe.settings["engine"].toString("Generic");
-        c.evidence = "Recipe: " + recipe.name;
-    } else {
-        c.executables = all;
-        c.evidence = "Several recipes match; choose one in Manage.";
-    }
+    const auto recipe = defaultRecipe(root, defaultId);
+    c.executables = recipeExecutables(recipe, c.folder, all);
+    c.native = recipe.settings["backend"] == "native" ||
+        (!c.executables.isEmpty() &&
+         std::all_of(c.executables.begin(), c.executables.end(), nativeExecutable));
+    c.engine = recipe.settings["engine"].toString("Generic");
+    c.evidence = "Recipe: " + recipe.name;
     return c;
 }
 QList<Candidate> discover(const QString &root) {
@@ -649,20 +641,6 @@ Game Library::selectExecutable(const QString &id, const QString &chosen) {
     if (nativeLauncher) g.backend = "native";
     else if (windows && g.backend == "native") g.backend = "umu";
     g.workingDirectory = QFileInfo(path).absolutePath();
-    bool defaultRecipe = g.recipeId.isEmpty();
-    for (const auto &recipe : loadRecipes(root_))
-        if (recipe.id == g.recipeId && recipe.tier == "general") defaultRecipe = true;
-    if (defaultRecipe) {
-        const auto choice = selectRecipe(root_, g.folder, {path}, settings()["default_recipe"].toString());
-        if (choice.ambiguous()) {
-            g.recipeCandidates.clear();
-            for (const auto &recipe : choice.matches) g.recipeCandidates.append(recipe.id);
-        } else if (choice.selected().tier != "general") {
-            applyRecipeToGame(g, choice.selected(), root_);
-            g.executable = path; g.workingDirectory = QFileInfo(path).absolutePath();
-            g.recipeBase = recipeSettingsSnapshot(g);
-        }
-    }
     if (g.installPending) { g.installPending = false; g.installer.clear(); }
     if (const auto issue = launchPathIssue(g); !issue.isEmpty()) fail(issue);
     store(g);
@@ -796,27 +774,18 @@ int Library::import(const QList<Candidate> &candidates, const QString &runner) {
         if (std::any_of(existing.begin(), existing.end(), [&](const Game &g) { return g.folder == c.folder; })) continue;
         Game g; g.id = QUuid::createUuid().toString(QUuid::WithoutBraces); g.name = c.name; g.folder = c.folder;
         g.runner = runner; g.backend = c.native ? "native" : backend;
-        const auto choice = selectRecipe(root_, c.folder, c.executables,
-            settings()["default_recipe"].toString());
-        if (choice.ambiguous()) {
-            for (const auto &recipe : choice.matches) g.recipeCandidates.append(recipe.id);
-        } else {
-            applyRecipeToGame(g, choice.selected(), root_);
-            if (choice.selected().tier == "general" && c.native) {
-                g.backend = "native"; g.runner.clear(); g.runnerRevision.clear(); g.runnerSelector.clear();
-            }
-            if (choice.selected().tier != "general" && choice.selected().runnerExplicit &&
-                (runner.isEmpty() || runner == settings()["runner"].toString())) g.runner.clear();
-            c.executables = recipeExecutables(choice.selected(), c.folder, c.executables);
+        const auto recipe = defaultRecipe(root_, settings()["default_recipe"].toString());
+        applyRecipeToGame(g, recipe, root_);
+        if (c.native) {
+            g.backend = "native"; g.runner.clear(); g.runnerRevision.clear(); g.runnerSelector.clear();
         }
+        c.executables = recipeExecutables(recipe, c.folder, c.executables);
         if (c.executables.size() == 1) g.executable = c.executables.first();
         g.workingDirectory = g.executable.isEmpty() ? g.folder : QFileInfo(g.executable).absolutePath();
-        if (!choice.ambiguous() && !choice.selected().settings["working_directory"].toString().isEmpty())
-            g.workingDirectory = canonicalPath(QDir(g.folder).filePath(choice.selected().settings["working_directory"].toString()));
-        if (!choice.ambiguous()) {
-            g.recipeBase = recipeSettingsSnapshot(g);
-            if (g.backend == "umu" && !runner.isEmpty() && runner != settings()["runner"].toString()) g.selectRunner(runner);
-        }
+        if (!recipe.settings["working_directory"].toString().isEmpty())
+            g.workingDirectory = canonicalPath(QDir(g.folder).filePath(recipe.settings["working_directory"].toString()));
+        g.recipeBase = recipeSettingsSnapshot(g);
+        if (g.backend == "umu" && !runner.isEmpty() && runner != settings()["runner"].toString()) g.selectRunner(runner);
         g.runnerRevision = runnerVersion(g.runner); g.folderIdentity = folderIdentity(g.folder); g.source = "discovered";
         store(g); existing.append(g); ++added;
     }
@@ -885,7 +854,6 @@ QString Library::status(const Game &g) const {
     if (supervisorActive(g.id)) return readJson(gamePath(g.id, "status.json"))["state"].toString("Starting");
     if (!recoveryIssue(g.id).isEmpty()) return "Recovery required";
     if (!QFileInfo(g.folder).isDir() || (!g.executable.isEmpty() && !QFileInfo(g.executable).isFile())) return "Unavailable";
-    if (!g.recipeCandidates.isEmpty()) return "Choose recipe";
     const auto identity = folderIdentity(g.folder);
     if (!g.folderIdentity.isEmpty() && identity != g.folderIdentity) return "Folder changed";
     if (!launchPathIssue(g).isEmpty()) return "Path needs rename";

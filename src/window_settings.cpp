@@ -47,7 +47,7 @@ void Window::settings() {
     auto folderRow = pathField(folderField, &dialog, true, "Choose your Games folder");
     libraryForm->addRow("Games folder", folderRow);
     auto defaultRecipe = new QComboBox(&dialog); defaultRecipe->setObjectName("defaultRecipe");
-    defaultRecipe->setToolTip("Used when no matching game recipe is found."); libraryForm->addRow("Default recipe", defaultRecipe);
+    defaultRecipe->setToolTip("Applied automatically to newly added games."); libraryForm->addRow("Default recipe", defaultRecipe);
     auto editRecipes = new QPushButton("Edit recipes…", &dialog); editRecipes->setObjectName("editRecipes");
     libraryForm->addRow(QString(), editRecipes); editRecipes->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     editRecipes->setToolTip("Recipe edits are saved separately from Settings.");
@@ -379,7 +379,7 @@ void Window::recipes() {
     if (!library_) return;
     QDialog dialog(this); dialog.setObjectName("recipesDialog"); dialog.setWindowTitle("Recipes"); dialog.resize(800, 600);
     auto layout = new QVBoxLayout(&dialog);
-    auto note = new QLabel("Game recipes match first; Settings chooses the fallback from General. All conditions must pass; any needs one match when present. Paths are relative to the game folder.", &dialog);
+    auto note = new QLabel("Settings chooses the default General recipe for newly added games. Import, create or edit standalone recipes here, and apply or export them per game in Manage. Paths are relative to the game folder.", &dialog);
     note->setWordWrap(true); layout->addWidget(note);
     auto row = new QHBoxLayout; layout->addLayout(row, 1);
     auto list = new QListWidget(&dialog); list->setObjectName("recipeList"); list->setMinimumWidth(220); row->addWidget(list, 1);
@@ -424,12 +424,10 @@ void Window::recipes() {
         list->clearSelection(); currentId.clear(); currentTier.clear(); tier->setEnabled(true);
         const auto id = "new-recipe-" + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
         const auto selectedTier = tier->currentData().toString();
-        const QJsonObject match = selectedTier == "general" ? QJsonObject{} :
-            QJsonObject{{"all", QJsonArray{QJsonObject{{"file", "MyGame.exe"}}}}};
-        const QJsonObject settings = selectedTier == "general" ? QJsonObject{} :
-            QJsonObject{{"executable", "MyGame.exe"}};
+        const QJsonObject settings = selectedTier == "general" ? QJsonObject{{"backend", "umu"}, {"locale", "system"}} :
+            QJsonObject{{"backend", "umu"}, {"executable", "MyGame.exe"}};
         editor->setPlainText(QString::fromUtf8(QJsonDocument(QJsonObject{{"schema", 1}, {"id", id},
-            {"name", "New recipe"}, {"inherits", "general-game"}, {"category", "game"}, {"match", match}, {"settings", settings}}).toJson(QJsonDocument::Indented)));
+            {"name", "New recipe"}, {"category", "game"}, {"settings", settings}}).toJson(QJsonDocument::Indented)));
         remove->setEnabled(false); error->clear();
     });
     connect(importButton, &QPushButton::clicked, &dialog, [&] {
@@ -439,7 +437,7 @@ void Window::recipes() {
             QFile file(path);
             if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("Could not read recipe.");
             const auto bytes = file.read(256 * 1024 + 1);
-            const auto selectedTier = tier->currentData().toString();
+            const auto selectedTier = tier->isEnabled() ? tier->currentData().toString() : QString("games");
             const auto parsed = parseRecipe(bytes, path, selectedTier);
             if (QFileInfo::exists(recipePath(root, selectedTier, parsed.id)) &&
                 QMessageBox::question(&dialog, "Replace recipe?", "Replace the existing " + parsed.id + " recipe?") != QMessageBox::Yes) return;

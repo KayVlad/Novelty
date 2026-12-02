@@ -2,20 +2,7 @@
   "schema": 1,
   "id": "example-vn-all-fields",
   "name": "Example VN — all fields",
-  "inherits": "general-vn",
   "category": "visual_novel",
-  "match": {
-    "root": "game",
-    "all": [
-      { "type": "file", "path": "Game/Story.exe" },
-      { "type": "directory", "path": "Game/data" }
-    ],
-    "any": [
-      { "file": "edition.txt" },
-      { "directory": "Game/movie" },
-      { "file_glob": "Game/data/*.xp3" }
-    ]
-  },
   "metadata": {
     "vndb_id": "",
     "release_id": ""

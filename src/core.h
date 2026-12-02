@@ -20,7 +20,7 @@ struct Game {
     QString folderIdentity, source = "manual";
     QString engine = "Generic", category = "game", evidence;
     QString recipeId, recipeRevision, runnerSelector, umuLauncher, umuResolved, umuGameId, store;
-    QStringList recipeCandidates, winetricks;
+    QStringList winetricks;
     QJsonArray recipeSaves;
     QJsonObject recipeBase, recipeOverrides; // Saved recommendation and explicit changes; launch uses materialized fields.
     QJsonObject metadata; // Automatically or manually linked VNDB record, cached for offline display.

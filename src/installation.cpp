@@ -78,19 +78,11 @@ QString Library::finishInstallation(const QString &id) {
         if (nested.engine != "Generic") { candidate.engine = nested.engine; candidate.evidence = nested.evidence; }
     }
     g.workingDirectory = g.executable.isEmpty() ? g.folder : QFileInfo(g.executable).absolutePath();
-    const auto choice = selectRecipe(root(), g.folder, candidate.executables,
-        settings()["default_recipe"].toString());
-    if (choice.ambiguous()) {
-        for (const auto &recipe : choice.matches) g.recipeCandidates.append(recipe.id);
-    } else {
-        const auto overrides = g.recipeOverrides;
-        applyRecipeToGame(g, choice.selected(), root());
-        if (choice.selected().tier != "general" && choice.selected().runnerExplicit &&
-            g.runner == settings()["runner"].toString())
-            { g.runner.clear(); g.runnerRevision.clear(); }
-        g.recipeBase = recipeSettingsSnapshot(g);
-        replayRecipeOverrides(root(), g, overrides);
-    }
+    const auto recipe = defaultRecipe(root(), settings()["default_recipe"].toString());
+    const auto overrides = g.recipeOverrides;
+    applyRecipeToGame(g, recipe, root());
+    g.recipeBase = recipeSettingsSnapshot(g);
+    replayRecipeOverrides(root(), g, overrides);
     g.installPending = false; g.installer.clear(); store(g);
     const QString message = g.executable.isEmpty() ? "Installation detected. Choose the game's executable in Manage → Setup." : "Installation detected. Your game is ready to launch.";
     recordStatus(id, "Ready", message); return message;

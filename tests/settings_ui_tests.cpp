@@ -168,17 +168,20 @@ void uiAndPersistence(const QString &base, const QString &launcher, const QStrin
     edit(window, [&](QDialog *d) {
         control<QComboBox>(d, "settingsBackend")->setCurrentIndex(1); setRunnerChoice(runner(d), globalRunner); save(d);
     });
-    const auto explicitRecipe = QJsonDocument(QJsonObject{{"schema", 1}, {"id", "specific"}, {"inherits", "general-vn"},
-        {"match", QJsonObject{{"all", QJsonArray{QJsonObject{{"file", "specific.marker"}}}}}},
-        {"settings", QJsonObject{{"runner", "proton-experimental"}, {"backend", "umu"}, {"environment", QJsonObject{{"DXVK_HUD", "0"}}}}}}).toJson();
+    const auto explicitRecipe = QJsonDocument(QJsonObject{{"schema", 1}, {"id", "specific"}, {"category", "visual_novel"},
+        {"settings", QJsonObject{{"runner", "proton-experimental"}, {"backend", "umu"}, {"locale", "ja_JP.UTF-8"},
+            {"environment", QJsonObject{{"TZ", "Asia/Tokyo"}, {"DXVK_HUD", "0"}}}}}}).toJson();
     saveRecipe(root, "games", explicitRecipe);
-    write(root + "/Specific/game.exe"); write(root + "/Specific/specific.marker"); write(root + "/Fallback/game.exe");
+    write(root + "/Specific/game.exe"); write(root + "/Fallback/game.exe");
     library.import(discover(root), library.settings()["runner"].toString());
     Game specific, fallback;
-    for (const auto &game : library.games()) { if (game.recipeId == "specific") specific = game; else fallback = game; }
+    for (const auto &game : library.games()) {
+        if (game.name == "Specific") { library.applyRecipe(game.id, "specific"); specific = library.game(game.id); }
+        else fallback = game;
+    }
     require(specific.recipeId == "specific" && specific.runnerSelector == "proton-experimental" && specific.backend == "umu" &&
             specific.locale == "ja_JP.UTF-8" && specific.environment.value("TZ") == "Asia/Tokyo" && specific.environment.value("DXVK_HUD") == "0",
-            "global Settings changed matching-recipe precedence or parent inheritance");
+            "manual game recipe application failed to apply standalone settings");
     require(fallback.recipeId == "general-vn" && fallback.runner == canonicalPath(globalRunner), "unset recipe Proton did not inherit the saved library default");
     specific.locale = "en_US.UTF-8"; specific.recipeOverrides["locale"] = specific.locale; library.save(specific);
     const auto gameBefore = library.game(specific.id).json(); const auto recipeBefore = read(recipePath(root, "games", "specific"));

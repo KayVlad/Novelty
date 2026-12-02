@@ -77,36 +77,6 @@ bool newer(const QList<int> &candidate, const QList<int> &current) {
     }
     return false;
 }
-bool conditionMatches(const QJsonObject &condition, const QString &base, const QStringList &executables) {
-    if (condition.contains("type")) {
-        const auto path = checkedPath(base, condition["path"].toString());
-        return condition["type"] == "file" ? QFileInfo(path).isFile() : QFileInfo(path).isDir();
-    }
-    if (condition.size() != 1) return false;
-    if (condition.contains("file")) return QFileInfo(checkedPath(base, condition["file"].toString())).isFile();
-    if (condition.contains("directory")) return QFileInfo(checkedPath(base, condition["directory"].toString())).isDir();
-    if (condition.contains("file_glob")) {
-        const auto pattern = condition["file_glob"].toString();
-        if (!validRelative(pattern)) return false;
-        const auto slash = pattern.lastIndexOf('/');
-        const auto parent = slash < 0 ? base : checkedPath(base, pattern.left(slash));
-        const auto name = pattern.mid(slash + 1);
-        if (parent.contains('*') || parent.contains('?') || !QFileInfo(parent).isDir()) return false;
-        for (const auto &file : QDir(parent).entryList(QDir::Files | QDir::NoSymLinks))
-            if (globMatch(name, file)) return true;
-        return false;
-    }
-    if (condition.contains("native_executable")) {
-        if (condition["native_executable"] != true) return false;
-        bool native = false, windows = false;
-        for (const auto &path : executables) {
-            if (QFileInfo(path).suffix().compare("exe", Qt::CaseInsensitive) == 0) windows = true;
-            else if (nativeExecutable(path)) native = true;
-        }
-        return native && !windows;
-    }
-    return false;
-}
 void writeNew(const QString &path, const QByteArray &bytes) {
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly) || file.write(bytes) != bytes.size())
@@ -153,7 +123,7 @@ void ensureRecipeCatalog(const QString &libraryRoot) {
     writeNew(marker, "Recipe catalog initialized. User edits are preserved.\n");
 }
 Recipe parseRecipe(const QByteArray &json, const QString &path, const QString &tier) {
-    if ((!validTier(tier) && tier != "engines") || json.size() > 256 * 1024) fail("Invalid or oversized recipe: " + path);
+    if (!validTier(tier) || json.size() > 256 * 1024) fail("Invalid or oversized recipe: " + path);
     QJsonParseError error;
     const auto document = QJsonDocument::fromJson(json, &error);
     if (error.error != QJsonParseError::NoError || !document.isObject()) fail("Invalid recipe JSON: " + path);
@@ -178,9 +148,8 @@ Recipe parseRecipe(const QByteArray &json, const QString &path, const QString &t
     for (auto it = evidence.begin(); it != evidence.end(); ++it)
         if (it.key() != "notes" || !it.value().isString() || it.value().toString().size() > 4096)
             fail("Invalid recipe evidence: " + it.key());
-    if (object.contains("inherits") && (!object["inherits"].isString() || !validId(object["inherits"].toString()) ||
-        object["inherits"].toString() == id)) fail("Invalid recipe parent: " + path);
-    const auto match = object["match"].toObject();
+    if (object.contains("inherits") && !object["inherits"].isString())
+        fail("Invalid recipe parent: " + path);
     auto settings = object["settings"].toObject();
     if (settings.contains("setup_profile")) {
         if (!settings["setup_profile"].isString()) fail("Invalid legacy setup profile: " + path);
@@ -189,34 +158,6 @@ Recipe parseRecipe(const QByteArray &json, const QString &path, const QString &t
     if (settings.contains("save_strategy")) {
         if (!settings["save_strategy"].isString()) fail("Invalid legacy save strategy: " + path);
         settings.remove("save_strategy"); // Existing recipes retain their explicit paths only.
-    }
-    for (auto it = match.begin(); it != match.end(); ++it)
-        if (it.key() != "root" && it.key() != "all" && it.key() != "any") fail("Unknown recipe match field: " + it.key());
-    if ((match.contains("all") && !match["all"].isArray()) || (match.contains("any") && !match["any"].isArray()))
-        fail("Invalid recipe match list: " + path);
-    if (normalizedTier(tier) == "engines" && match["all"].toArray().isEmpty() && match["any"].toArray().isEmpty())
-        fail("An engine recipe needs match conditions: " + path);
-    if (normalizedTier(tier) == "general" && (!match["all"].toArray().isEmpty() || !match["any"].toArray().isEmpty()))
-        fail("A general recipe cannot have match conditions: " + path);
-    if (match.contains("root") && match["root"] != "game" && match["root"] != "executable_ancestor")
-        fail("Invalid recipe match root: " + path);
-    QJsonArray conditions = match["all"].toArray();
-    for (const auto &value : match["any"].toArray()) conditions.append(value);
-    for (const auto &value : conditions) {
-        const auto condition = value.toObject();
-        if (!value.isObject() || condition.isEmpty()) fail("Invalid recipe match condition: " + path);
-        if (condition.contains("type")) {
-            if (condition.size() != 2 || !QStringList{"file", "directory"}.contains(condition["type"].toString()) ||
-                !condition["path"].isString() || !validRelative(condition["path"].toString()))
-                fail("Invalid recipe match condition: " + path);
-            continue;
-        }
-        if (condition.size() != 1) fail("Invalid recipe match condition: " + path);
-        const auto key = condition.begin().key();
-        if (key == "native_executable") { if (condition[key] != true) fail("Invalid native match condition: " + path); }
-        else if ((key != "file" && key != "directory" && key != "file_glob") ||
-                 !condition[key].isString() || !validRelative(condition[key].toString()))
-            fail("Invalid recipe match path: " + path);
     }
     const QSet<QString> allowedSettings{"engine", "executable", "working_directory", "runner", "umu_launcher", "umu_game_id",
         "store", "steam_id", "backend", "ignore_executables", "saves", "save_candidates", "arguments", "environment", "locale", "winetricks"};
@@ -277,10 +218,10 @@ Recipe parseRecipe(const QByteArray &json, const QString &path, const QString &t
                 !validRelative(item["path"].toString())) fail("Invalid recipe save path: " + path);
         }
     }
-    return {id, name.isEmpty() ? id : name, normalizedTier(tier), path, object["category"].toString(),
-        match, settings, metadata, evidence, {},
-        QCryptographicHash::hash(QJsonDocument(object).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex(),
-        object["inherits"].toString(), settings.contains("runner")};
+    return {id, name.isEmpty() ? id : name, normalizedTier(tier), path,
+        object["category"].toString().isEmpty() ? QString("game") : object["category"].toString(),
+        settings, metadata, evidence,
+        QCryptographicHash::hash(QJsonDocument(object).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex()};
 }
 QList<Recipe> loadRecipes(const QString &libraryRoot, bool initializeCatalog) {
     if (initializeCatalog) ensureRecipeCatalog(libraryRoot);
@@ -294,134 +235,26 @@ QList<Recipe> loadRecipes(const QString &libraryRoot, bool initializeCatalog) {
             auto recipe = parseRecipe(file.read(256 * 1024 + 1), path, tier);
             if (name != recipe.id + ".json") fail("Recipe filename and ID differ: " + path);
             for (const auto &other : recipes) if (other.id == recipe.id) fail("Duplicate recipe ID: " + recipe.id);
+            if (recipe.settings.contains("winetricks")) {
+                QJsonArray unique; QSet<QString> seen;
+                for (const auto &value : recipe.settings["winetricks"].toArray()) if (!seen.contains(value.toString())) {
+                    seen.insert(value.toString()); unique.append(value);
+                }
+                recipe.settings["winetricks"] = unique;
+            }
+            if (!recipe.settings.value("winetricks").toArray().isEmpty() &&
+                recipe.settings.value("backend").toString("umu") != "umu")
+                fail("Winetricks requires the umu backend: " + recipe.id);
             recipes.append(recipe);
         }
     }
-    // Read an old engine file only when a current recipe inherits it. Engine
-    // files otherwise have no effect, including when they contain old JSON.
-    QSet<QString> known;
-    for (const auto &recipe : recipes) known.insert(recipe.id);
-    for (qsizetype i = 0; i < recipes.size(); ++i) {
-        const auto parentId = recipes[i].inherits;
-        if (parentId.isEmpty() || known.contains(parentId)) continue;
-        const auto path = recipeRoot(libraryRoot) + "/engines/" + parentId + ".json";
-        if (!QFileInfo(path).isFile() || QFileInfo(path).isSymbolicLink()) continue;
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly)) fail("Cannot read recipe " + path);
-        auto parent = parseRecipe(file.read(256 * 1024 + 1), path, "engines");
-        if (parent.id != parentId) fail("Recipe filename and ID differ: " + path);
-        known.insert(parentId); recipes.append(parent);
-    }
-    QMap<QString, int> index;
-    for (int i = 0; i < recipes.size(); ++i) index.insert(recipes[i].id, i);
-    QSet<QString> resolving, resolved;
-    std::function<void(int, int)> resolve = [&](int i, int depth) {
-        auto &recipe = recipes[i];
-        if (resolved.contains(recipe.id)) return;
-        if (depth > 16 || resolving.contains(recipe.id)) fail("Recipe inheritance has a cycle or exceeds 16 levels: " + recipe.id);
-        resolving.insert(recipe.id);
-        if (!recipe.inherits.isEmpty()) {
-            if (!index.contains(recipe.inherits)) fail("Missing recipe parent: " + recipe.inherits);
-            const auto parentIndex = index.value(recipe.inherits);
-            resolve(parentIndex, depth + 1);
-            const auto &parent = recipes[parentIndex];
-            if (recipe.category.isEmpty()) recipe.category = parent.category;
-            auto inheritedMetadata = parent.metadata;
-            for (auto it = recipe.metadata.begin(); it != recipe.metadata.end(); ++it)
-                inheritedMetadata[it.key()] = it.value();
-            recipe.metadata = inheritedMetadata;
-            auto merged = parent.settings;
-            recipe.sources = parent.sources;
-            for (auto it = recipe.settings.begin(); it != recipe.settings.end(); ++it) {
-                recipe.sources[it.key()] = recipe.id;
-                if (it.key() == "environment") {
-                    auto environment = merged["environment"].toObject();
-                    const auto child = it.value().toObject();
-                    for (auto item = child.begin(); item != child.end(); ++item) environment[item.key()] = item.value();
-                    merged["environment"] = environment;
-                } else if (it.key() == "winetricks") {
-                    QJsonArray verbs; QSet<QString> seen;
-                    for (const auto &source : {merged["winetricks"].toArray(), it.value().toArray()})
-                        for (const auto &value : source) if (!seen.contains(value.toString())) {
-                            seen.insert(value.toString()); verbs.append(value);
-                        }
-                    merged["winetricks"] = verbs;
-                } else merged[it.key()] = it.value();
-            }
-            recipe.settings = merged;
-            recipe.revision = QCryptographicHash::hash(parent.revision + ':' + recipe.revision,
-                QCryptographicHash::Sha256).toHex();
-        }
-        if (recipe.inherits.isEmpty()) {
-            for (auto it = recipe.settings.begin(); it != recipe.settings.end(); ++it)
-                recipe.sources[it.key()] = recipe.id;
-        }
-        if (recipe.inherits.isEmpty() && recipe.settings.contains("winetricks")) {
-            QJsonArray unique; QSet<QString> seen;
-            for (const auto &value : recipe.settings["winetricks"].toArray()) if (!seen.contains(value.toString())) {
-                seen.insert(value.toString()); unique.append(value);
-            }
-            recipe.settings["winetricks"] = unique;
-        }
-        if (!recipe.settings["winetricks"].toArray().isEmpty() &&
-            recipe.settings["backend"].toString("umu") != "umu")
-            fail("Winetricks requires the umu backend: " + recipe.id);
-        // Pre-category v1 recipes were all game-scoped. Keep them readable without
-        // guessing that a title or engine name makes a visual novel.
-        if (recipe.category.isEmpty() && recipe.inherits.isEmpty()) recipe.category = "game";
-        if (recipe.category.isEmpty()) fail("Recipe has no declared or inherited category: " + recipe.id);
-        resolving.remove(recipe.id); resolved.insert(recipe.id);
-    };
-    for (int i = 0; i < recipes.size(); ++i) resolve(i, 0);
-    // Old engine files may still be parents of game recipes. Keep them readable
-    // for inheritance, but never offer or match them as presets.
-    QList<Recipe> available;
-    for (const auto &recipe : recipes) if (recipe.tier != "engines") available.append(recipe);
-    return available;
+    return recipes;
 }
-bool recipeMatches(const Recipe &recipe, const QString &gameFolder, const QStringList &executables) {
-    const auto all = recipe.match["all"].toArray();
-    const auto any = recipe.match["any"].toArray();
-    if (all.isEmpty() && any.isEmpty()) return recipe.tier == "general";
-    const auto relevantExecutables = recipeExecutables(recipe, gameFolder, executables);
-    QStringList roots{gameFolder};
-    if (recipe.match["root"] == "executable_ancestor") {
-        roots.clear();
-        for (const auto &executable : executables) {
-            auto path = QFileInfo(executable).absolutePath();
-            while (path == gameFolder || path.startsWith(gameFolder + '/')) {
-                if (!roots.contains(path)) roots.append(path);
-                if (path == gameFolder) break;
-                path = QFileInfo(path).absolutePath();
-            }
-        }
-    }
-    for (const auto &root : roots) {
-        bool complete = true;
-        for (const auto &value : all) if (!conditionMatches(value.toObject(), root, relevantExecutables)) {
-            complete = false; break;
-        }
-        if (complete && !any.isEmpty()) {
-            complete = false;
-            for (const auto &value : any) if (conditionMatches(value.toObject(), root, relevantExecutables))
-                { complete = true; break; }
-        }
-        if (complete) return true;
-    }
-    return false;
-}
-RecipeSelection selectRecipe(const QString &libraryRoot, const QString &gameFolder,
-                             const QStringList &executables, const QString &defaultId) {
-    const auto recipes = loadRecipes(libraryRoot);
-    RecipeSelection gameSelection; gameSelection.tier = "games";
-    for (const auto &recipe : recipes) if (recipe.tier == "games" && recipeMatches(recipe, gameFolder, executables))
-        gameSelection.matches.append(recipe);
-    if (!gameSelection.empty()) return gameSelection;
-    RecipeSelection selection; selection.tier = "general";
-    for (const auto &recipe : recipes) if (recipe.tier == "general" && recipe.id == defaultId)
-        selection.matches.append(recipe);
-    if (selection.empty()) fail("The selected default recipe is missing: " + defaultId);
-    return selection;
+Recipe defaultRecipe(const QString &libraryRoot, const QString &defaultId) {
+    const auto id = defaultId.isEmpty() ? QString("general-game") : defaultId;
+    for (const auto &recipe : loadRecipes(libraryRoot))
+        if (recipe.tier == "general" && recipe.id == id) return recipe;
+    fail("The selected default recipe is missing: " + id);
 }
 QStringList recipeExecutables(const Recipe &recipe, const QString &gameFolder, const QStringList &found) {
     const auto explicitPath = recipe.settings["executable"].toString();
@@ -450,7 +283,7 @@ void applyRecipeToGame(Game &game, const Recipe &recipe, const QString &libraryR
     const auto root = libraryRoot.isEmpty() ? QFileInfo(game.folder).absolutePath() : libraryRoot;
     game.recipeId = recipe.id; game.recipeRevision = QString::fromLatin1(recipe.revision);
     game.recipeOverrides = {};
-    game.recipeCandidates.clear(); game.category = recipe.category;
+    game.category = recipe.category;
     game.engine = settings["engine"].toString();
     game.evidence = "Recipe: " + recipe.name;
     game.backend = settings["backend"].toString();
@@ -589,7 +422,7 @@ QJsonObject portableGameSettings(const Game &game, QStringList *omissions) {
     return settings;
 }
 QJsonObject gameRecipeDocument(const Game &game, const QString &id, const QString &libraryRoot,
-                               const Recipe *parent, QStringList *omissions) {
+                               QStringList *omissions) {
     if (!validId(id)) fail("Choose a recipe ID using lowercase letters, digits, dots, dashes or underscores.");
     auto settings = portableGameSettings(game, omissions);
     const auto runnerOverride = game.recipeOverrides["runner"].toString();
@@ -605,47 +438,10 @@ QJsonObject gameRecipeDocument(const Game &game, const QString &id, const QStrin
         }
     }
     QJsonObject document{{"schema", 1}, {"id", id}, {"name", game.name}, {"category", game.category}};
-    if (parent && parent->id == id) {
-        // Explicitly replacing the source recipe exports a complete snapshot,
-        // retaining its matching rules without creating self-inheritance.
-        document["match"] = parent->match;
-        if (!parent->metadata.isEmpty()) document["metadata"] = parent->metadata;
-        if (!parent->evidence.isEmpty()) document["evidence"] = parent->evidence;
-        parent = nullptr;
-    }
-    if (parent) {
-        bool canInherit = true;
-        const auto inheritedEnvironment = parent->settings["environment"].toObject();
-        const auto currentEnvironment = settings["environment"].toObject();
-        for (auto it = inheritedEnvironment.begin(); it != inheritedEnvironment.end(); ++it)
-            if (!currentEnvironment.contains(it.key())) canInherit = false;
-        const auto inheritedVerbs = parent->settings["winetricks"].toArray();
-        for (const auto &verb : inheritedVerbs)
-            if (!settings["winetricks"].toArray().contains(verb)) canInherit = false;
-        if (canInherit) {
-            document["inherits"] = parent->id;
-            for (auto it = settings.begin(); it != settings.end();) {
-                if (it.key() == "environment") {
-                    auto delta = it.value().toObject();
-                    for (auto inherited = inheritedEnvironment.begin(); inherited != inheritedEnvironment.end(); ++inherited)
-                        if (delta[inherited.key()] == inherited.value()) delta.remove(inherited.key());
-                    if (delta.isEmpty()) it = settings.erase(it);
-                    else { it.value() = delta; ++it; }
-                } else if (it.key() == "winetricks") {
-                    QJsonArray added;
-                    for (const auto &verb : it.value().toArray()) if (!inheritedVerbs.contains(verb)) added.append(verb);
-                    if (added.isEmpty()) it = settings.erase(it);
-                    else { it.value() = added; ++it; }
-                } else if (parent->settings[it.key()] == it.value()) it = settings.erase(it);
-                else ++it;
-            }
-        } else if (omissions) omissions->append("parent has removed environment or Winetricks values; exported standalone recipe");
-    }
     const auto vndb = game.metadata["id"].toString();
     if (QRegularExpression("^v[0-9]+$").match(vndb).hasMatch())
         document["metadata"] = QJsonObject{{"vndb_id", vndb}};
     document["settings"] = settings;
-    // An exported local configuration is intentionally manual until its release markers are reviewed.
     parseRecipe(QJsonDocument(document).toJson(), {}, "games");
     return document;
 }
@@ -737,8 +533,6 @@ void removeRecipe(const QString &libraryRoot, const QString &tier, const QString
     QLockFile mutation(libraryRoot + "/.novelty/mutation.lock"); mutation.setStaleLockTime(0);
     if (!mutation.tryLock()) fail("Library maintenance is in progress. Retry removing the recipe shortly.");
     const auto path = recipePath(libraryRoot, tier, id);
-    for (const auto &recipe : loadRecipes(libraryRoot))
-        if (recipe.inherits == id) fail("Recipe " + recipe.id + " inherits this preset. Change it first.");
     if (!QFileInfo(path).isFile() || QFileInfo(path).isSymbolicLink() || !QFile::remove(path))
         fail("Cannot remove recipe " + path);
 }

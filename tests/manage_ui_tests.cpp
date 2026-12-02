@@ -85,9 +85,8 @@ void confirm(QDialog &dialog, QMessageBox::StandardButton button, const std::fun
     });
     action(); check(seen, "expected confirmation missing");
 }
-void writeRecipe(const QString &root, const QString &id, const QString &parent, const QJsonObject &settings, bool match) {
-    QJsonObject document{{"schema", 1}, {"id", id}, {"name", id}, {"inherits", parent}, {"category", "game"}, {"settings", settings}};
-    if (match) document["match"] = QJsonObject{{"all", QJsonArray{QJsonObject{{"type", "file"}, {"path", "game.exe"}}}}};
+void writeRecipe(const QString &root, const QString &id, const QJsonObject &settings) {
+    QJsonObject document{{"schema", 1}, {"id", id}, {"name", id}, {"category", "game"}, {"settings", settings}};
     saveRecipe(root, "games", QJsonDocument(document).toJson());
 }
 }
@@ -99,10 +98,11 @@ int main(int argc, char **argv) {
         const auto root = temporary.path() + "/Games", folder = root + "/Story";
         file(folder + "/game.exe", "fixture"); const auto runner = temporary.path() + "/runner"; file(runner + "/proton", "fixture");
         Library library(root); library.setSettings({{"runner", runner}});
-        writeRecipe(root, "recipe-a", "general-vn", {}, true);
-        writeRecipe(root, "recipe-b", "general-game", {{"locale", "en_US.UTF-8"}, {"winetricks", QJsonArray{"corefonts"}}}, false);
+        writeRecipe(root, "recipe-a", {{"locale", "ja_JP.UTF-8"}, {"environment", QJsonObject{{"TZ", "Asia/Tokyo"}}}});
+        writeRecipe(root, "recipe-b", {{"locale", "en_US.UTF-8"}, {"winetricks", QJsonArray{"corefonts"}}});
         library.import(discover(root), runner); auto game = library.games().first();
-        check(game.recipeId == "recipe-a" && game.locale == "ja_JP.UTF-8", "recipe parent inheritance fixture");
+        library.applyRecipe(game.id, "recipe-a"); game = library.game(game.id);
+        check(game.recipeId == "recipe-a" && game.locale == "ja_JP.UTF-8", "manual recipe application fixture");
         const auto recipeAPath = recipePath(root, "games", "recipe-a"), recipeBPath = recipePath(root, "games", "recipe-b");
         const auto recipeA = bytes(recipeAPath), recipeB = bytes(recipeBPath);
         const auto appData = library.prefix(game.id) + "/drive_c/users/steamuser/AppData/Roaming/Novel";

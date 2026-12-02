@@ -182,34 +182,28 @@ FolderImportResult Library::addFolder(const QString &chosen, const QString &nati
             g.id = QUuid::createUuid().toString(QUuid::WithoutBraces); g.name = candidate.name; g.folder = path;
             g.runner = settings()["runner"].toString(); g.backend = candidate.native ? "native" : settings()["backend"].toString("umu");
             g.runnerRevision = runnerVersion(g.runner); g.source = "discovered";
-            const auto choice = selectRecipe(root(), path, candidate.executables,
-                settings()["default_recipe"].toString("general-game"));
+            const auto recipe = defaultRecipe(root(), settings()["default_recipe"].toString("general-game"));
             auto executables = candidate.executables;
-            if (choice.ambiguous()) {
-                for (const auto &recipe : choice.matches) g.recipeCandidates.append(recipe.id);
-            } else {
-                applyRecipeToGame(g, choice.selected(), root());
-                if (choice.selected().tier == "general" && candidate.native) {
-                    g.backend = "native"; g.runner.clear(); g.runnerRevision.clear(); g.runnerSelector.clear();
-                }
-                if (choice.selected().settings.contains("runner") &&
-                    ((choice.selected().tier != "general" && choice.selected().runnerExplicit) ||
-                     (!isRunnerAlias(g.runner) && !QFileInfo(QDir(g.runner).filePath("proton")).isFile()))) {
-                    g.runner.clear(); g.runnerRevision.clear();
-                }
-                executables = recipeExecutables(choice.selected(), path, executables);
+            applyRecipeToGame(g, recipe, root());
+            if (candidate.native) {
+                g.backend = "native"; g.runner.clear(); g.runnerRevision.clear(); g.runnerSelector.clear();
             }
+            if (recipe.settings.contains("runner") &&
+                !isRunnerAlias(g.runner) && !QFileInfo(QDir(g.runner).filePath("proton")).isFile()) {
+                g.runner.clear(); g.runnerRevision.clear();
+            }
+            executables = recipeExecutables(recipe, path, executables);
             if (executables.size() == 1) g.executable = executables.first();
             g.workingDirectory = g.executable.isEmpty() ? path : QFileInfo(g.executable).absolutePath();
-            if (!choice.ambiguous() && !choice.selected().settings["working_directory"].toString().isEmpty())
-                g.workingDirectory = canonicalPath(QDir(path).filePath(choice.selected().settings["working_directory"].toString()));
+            if (!recipe.settings["working_directory"].toString().isEmpty())
+                g.workingDirectory = canonicalPath(QDir(path).filePath(recipe.settings["working_directory"].toString()));
             if (!selectedNative.isEmpty()) {
                 g.executable = movedPath(selectedNative, source, path);
                 if (!nativeExecutable(g.executable)) fail("The selected Linux executable changed during import.");
                 g.workingDirectory = QFileInfo(g.executable).absolutePath();
                 g.backend = "native"; g.runner.clear(); g.runnerRevision.clear(); g.runnerSelector.clear();
             }
-            if (!choice.ambiguous()) g.recipeBase = recipeSettingsSnapshot(g);
+            g.recipeBase = recipeSettingsSnapshot(g);
         } else {
             g = previous; g.folder = path; g.executable = movedPath(g.executable, source, path);
             g.workingDirectory = movedPath(g.workingDirectory, source, path);
