@@ -13,6 +13,10 @@
 #include <QtCore/qthread.h>
 #include <cstdio>
 #include <functional>
+#include <cstring>
+#include <thread>
+#include <pthread.h>
+#include <unistd.h>
 #include <stdexcept>
 using namespace novelty;
 namespace {
@@ -28,16 +32,24 @@ bool waitFor(const std::function<bool()> &condition, int timeout = 6000) {
 }
 }
 int main(int argc, char **argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--threaded-fixture") == 0) {
+        std::thread([] {
+            write(QString::fromLocal8Bit(qgetenv("NOVELTY_APP_CHILD")), QByteArray::number(getpid()));
+            for (;;) pause();
+        }).detach();
+        pthread_exit(nullptr); // A dead leader and live worker, as observed with Wine.
+    }
     QApplication app(argc, argv); if (argc != 2) return 2;
     QTemporaryDir temporary; QProcess unrelated, supervisor;
     try {
         qputenv("NOVELTY_TEST_APP_DATA_DIR", QFile::encodeName(temporary.path() + "/app"));
         setAppSetting("autoGeUpdates", false);
         const auto root = temporary.path() + "/Games"; const auto script = root + "/Game/start";
-        write(script, "#!/bin/sh\ntrap '' TERM\necho $$ > \"$NOVELTY_APP_PID\"\nsetsid sh -c 'trap \"\" TERM; echo $$ > \"$NOVELTY_APP_CHILD\"; while :; do sleep 1; done' &\nwait\n");
+        write(script, "#!/bin/sh\ntrap '' TERM\necho $$ > \"$NOVELTY_APP_PID\"\nsetsid \"$NOVELTY_APP_THREAD_FIXTURE\" --threaded-fixture &\nwait\n");
         require(QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner), "fixture mode");
         Library library(root); library.import(discover(root), {}); auto game = library.games().first();
         game.metadata = {{"id", "fixture"}}; game.environment["NOVELTY_APP_PID"] = temporary.path() + "/parent.pid";
+        game.environment["NOVELTY_APP_THREAD_FIXTURE"] = QCoreApplication::applicationFilePath();
         game.environment["NOVELTY_APP_CHILD"] = temporary.path() + "/child.pid"; library.save(game);
         Window window(root, QString::fromLocal8Bit(argv[1])); window.show();
         auto table = window.findChild<QTableView *>("gameList");

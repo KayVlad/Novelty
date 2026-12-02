@@ -157,6 +157,7 @@ struct ExtraLaunch {
 
 Command launchCommand(const Library &, const Game &, bool prepare = false);
 Command prefixToolCommand(const Library &, const Game &, const QString &tool);
+void validateWindowsExecutable(const Library &, const Game &, const QString &executable, const QString &cwd);
 Command extraLaunchCommand(const Library &, const Game &, const ExtraLaunch &);
 QStringList activeExtraPaths(const Library &, const Game &);
 int supervise(Library &, const QString &gameId, bool prepareOnly, const QString &tool = {},

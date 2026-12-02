@@ -183,12 +183,11 @@ void Window::settings() {
         if (serverChanged && configured.enabled) {
             tabs->setCurrentIndex(1);
             const auto url = configured.url; const auto token = configured.token;
-            auto check = std::async(std::launch::async, [url, token] { SaveServerClient client(url, token); return client.identity(); });
-            RemovalProgress progress(&dialog); progress.setWindowTitle("Checking save server");
-            auto progressLayout = new QVBoxLayout(&progress); progressLayout->addWidget(new QLabel("Checking the server identity and access token…", &progress));
-            QTimer poll; poll.setInterval(60);
-            connect(&poll, &QTimer::timeout, &progress, [&] { if (check.wait_for(std::chrono::seconds(0)) == std::future_status::ready) progress.accept(); });
-            poll.start(); progress.exec(); poll.stop(); const auto identity = check.get();
+            const auto identity = runSaveOperation(&dialog, "Checking save server",
+                "Checking the server identity and access token…", [url, token] {
+                    SaveServerClient client(url, token);
+                    return client.identity();
+                });
             if (configured.url == latestServer.url && !latestServer.serverId.isEmpty() && latestServer.serverId != identity)
                 throw std::runtime_error("The save server identity changed. Check the server before saving.");
             configured.serverId = identity;
@@ -223,6 +222,8 @@ void Window::settings() {
         const SettingsFlagGuard guard(changingRoot);
         const auto path = setupLibraryPath(folderField->text());
         if (path == selectedRoot) return true;
+        if (runtimeJob_ || umuJob_ || !model_->peerDownload.isEmpty() || geProgress_)
+            throw std::runtime_error("Finish the active download before switching Games folders.");
         if (!pendingLaunch_.isEmpty()) throw std::runtime_error("Wait until this launch finishes before switching libraries.");
         if ((QFileInfo(path).exists() || QFileInfo(path).isSymLink()) && !QFileInfo(path).isDir()) throw std::runtime_error("Choose a folder for your games.");
         std::unique_ptr<Library> next; Library *target = nullptr;
@@ -284,7 +285,20 @@ void Window::settings() {
     });
     connect(getUmu, &QPushButton::clicked, &dialog, [&] {
         try { if (!activeOperation()) return; } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); return; }
-        const auto installed = provisionUmu(&dialog, selectedRoot); if (!installed.isEmpty()) umu->setText(installed);
+        if (umuJob_) { umuJob_->show(); umuJob_->raise(); return; }
+        auto job = beginUmuDownload(this, selectedRoot, downloads_);
+        if (!job) return;
+        umuJob_ = job;
+        connect(job, &QDialog::finished, &dialog, [&, job, root = selectedRoot, initial = umu->text()](int result) {
+            if (result == QDialog::Accepted && selectedRoot == root && umu->text() == initial)
+                umu->setText(job->property("installedPath").toString());
+        });
+        connect(job, &QDialog::finished, this, [this, job](int result) {
+            umuJob_ = nullptr; job->deleteLater();
+            message(result == QDialog::Accepted ? "umu launcher installed." : "umu installation cancelled.");
+        });
+        job->setWindowModality(Qt::ApplicationModal);
+        job->show();
     });
     connect(exportLibrary, &QPushButton::clicked, &dialog, [&] {
         try {

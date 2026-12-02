@@ -1,3 +1,4 @@
+#include "download_progress.h"
 #include "playtime.h"
 #include "runtime.h"
 #include "library_setup.h"
@@ -36,8 +37,12 @@ QVariant GameModel::data(const QModelIndex &i, int role) const {
     if (role == EngineRole) return g.engine;
     if (role == StatusRole) return states.value(i.row());
     if (role == SetupPendingRole) return setupPending.value(i.row());
-    if (role == LaunchableRole) return actionsAllowed && launchable.value(i.row());
-    if (role == ManageableRole) return inspectionAllowed && manageable.value(i.row());
+    const bool preparing = g.id == peerDownload || g.id == preparingGame;
+    if (role == LaunchableRole) {
+        if (remoteGames.contains(g.id)) return inspectionAllowed && peerDownload.isEmpty() && launchable.value(i.row());
+        return actionsAllowed && !preparing && launchable.value(i.row());
+    }
+    if (role == ManageableRole) return inspectionAllowed && !preparing && manageable.value(i.row());
     if (role == RemoteRole) return remoteGames.contains(g.id);
     if (role == CoverRole && remoteGames.contains(g.id)) return remoteGames.value(g.id).cover;
     if (role == CoverRole) return games[i.row()].metadata.isEmpty() ? QString() :
@@ -202,7 +207,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     scroll->viewport()->setObjectName("detailViewport");
     auto content = new QWidget(scroll); content->setObjectName("detailContent"); auto info = new QVBoxLayout(content); info->setContentsMargins(0, 0, 4, 0); info->setSpacing(10);
     cover_ = new Cover(content); info->addWidget(cover_);
-    title_ = new QLabel("Your next story", content); title_->setObjectName("gameTitle"); title_->setWordWrap(true); title_->setTextFormat(Qt::PlainText); info->addWidget(title_);
+    title_ = new QLabel("-", content); title_->setObjectName("gameTitle"); title_->setWordWrap(true); title_->setTextFormat(Qt::PlainText); info->addWidget(title_);
     originalTitle_ = new QLabel(content); originalTitle_->setObjectName("gameOriginalTitle"); originalTitle_->setWordWrap(true);
     originalTitle_->setTextFormat(Qt::PlainText); originalTitle_->setProperty("muted", true); originalTitle_->hide(); info->addWidget(originalTitle_);
     status_ = new QLabel(content); status_->setObjectName("gameStatus"); info->addWidget(status_);
@@ -224,12 +229,13 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     setupState_->setWordWrap(true); setupState_->setTextFormat(Qt::PlainText); setupState_->hide(); info->addWidget(setupState_);
     syncState_ = new QLabel(content); syncState_->setObjectName("gameSyncStatus");
     syncState_->setWordWrap(true); syncState_->setTextFormat(Qt::PlainText); info->addWidget(syncState_);
-    description_ = new QLabel("No description yet.", content); description_->setObjectName("gameDescription"); description_->setWordWrap(true); description_->setTextFormat(Qt::PlainText); info->addWidget(description_);
-    tags_ = new QLabel("No tags yet", content); tags_->setObjectName("metadataTags"); tags_->setTextFormat(Qt::PlainText); tags_->setWordWrap(true); info->addWidget(tags_);
+    description_ = new QLabel("No description.", content); description_->setObjectName("gameDescription"); description_->setWordWrap(true); description_->setTextFormat(Qt::PlainText); info->addWidget(description_);
+    tags_ = new QLabel("No tags", content); tags_->setObjectName("metadataTags"); tags_->setTextFormat(Qt::PlainText); tags_->setWordWrap(true); info->addWidget(tags_);
     detail_ = new QLabel(content); detail_->setWordWrap(true); detail_->setTextFormat(Qt::PlainText); detail_->setProperty("muted", true); info->addWidget(detail_); info->addStretch();
     scroll->setWidget(content); p->addWidget(scroll, 1); body->addWidget(panel); layout->addLayout(body, 1);
     auto footer = new QHBoxLayout; notice_ = new QLabel("", this); notice_->setObjectName("libraryNotice"); notice_->setTextFormat(Qt::PlainText); notice_->setWordWrap(true); footer->addWidget(notice_, 1);
-    rootLabel_ = new QLabel("Choose your Games folder to begin.", this); rootLabel_->setProperty("muted", true); rootLabel_->setTextFormat(Qt::RichText); rootLabel_->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard); rootLabel_->setMaximumWidth(380); rootLabel_->setObjectName("gamesFolderLink"); rootLabel_->setCursor(Qt::PointingHandCursor); footer->addWidget(rootLabel_); layout->addLayout(footer);
+    rootLabel_ = new QLabel("Choose a Games folder.", this); rootLabel_->setProperty("muted", true); rootLabel_->setTextFormat(Qt::RichText); rootLabel_->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard); rootLabel_->setMaximumWidth(380); rootLabel_->setObjectName("gamesFolderLink"); rootLabel_->setCursor(Qt::PointingHandCursor); footer->addWidget(rootLabel_); layout->addLayout(footer);
+    downloads_ = new QVBoxLayout; layout->addLayout(downloads_);
     setStyleSheet(R"(
         QWidget { background: #0a1423; color: #dce5f1; font-size: 14px; }
         QLabel { background: transparent; }
@@ -340,20 +346,12 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
                     !importedSaveCandidates(*library_, completedId).isEmpty()) {
                     try {
                         const auto root = library_->root();
-                        auto work = std::async(std::launch::async, [root, completedId] {
-                            Library worker(root);
-                            return adoptInitialPeerSave(worker, completedId);
-                        });
-                        RemovalProgress progress(this); progress.setWindowTitle("Applying peer saves");
-                        auto layout = new QVBoxLayout(&progress);
-                        layout->addWidget(new QLabel("Applying verified peer progress…", &progress));
-                        progress.resize(420, 100);
-                        QTimer poll; poll.setInterval(60);
-                        connect(&poll, &QTimer::timeout, &progress, [&] {
-                            if (work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) progress.accept();
-                        });
-                        poll.start(); progress.exec(); poll.stop();
-                        if (work.get()) { refresh(); message("Game ready with peer saves."); }
+                        const bool adopted = runSaveOperation(this, "Applying peer saves",
+                            "Applying verified peer progress…", [root, completedId] {
+                                Library worker(root);
+                                return adoptInitialPeerSave(worker, completedId);
+                            });
+                        if (adopted) { refresh(); message("Game ready with peer saves."); }
                     } catch (const std::exception &e) {
                         message("Game prepared. Peer saves still need attention: " + QString::fromUtf8(e.what()));
                     }
@@ -387,6 +385,9 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     }
 }
 Window::~Window() {
+    delete runtimeJob_;
+    delete umuJob_;
+    delete downloadConnection_;
     playtimeTimer_.stop();
     syncTimer_.stop();
     if (serverRetryProcess_ && serverRetryProcess_->state() != QProcess::NotRunning) {
@@ -455,6 +456,8 @@ bool Window::rootAvailable() const {
     return library_ && QFileInfo(library_->root()).isDir() && QFileInfo(library_->dataRoot() + "/library.sqlite").isFile();
 }
 void Window::openRoot(const QString &root, bool allowCreation, const QString &initialRecipe) {
+    if (runtimeJob_ || umuJob_ || !model_->peerDownload.isEmpty() || geProgress_)
+        throw std::runtime_error("Finish or cancel the active download before switching Games folders.");
     if (!allowCreation && !QFileInfo(QDir(root).filePath(".novelty/library.sqlite")).isFile())
         throw std::runtime_error("Your Games library is unavailable. Reconnect it and press Rescan, or choose another Games folder.");
     auto next = initialRecipe.isEmpty() ? std::make_unique<Library>(root) : prepareSetupLibrary(root, initialRecipe);
@@ -473,6 +476,17 @@ void Window::openRoot(const QString &root, bool allowCreation, const QString &in
     saveListener_.reset();
     library_ = std::move(next); rootPath_ = library_->root(); copyTracker_.clear(); scanDelay_.stop();
     geUpdates_ = std::make_unique<GeUpdateManager>(rootPath_, this);
+    geUpdates_->installOutput = [this](const QByteArray &bytes) { if (geProgress_) geProgress_->readInstallerOutput(bytes); };
+    geUpdates_->installChanged = [this] {
+        if (!geUpdates_->installingVersion().isEmpty()) {
+            geProgress_ = new DownloadProgress(downloads_, geUpdates_->installingVersion(), "Cancel");
+            connect(geProgress_->button, &QPushButton::clicked, geUpdates_.get(), &GeUpdateManager::cancelInstall);
+            geProgress_->updateProgress("Downloading and verifying");
+        } else if (geProgress_) {
+            delete geProgress_; geProgress_ = nullptr;
+            message(geUpdates_->status());
+        }
+    };
     QTimer::singleShot(0, geUpdates_.get(), [updates = geUpdates_.get()] { updates->checkAtStartup(); });
     lanListenIssue_.clear();
     saveListener_ = std::make_unique<LanListener>(*library_, false, this);
@@ -576,10 +590,10 @@ void Window::selectGame() {
     metadata.remote = remote;
     if (remote && !metadata.cover.isNull()) metadata.cover = metadata.cover.convertToFormat(QImage::Format_Grayscale8);
     cover_->setGame(valid ? g.name : QString(), metadata);
-    description_->setText(metadata.description.isEmpty() ? "No description yet." :
+    description_->setText(metadata.description.isEmpty() ? "No description." :
         (metadata.description.size() > 500 ? metadata.description.left(500).trimmed() + "…" : metadata.description));
     updatePlaytime();
-    playtimeValue_->setText(metadata.playtime.value_or("—")); tags_->setText(metadata.tags.isEmpty() ? "No tags yet" : metadata.tags.join(" · "));
+    playtimeValue_->setText(metadata.playtime.value_or("—")); tags_->setText(metadata.tags.isEmpty() ? "No tags" : metadata.tags.join(" · "));
     if (valid) {
         if (remote) {
             const auto peer = model_->remoteGames.value(g.id);
@@ -615,7 +629,7 @@ void Window::selectGame() {
         }
         detail_->setVisible(!detail_->text().isEmpty());
     } else {
-        title_->setText("Your next story"); status_->setText("No game selected"); status_->setStyleSheet("color: #9eafc5; font-size: 13px;");
+        title_->setText("-"); status_->setText("No game selected"); status_->setStyleSheet("color: #9eafc5; font-size: 13px;");
         setupState_->clear(); setupState_->hide();
         syncState_->clear(); syncState_->hide();
         originalTitle_->hide();
@@ -714,7 +728,7 @@ void Window::addGame() {
                     Library worker(root); return worker.addFolder(chosen);
                 });
                 importing_ = true;
-                RemovalProgress progress(&dialog); progress.setWindowTitle("Moving game into Games");
+                OperationProgress progress(&dialog); progress.setWindowTitle("Moving game into Games");
                 auto progressLayout = new QVBoxLayout(&progress);
                 auto progressText = new QLabel("Moving game into Games and detecting it…", &progress);
                 progressLayout->addWidget(progressText); progress.setWindowModality(Qt::ApplicationModal);
@@ -829,7 +843,7 @@ bool Window::chooseExecutable(const QString &id) {
             refresh(); message("Game executable selected. Play is available with the saved settings.");
             return true;
         }
-        message("Choose an executable when you're ready to play.");
+        message("No executable selected.");
     } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }
     return false;
 }

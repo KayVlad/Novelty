@@ -153,13 +153,20 @@ Command winetricksCommand(const Library &lib, const Game &g, const QString &verb
     command.arguments = {"winetricks", verb};
     return command;
 }
+void validateWindowsExecutable(const Library &lib, const Game &g, const QString &executable, const QString &cwd) {
+    if (!QDir::isAbsolutePath(executable) || !QFileInfo(executable).isFile() ||
+        QFileInfo(executable).suffix().compare("exe", Qt::CaseInsensitive) != 0)
+        fail("Choose an existing Windows .exe using its full path.");
+    if (!QDir::isAbsolutePath(cwd) || !QFileInfo(cwd).isDir()) fail("Choose an existing working directory using its full path.");
+    auto paths = g; paths.executable = canonicalPath(executable); paths.workingDirectory = canonicalPath(cwd);
+    const auto issue = launchPathIssue(paths); if (!issue.isEmpty()) fail(issue);
+    for (const auto &path : {paths.executable, paths.workingDirectory})
+        if (lib.removalReservedFolder(path)) fail("The selected path is reserved by interrupted removal. Use Rescan to recover it first.");
+}
 Command extraLaunchCommand(const Library &lib, const Game &g, const ExtraLaunch &extra) {
     if (g.backend != "umu") fail("Run another executable is available for umu games only.");
-    if (!QDir::isAbsolutePath(extra.executable) || !QFileInfo(extra.executable).isFile() ||
-        QFileInfo(extra.executable).suffix().compare("exe", Qt::CaseInsensitive) != 0)
-        fail("Choose an existing Windows .exe using its full path.");
     const auto cwd = extra.workingDirectory.isEmpty() ? QFileInfo(extra.executable).absolutePath() : extra.workingDirectory;
-    if (!QDir::isAbsolutePath(cwd) || !QFileInfo(cwd).isDir()) fail("Choose an existing working directory using its full path.");
+    validateWindowsExecutable(lib, g, extra.executable, cwd);
     auto context = g;
     if (extra.locale) {
         if (extra.locale->size() > 256) fail("Locale is too long.");
@@ -169,18 +176,14 @@ Command extraLaunchCommand(const Library &lib, const Game &g, const ExtraLaunch 
     }
     if (context.installPending) { context.installPending = false; context.executable = extra.executable; context.workingDirectory = cwd; }
     auto command = launchCommand(lib, context);
-    auto paths = g; paths.executable = canonicalPath(extra.executable); paths.workingDirectory = canonicalPath(cwd);
-    const auto issue = launchPathIssue(paths); if (!issue.isEmpty()) fail(issue);
-    for (const auto &path : {paths.executable, paths.workingDirectory})
-        if (lib.removalReservedFolder(path)) fail("The selected path is reserved by interrupted removal. Use Rescan to recover it first.");
     qsizetype size = 0;
     for (const auto &argument : extra.arguments) {
         if (argument.contains(QChar::Null)) fail("Arguments cannot contain a null character.");
         size += argument.toUtf8().size() + 1;
     }
     if (size > 64 * 1024) fail("Arguments exceed the 64 KiB limit.");
-    command.cwd = paths.workingDirectory;
-    command.arguments = {paths.executable}; command.arguments.append(extra.arguments);
+    command.cwd = canonicalPath(cwd);
+    command.arguments = {canonicalPath(extra.executable)}; command.arguments.append(extra.arguments);
     return command;
 }
 QStringList activeExtraPaths(const Library &lib, const Game &g) {

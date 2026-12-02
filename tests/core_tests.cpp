@@ -1143,6 +1143,13 @@ exit 0
     rejects([&] { lib.createInstallation("Missing media", "/missing.exe", runner); }, "missing installer rejected before creating folder");
     rejects([&] { lib.createInstallation("Missing runner", source, "/missing"); }, "missing runner rejected before creating folder");
     require(lib.games().isEmpty() && !QFileInfo::exists(root + "/Missing media"), "invalid installer has no game side effects");
+    {
+        const auto freshRoot = base + "/Clean installer library"; QDir().mkpath(freshRoot);
+        Library fresh(freshRoot);
+        const auto pending = fresh.createInstallation("First install", source, {});
+        require(pending.installPending && pending.runner.isEmpty() && pending.installer == source,
+                "first installer is accepted before its default Proton and umu are provisioned");
+    }
     auto g = lib.createInstallation("New story", source, runner);
     require(g.installPending && g.executable.isEmpty() && g.backend == "umu" && lib.status(g) == "Installation pending", "new installer entry is pending and always uses umu");
     require(lib.game(g.id).installer == source && lib.game(g.id).installPending, "pending installation survives serialization");

@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 import platform
 import re
 import shutil
+import signal
 import sys
 import tarfile
 import urllib.request
@@ -187,7 +188,8 @@ def resolve(games_folder, config):
     if not (target.exists() or target.is_symlink()) and not auto_download:
         raise RuntimeError(f'{version} is not installed and automatic downloads are disabled')
     runners.mkdir(parents=True, exist_ok=True)
-    with (runners / ('.' + version + '.install.lock')).open('a+b') as lock:
+    lock_fd = os.open(runners / ('.' + version + '.install.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(lock_fd, 'r+b') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
@@ -211,6 +213,8 @@ def resolve(games_folder, config):
             archive = work / 'release.tar.gz'
             digest = hashlib.sha512()
             total = 0
+            progress = os.environ.get("NOVELTY_DOWNLOAD_PROGRESS") == "1"
+            last_percent = -1
             request = urllib.request.Request(info['url'], headers={'User-Agent': 'Novelty-GE-installer/1'})
             with urllib.request.urlopen(request, timeout=30) as response, archive.open('wb') as stream:
                 while block := response.read(1024**2):
@@ -219,6 +223,11 @@ def resolve(games_folder, config):
                         raise RuntimeError('Download exceeds the published archive size')
                     digest.update(block)
                     stream.write(block)
+                    if progress:
+                        percent = 100 * total // info['size']
+                        if percent != last_percent:
+                            print(f"NOVELTY_PROGRESS {percent}", file=sys.stderr, flush=True)
+                            last_percent = percent
             if total != info['size'] or digest.hexdigest() != info['sha512']:
                 raise RuntimeError('GE download is truncated or its SHA-512 checksum is incorrect')
             extracted = extract_archive(archive, work / 'payload', version)
@@ -247,7 +256,12 @@ def main():
     print(resolve(args.games_folder, json.loads(args.config.read_text())))
 
 
+def interrupted(signum, frame):
+    raise RuntimeError('GE-Proton installation cancelled; retry when ready')
+
+
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, interrupted)
     try:
         main()
     except (OSError, RuntimeError, ValueError, tarfile.TarError) as error:

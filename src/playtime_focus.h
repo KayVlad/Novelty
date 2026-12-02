@@ -21,7 +21,7 @@ private:
 };
 // Walk live Linux ancestry, including children adopted by the detached subreaper.
 // Start ticks prevent an old window/PID from being attributed to a reused PID.
-QString supervisedWindowProcess(qint64 windowPid, qint64 monitorPid);
+QString supervisedWindowProcess(qint64 windowPid, qint64 monitorPid, bool includeExiting = false);
 class WindowOwners {
 public:
     bool verify(const QString &windowId, qint64 pid, const QString &startTicks);

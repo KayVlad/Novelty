@@ -61,7 +61,7 @@ QString overviewStatusText(const QString &status) {
 }
 } // namespace
 void Window::manage() {
-    auto g = selected(); if (!library_ || g.id.isEmpty() || model_->remoteGames.contains(g.id)) return;
+    auto g = selected(); if (!library_ || g.id.isEmpty() || g.id == model_->preparingGame || g.id == model_->peerDownload || model_->remoteGames.contains(g.id)) return;
     QJsonObject librarySettings;
     try { librarySettings = library_->settings(); }
     catch (const std::exception &error) { message(QString::fromUtf8(error.what())); return; }
@@ -174,7 +174,8 @@ void Window::manage() {
             if (!ensureSaved()) return;
             try {
                 auto saved = library_->game(g.id); saved.installer = installer->text();
-                extraLaunchCommand(*library_, saved, {saved.installer, {}, {}}); library_->save(saved);
+                validateWindowsExecutable(*library_, saved, saved.installer, QFileInfo(saved.installer).absolutePath());
+                library_->save(saved);
                 d.reject(); refresh(); launch(false, {}, {}, true);
             } catch (const std::exception &e) { QMessageBox::warning(&d, "Cannot run installer", QString::fromUtf8(e.what())); }
         });
@@ -225,7 +226,7 @@ void Window::manage() {
             const bool hasSessions = stats.sessions > 0;
             const bool unmeasured = hasSessions && stats.incompleteForeground && stats.foregroundMs == 0;
             if (unmeasured) statisticsTotal->setText("Unmeasured");
-            statisticsNotice->setText(!hasSessions ? "No sessions yet. Play the game to start recording activity." :
+            statisticsNotice->setText(!hasSessions ? "No recorded sessions." :
                 unmeasured ? "Foreground playtime is unavailable. Opened time is still recorded." :
                 stats.incompleteForeground ? "Some sessions have no foreground measurements. Opened time is preserved." : QString());
             statisticsNotice->setVisible(!statisticsNotice->text().isEmpty()); statisticsNotice->setToolTip(hint);
@@ -660,7 +661,7 @@ void Window::manage() {
     auto snapshots = new QListWidget(savesTab); snapshots->setObjectName("saveSnapshots");
     snapshots->setMinimumHeight(80); snapshots->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
     savesLayout->addWidget(snapshots, 1);
-    auto snapshotsEmpty = new QLabel("No backups yet.", savesTab); snapshotsEmpty->setProperty("muted", true);
+    auto snapshotsEmpty = new QLabel("No backups.", savesTab); snapshotsEmpty->setProperty("muted", true);
     savesLayout->addWidget(snapshotsEmpty);
     auto snapshotActions = new QHBoxLayout;
     auto restoreSnapshot = new QPushButton("Restore selected…", savesTab);
@@ -846,35 +847,22 @@ void Window::manage() {
         if (mappingsDirty() || serverGameKey->isModified()) { saveMessage->setText("Save location changes before undoing a transfer."); return; }
         try {
             const auto root = library_->root(), id = g.id;
-            auto check = std::async(std::launch::async, [root, id] {
-                Library worker(root); return peerTransferUndo(worker, id);
-            });
-            RemovalProgress checking(&d); checking.setWindowTitle("Checking transfer Undo");
-            auto checkingLayout = new QVBoxLayout(&checking);
-            checkingLayout->addWidget(new QLabel("Verifying the saved Undo point and current progress…", &checking));
-            QTimer checkPoll; checkPoll.setInterval(60);
-            connect(&checkPoll, &QTimer::timeout, &checking, [&] {
-                if (check.wait_for(std::chrono::seconds(0)) == std::future_status::ready) checking.accept();
-            });
-            checkPoll.start(); checking.exec(); checkPoll.stop();
-            const auto undo = check.get();
+            const auto undo = runSaveOperation(&d, "Checking transfer Undo",
+                "Verifying the saved Undo point and current progress…", [root, id] {
+                    Library worker(root);
+                    return peerTransferUndo(worker, id);
+                });
             if (undo.rollbackSnapshotId.isEmpty()) { saveMessage->setText("No transfer Undo is available."); return; }
             const auto warning = undo.liveChanged ?
                 "Current saves changed since the transfer. Novelty will keep them in Backup history, then restore the state from before the transfer. Continue?" :
                 "Restore the saves from before the last peer transfer?";
             if (QMessageBox::question(&d, "Undo last transfer?", warning,
                                       QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
-            auto work = std::async(std::launch::async, [root, id, preserveChanged = undo.liveChanged] {
-                Library worker(root); undoPeerSaveTransfer(worker, id, preserveChanged);
-            });
-            RemovalProgress restoring(&d); restoring.setWindowTitle("Undoing peer transfer");
-            auto restoringLayout = new QVBoxLayout(&restoring);
-            restoringLayout->addWidget(new QLabel("Restoring the saved pre-transfer state…", &restoring));
-            QTimer restorePoll; restorePoll.setInterval(60);
-            connect(&restorePoll, &QTimer::timeout, &restoring, [&] {
-                if (work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) restoring.accept();
-            });
-            restorePoll.start(); restoring.exec(); restorePoll.stop(); work.get();
+            runSaveOperation(&d, "Undoing peer transfer",
+                "Restoring the saved pre-transfer state…", [root, id, preserveChanged = undo.liveChanged] {
+                    Library worker(root);
+                    undoPeerSaveTransfer(worker, id, preserveChanged);
+                });
             renderSnapshots(); renderSaveStatus(); undoPeerTransfer->setEnabled(false);
             saveMessage->setText("The prior saves were restored. Any changed progress was kept in Backup history.");
         } catch (const std::exception &e) { saveMessage->setText(QString::fromUtf8(e.what())); }
@@ -884,18 +872,11 @@ void Window::manage() {
         try {
             const auto config = loadSaveServerConfig(*library_);
             const auto root = library_->root(), id = g.id;
-            auto check = std::async(std::launch::async, [root, id, config] {
-                Library worker(root); return reviewServerSaveConflict(worker, id, config);
-            });
-            RemovalProgress checking(&d); checking.setWindowTitle("Checking server saves");
-            auto checkingLayout = new QVBoxLayout(&checking);
-            checkingLayout->addWidget(new QLabel("Checking current local files and the server revision…", &checking));
-            QTimer checkPoll; checkPoll.setInterval(60);
-            connect(&checkPoll, &QTimer::timeout, &checking, [&] {
-                if (check.wait_for(std::chrono::seconds(0)) == std::future_status::ready) checking.accept();
-            });
-            checkPoll.start(); checking.exec(); checkPoll.stop();
-            const auto preview = check.get();
+            const auto preview = runSaveOperation(&d, "Checking server saves",
+                "Checking current local files and the server revision…", [root, id, config] {
+                    Library worker(root);
+                    return reviewServerSaveConflict(worker, id, config);
+                });
             QMessageBox choice(&d);
             choice.setWindowTitle("Resolve server saves");
             choice.setIcon(QMessageBox::Warning);
@@ -913,17 +894,11 @@ void Window::manage() {
             choice.exec();
             if (choice.clickedButton() != useLocal && choice.clickedButton() != useServer) return;
             const bool local = choice.clickedButton() == useLocal;
-            auto work = std::async(std::launch::async, [root, id, config, preview, local] {
-                Library worker(root); resolveServerSaveConflict(worker, id, config, preview, local);
-            });
-            RemovalProgress resolving(&d); resolving.setWindowTitle("Resolving server saves");
-            auto resolvingLayout = new QVBoxLayout(&resolving);
-            resolvingLayout->addWidget(new QLabel("Verifying and applying the chosen save state…", &resolving));
-            QTimer resolvePoll; resolvePoll.setInterval(60);
-            connect(&resolvePoll, &QTimer::timeout, &resolving, [&] {
-                if (work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) resolving.accept();
-            });
-            resolvePoll.start(); resolving.exec(); resolvePoll.stop(); work.get();
+            runSaveOperation(&d, "Resolving server saves",
+                "Verifying and applying the chosen save state…", [root, id, config, preview, local] {
+                    Library worker(root);
+                    resolveServerSaveConflict(worker, id, config, preview, local);
+                });
             renderSnapshots(); renderSaveStatus(); resolveServer->hide();
             saveMessage->setText("Chosen saves accepted by the server. Replaced local progress remains in Backup history.");
             refresh();
@@ -936,17 +911,11 @@ void Window::manage() {
                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
         try {
             const auto root = library_->root(), id = g.id, snapshotId = item->data(Qt::UserRole).toString();
-            auto work = std::async(std::launch::async, [root, id, snapshotId] {
-                Library worker(root); restoreSaveSnapshot(worker, id, snapshotId);
-            });
-            RemovalProgress progress(&d); progress.setWindowTitle("Restoring saves");
-            auto progressLayout = new QVBoxLayout(&progress);
-            progressLayout->addWidget(new QLabel("Verifying and restoring mapped saves…", &progress)); progress.resize(420, 100);
-            QTimer poll; poll.setInterval(60);
-            connect(&poll, &QTimer::timeout, &progress, [&] {
-                if (work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) progress.accept();
-            });
-            poll.start(); progress.exec(); poll.stop(); work.get();
+            runSaveOperation(&d, "Restoring saves",
+                "Verifying and restoring mapped saves…", [root, id, snapshotId] {
+                    Library worker(root);
+                    restoreSaveSnapshot(worker, id, snapshotId);
+                });
             renderSnapshots(); renderSaveStatus(); saveMessage->setText("Saves restored. The replaced state was kept as a snapshot.");
         } catch (const std::exception &e) { saveMessage->setText(QString::fromUtf8(e.what())); }
     });
@@ -1151,20 +1120,13 @@ void Window::manage() {
             renderSaveStatus(); updateOrigins(); updateEffective();
             if (savePathChanged && !loadSaveConfig(*library_, g.id).mappings.isEmpty()) {
                 const auto root = library_->root(), id = g.id;
-                auto work = std::async(std::launch::async, [root, id] {
-                    Library worker(root); return createSaveSnapshot(worker, id);
-                });
-                RemovalProgress progress(this); progress.setWindowTitle("Checking saved progress");
-                auto progressLayout = new QVBoxLayout(&progress);
-                progressLayout->addWidget(new QLabel("Verifying the selected save location…", &progress));
-                progress.resize(420, 100);
-                QTimer poll; poll.setInterval(60);
-                connect(&poll, &QTimer::timeout, &progress, [&] {
-                    if (work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) progress.accept();
-                });
-                poll.start(); progress.exec(); poll.stop();
-                try { work.get(); }
-                catch (const std::exception &e) {
+                try {
+                    runSaveOperation(this, "Checking saved progress",
+                        "Verifying the selected save location…", [root, id] {
+                            Library worker(root);
+                            return createSaveSnapshot(worker, id);
+                        });
+                } catch (const std::exception &e) {
                     if (!QString::fromUtf8(e.what()).startsWith("No saved data yet")) {
                         const auto issue = "Save location was saved, but progress could not be captured: " + QString::fromUtf8(e.what());
                         library_->recordStatus(g.id, "Save needs attention", issue); message(issue);
@@ -1301,7 +1263,7 @@ void Window::removeGame(const QString &id, QDialog *manageDialog) {
         removing_ = true; ++scanGeneration_; scanDelay_.stop(); copyTracker_.clear(); selectGame();
         const auto root = library_->root();
         auto work = std::async(std::launch::async, [root, plan] { Library lib(root); return lib.remove(plan); });
-        RemovalProgress progress(manageDialog ? static_cast<QWidget *>(manageDialog) : this); progress.setObjectName("removalProgress"); progress.setWindowTitle("Removing game"); progress.setWindowFlag(Qt::WindowCloseButtonHint, false);
+        OperationProgress progress(manageDialog ? static_cast<QWidget *>(manageDialog) : this); progress.setObjectName("removalProgress"); progress.setWindowTitle("Removing game"); progress.setWindowFlag(Qt::WindowCloseButtonHint, false);
         auto progressLayout = new QVBoxLayout(&progress); progressLayout->addWidget(new QLabel("Removing " + g.name + "…", &progress)); progress.resize(420, 100);
         QTimer poll; poll.setInterval(60); connect(&poll, &QTimer::timeout, &progress, [&] { if (work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) progress.accept(); });
         poll.start(); progress.exec(); poll.stop();

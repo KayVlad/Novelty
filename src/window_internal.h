@@ -70,11 +70,30 @@
 
 
 namespace novelty {
-class RemovalProgress : public QDialog {
+class OperationProgress : public QDialog {
 public:
     using QDialog::QDialog;
-    void reject() override {} // Permanent cleanup cannot be cancelled after confirmation.
+    void reject() override {} // Keep the dialog open until its worker finishes.
 };
+
+template<typename Work>
+auto runSaveOperation(QWidget *parent, const QString &title, const QString &description, Work work) {
+    OperationProgress dialog(parent);
+    dialog.setWindowTitle(title);
+    auto layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(description, &dialog));
+    dialog.resize(420, 100);
+
+    auto result = std::async(std::launch::async, std::move(work));
+    QTimer poll;
+    QObject::connect(&poll, &QTimer::timeout, &dialog, [&] {
+        if (result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) dialog.accept();
+    });
+    poll.start(60);
+    dialog.exec();
+    return result.get();
+}
+
 QWidget *pathField(QLineEdit *edit, QWidget *parent, bool directory, const QString &caption, QLineEdit *initialFolder = nullptr);
 QComboBox *backendBox(QWidget *parent, const QString &current, bool allowNative = true);
 QComboBox *runnerBox(QWidget *parent, const QString &current, const QString &libraryRoot);

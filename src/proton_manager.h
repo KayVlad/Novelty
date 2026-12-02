@@ -17,6 +17,9 @@ public:
         QUrl endpoint = QUrl("https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases?per_page=100"),
         QString helper = {});
     ~GeUpdateManager() override;
+    std::function<void()> installChanged;
+    std::function<void(const QByteArray &)> installOutput;
+    void cancelInstall();
     void checkAtStartup();
     void refreshCatalog(bool automatic = false, bool older = false);
     void install(const QString &version, bool automatic = false);
@@ -39,7 +42,7 @@ private:
     QProcess process_;
     std::unique_ptr<QLockFile> operation_;
     QByteArray output_, errors_, response_;
-    bool automatic_ = false, more_ = true;
+    bool automatic_ = false, cancelled_ = false, more_ = true;
     int page_ = 1;
 };
 // Returned selection is committed by Settings/Manage, preserving their Cancel behavior.

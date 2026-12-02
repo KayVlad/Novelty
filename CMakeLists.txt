@@ -36,7 +36,7 @@ target_sources(novelty_core PRIVATE src/library_setup.cpp)
 target_include_directories(novelty_core PRIVATE "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(novelty_core PUBLIC Qt6::Core Qt6::Sql Qt6::Network Qt6::DBus OpenSSL::Crypto)
 target_compile_options(novelty_core PRIVATE -Wall -Wextra -Wpedantic)
-add_library(novelty_ui src/proton_manager.cpp src/playtime_chart.cpp src/window.cpp src/window_common.cpp src/window_settings.cpp src/window_manage.cpp
+add_library(novelty_ui src/download_progress.cpp src/proton_manager.cpp src/playtime_chart.cpp src/window.cpp src/window_common.cpp src/window_settings.cpp src/window_manage.cpp
   src/window_devices.cpp src/window_peers.cpp src/window_launch.cpp src/presentation.cpp src/provisioning.cpp src/metadata.cpp)
 target_link_libraries(novelty_ui PUBLIC novelty_core Qt6::Widgets Qt6::Network)
 target_sources(novelty_ui PRIVATE src/window_setup.cpp)

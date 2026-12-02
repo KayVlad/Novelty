@@ -31,14 +31,25 @@ GeUpdateManager::GeUpdateManager(const QString &root, QObject *parent, QUrl endp
     timeout_.setSingleShot(true);
     connect(&timeout_, &QTimer::timeout, this, [this] { if (reply_) reply_->abort(); });
     connect(&process_, &QProcess::readyReadStandardOutput, this, [this] { output_ = (output_ + process_.readAllStandardOutput()).right(65536); });
-    connect(&process_, &QProcess::readyReadStandardError, this, [this] { errors_ = (errors_ + process_.readAllStandardError()).right(65536); });
+    connect(&process_, &QProcess::readyReadStandardError, this, [this] {
+        const auto bytes = process_.readAllStandardError();
+        errors_ = (errors_ + bytes).right(65536);
+        if (installOutput) installOutput(bytes);
+    });
     const auto finished = [this](bool success) {
         output_ += process_.readAllStandardOutput(); errors_ += process_.readAllStandardError();
         const auto path = root_ + "/.novelty/runners/" + installing_;
         success = success && QString::fromUtf8(output_).trimmed() == path && runnerInstallationReady(root_, path);
+        QString errorDetail;
+        for (const auto &raw : QString::fromUtf8(errors_).split('\n', Qt::SkipEmptyParts)) {
+            const auto line = raw.trimmed();
+            if (!line.isEmpty() && !line.startsWith("NOVELTY_PROGRESS ")) errorDetail = line;
+        }
         status_ = success ? "Installed " + installing_ + ". Existing versions were kept." :
-            "Could not install " + installing_ + ": " + (errors_.isEmpty() ? process_.errorString() : QString::fromUtf8(errors_).trimmed());
-        QFile::remove(request_); request_.clear(); installing_.clear(); operation_.reset();
+            cancelled_ ? "Cancelled installing " + installing_ + "." :
+            "Could not install " + installing_ + ": " + (errorDetail.isEmpty() ? process_.errorString() : errorDetail);
+        QFile::remove(request_); request_.clear(); installing_.clear(); cancelled_ = false; operation_.reset();
+        if (installChanged) installChanged();
     };
     connect(&process_, &QProcess::errorOccurred, this, [finished](QProcess::ProcessError error) { if (error == QProcess::FailedToStart) finished(false); });
     connect(&process_, &QProcess::finished, this, [finished](int code, QProcess::ExitStatus exit) { finished(code == 0 && exit == QProcess::NormalExit); });
@@ -141,22 +152,31 @@ void GeUpdateManager::install(const QString &version, bool automatic) {
         if (python.isEmpty()) throw std::runtime_error("The GE installer requires Python 3.");
         request_ = root_ + "/.novelty/ge-request-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".json";
         writeJson(request_, {{"schema", 1}, {"version", version}, {"architecture", "x86_64"}, {"auto_download", true}});
-        output_.clear(); errors_.clear(); automatic_ = automatic; installing_ = version;
+        output_.clear(); errors_.clear(); automatic_ = automatic; cancelled_ = false; installing_ = version;
         status_ = "Installing " + version + " in the background — downloading and verifying. Games can use installed runners.";
-        process_.setProcessEnvironment(externalToolEnvironment());
+        auto environment = externalToolEnvironment();
+        environment.insert("NOVELTY_DOWNLOAD_PROGRESS", "1");
+        process_.setProcessEnvironment(environment);
+        if (installChanged) installChanged();
         process_.start(python, {helper, root_, "--config", request_});
     } catch (const std::exception &error) {
         status_ = QString::fromUtf8(error.what()); QFile::remove(request_); request_.clear(); installing_.clear(); operation_.reset();
     }
 }
+void GeUpdateManager::cancelInstall() {
+    if (installing_.isEmpty()) return;
+    cancelled_ = true;
+    const auto pid = process_.processId();
+    process_.terminate();
+    QTimer::singleShot(2000, this, [this, pid] {
+        if (process_.state() != QProcess::NotRunning && process_.processId() == pid) process_.kill();
+    });
+}
 void GeUpdateManager::setAutomaticUpdates(bool enabled) {
     setAppSetting("autoGeUpdates", enabled);
     if (!enabled && automatic_) {
         if (reply_) reply_->abort();
-        if (!installing_.isEmpty()) {
-            const auto pid = process_.processId(); process_.terminate();
-            QTimer::singleShot(2000, this, [this, pid] { if (process_.state() != QProcess::NotRunning && process_.processId() == pid) process_.kill(); });
-        }
+        cancelInstall();
     }
     if (enabled) checkAtStartup();
 }

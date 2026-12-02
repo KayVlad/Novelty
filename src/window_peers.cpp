@@ -1,4 +1,5 @@
 #include "window_internal.h"
+#include "download_progress.h"
 
 namespace novelty {
 void Window::refreshPeerGames() {
@@ -91,7 +92,7 @@ void Window::queryPeerGames(const TrustedPeer &peer) {
     connection->connectTo(peer.address, peer.port);
 }
 void Window::installFromPeer() {
-    if (!rootAvailable() || importing_ || removing_ || !pendingLaunch_.isEmpty()) return;
+    if (!rootAvailable() || importing_ || removing_ || !model_->peerDownload.isEmpty()) return;
     const auto selectedId = selected().id;
     if (!model_->remoteGames.contains(selectedId)) return;
     auto game = model_->remoteGames.value(selectedId);
@@ -102,75 +103,82 @@ void Window::installFromPeer() {
         for (const auto &peer : trustedPeers(*library_)) if (peer.fingerprint == game.peer.fingerprint) { game.peer = peer; trusted = true; }
         if (!trusted) { refreshPeerGames(); return; }
     } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); return; }
-    QDialog dialog(this); dialog.setObjectName("installFromPeerDialog");
-    dialog.setWindowTitle("Installing " + game.descriptor["name"].toString()); dialog.resize(520, 150);
-    auto layout = new QVBoxLayout(&dialog);
-    auto status = new QLabel("Connecting to " + game.peer.name + "…", &dialog);
-    status->setTextFormat(Qt::PlainText); status->setWordWrap(true); layout->addWidget(status);
-    auto buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog); layout->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    LanConnection connection(*library_, false, &dialog);
-    QString installedId;
-    const auto failed = [&](const QString &reason) {
-        status->setText(reason + " Close this window and retry Install; completed files are kept.");
-        buttons->setStandardButtons(QDialogButtonBox::Close);
+    const auto title = game.descriptor["name"].toString();
+    auto row = new DownloadProgress(downloads_, title, "Cancel");
+    row->updateProgress("Connecting to " + game.peer.name);
+    auto connection = new LanConnection(*library_, false, this);
+    downloadConnection_ = connection;
+    model_->peerDownload = selectedId;
+    selectGame();
+    const auto finish = [this, connection, row](const QString &status) {
+        if (downloadConnection_ != connection) return;
+        downloadConnection_ = nullptr;
+        model_->peerDownload.clear();
+        connection->close();
+        connection->deleteLater();
+        row->hide(); row->deleteLater();
+        refresh(); message(status);
     };
-    connection.onError = failed;
-    connection.onReady = [&](const QString &fingerprint) {
-        if (fingerprint != game.peer.fingerprint) { failed("The device identity changed."); connection.close(); return; }
+    connect(row->button, &QPushButton::clicked, connection, [finish] {
+        finish("Download cancelled. Completed files are kept for retry.");
+    });
+    const auto failed = [finish, title](const QString &error) { finish(title + ": " + error); };
+    connection->onError = failed;
+    connection->onReady = [=, this](const QString &fingerprint) {
+        if (fingerprint != game.peer.fingerprint) { failed("The device identity changed."); return; }
         try {
-            auto router = new LanSaveExchange(*library_, connection, &connection);
-            auto exchange = new LanGameExchange(*library_, connection, *router, &connection);
+            auto router = new LanSaveExchange(*library_, *connection, connection);
+            auto exchange = new LanGameExchange(*library_, *connection, *router, connection);
             exchange->onError = failed;
-            exchange->onStatus = [status](const QString &text) { status->setText(text); };
-            exchange->onProgress = [&](qint64 done, qint64 total) {
-                status->setText("Transferring verified game files: " + QString::number(double(done) / 1048576.0, 'f', 1) +
-                    " / " + QString::number(double(total) / 1048576.0, 'f', 1) + " MiB");
+            exchange->onStatus = [row](const QString &text) {
+                row->updateProgress(text);
+                row->button->hide(); // Publishing a verified installation cannot be cancelled.
             };
-            exchange->onInstalled = [&](const QString &id) { installedId = id; dialog.accept(); };
+            exchange->onProgress = [row](qint64 done, qint64 total) {
+                row->updateProgress("Downloading game files", done, total);
+            };
+            exchange->onInstalled = [=, this](const QString &id) {
+                model_->peerDownload = id;
+                if (!game.cover.isNull()) {
+                    QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); game.cover.save(&buffer, "PNG");
+                    saveMetadataCover(metadataCoverPath(library_->dataRoot(), id), bytes);
+                }
+                const bool viewingTransfer = selected().id == selectedId;
+                refresh();
+                if (viewingTransfer) for (int i = 0; i < model_->games.size(); ++i) if (model_->games[i].id == id)
+                    table_->setCurrentIndex(proxy_->mapFromSource(model_->index(i, 0)));
+                row->updateProgress("Checking initial saves");
+                auto work = std::async(std::launch::async, [root = library_->root(), id, fingerprint] {
+                    Library worker(root);
+                    if (loadSaveServerConfig(worker).enabled) return QString();
+                    return refreshLinkedPeerSaves(worker, id, 5000, fingerprint).issues.join(" ");
+                }).share();
+                auto poll = new QTimer(connection);
+                connect(poll, &QTimer::timeout, connection, [=, this] {
+                    if (work.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+                    if (!pendingLaunch_.isEmpty() || runtimeJob_ || importing_ || removing_) {
+                        row->updateProgress("Installed · waiting to prepare"); return;
+                    }
+                    poll->stop();
+                    try {
+                        const auto issue = work.get();
+                        const bool prepare = library_->game(id).backend == "umu";
+                        finish(title + " installed.");
+                        if (prepare) launchGame(id, true);
+                        if (!issue.isEmpty()) message(title + " installed. Initial saves need attention: " + issue);
+                    } catch (const std::exception &e) { finish(title + " installed. " + QString::fromUtf8(e.what())); }
+                });
+                poll->start(100);
+                connection->onError = {};
+                exchange->onError = {};
+                connection->close();
+            };
             exchange->install(game.descriptor);
-            status->setText("Preparing game files on " + game.peer.name + "…");
-        } catch (const std::exception &e) { failed(QString::fromUtf8(e.what())); connection.close(); }
+            row->updateProgress("Preparing files on " + game.peer.name);
+        } catch (const std::exception &e) { failed(QString::fromUtf8(e.what())); }
     };
-    importing_ = true; selectGame();
-    QTimer::singleShot(0, &dialog, [&] { connection.connectTo(game.peer.address, game.peer.port); });
-    dialog.exec(); connection.close(); importing_ = false;
-    if (installedId.isEmpty()) { selectGame(); return; }
-    if (!game.cover.isNull()) {
-        QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); game.cover.save(&buffer, "PNG");
-        saveMetadataCover(metadataCoverPath(library_->dataRoot(), installedId), bytes);
-    }
-    refresh();
-    try {
-        if (!loadSaveServerConfig(*library_).enabled) {
-            const auto root = library_->root();
-            auto work = std::async(std::launch::async, [root, installedId, fingerprint = game.peer.fingerprint] {
-                Library worker(root);
-                const auto result = refreshLinkedPeerSaves(worker, installedId, 5000, fingerprint);
-                return result;
-            });
-            RemovalProgress progress(this); progress.setWindowTitle("Checking initial saves");
-            auto layout = new QVBoxLayout(&progress);
-            layout->addWidget(new QLabel("Fetching the source device's latest verified save state…", &progress));
-            progress.resize(440, 110);
-            QTimer poll; poll.setInterval(60);
-            connect(&poll, &QTimer::timeout, &progress, [&] {
-                if (work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) progress.accept();
-            });
-            poll.start(); progress.exec(); poll.stop();
-            const auto result = work.get();
-            message(result.issues.isEmpty() ?
-                "Game installed. Initial saves checked; preparing local setup…" :
-                "Game installed. Initial saves need attention: " + result.issues.join(" "));
-        } else message("Game installed. Preparing local setup and checking server saves…");
-    } catch (const std::exception &e) { message("Game installed. " + QString::fromUtf8(e.what())); }
-    for (int row = 0; row < model_->games.size(); ++row) if (model_->games[row].id == installedId) {
-        table_->setCurrentIndex(proxy_->mapFromSource(model_->index(row, 0)));
-        // Runner paths and prefixes belong to this device; finish its normal setup
-        // after the transfer. Cancellation keeps the installation for a later Play.
-        if (model_->games[row].backend == "umu") launch(true);
-        break;
-    }
+    try { connection->connectTo(game.peer.address, game.peer.port); }
+    catch (const std::exception &e) { failed(QString::fromUtf8(e.what())); }
 }
 void Window::syncSavesFromPeer(const QString &gameId, QWidget *parent) {
     if (!library_ || !rootAvailable()) throw std::runtime_error("Reconnect the Games folder before transferring saves.");
@@ -205,22 +213,13 @@ void Window::syncSavesFromPeer(const QString &gameId, QWidget *parent) {
         return;
     }
     const auto root = library_->root();
-    auto work = std::async(std::launch::async, [root, gameId, fingerprint = peer.fingerprint] {
-        Library worker(root);
-        const auto result = refreshLinkedPeerSaves(worker, gameId, 5000, fingerprint);
-        if (!result.issues.isEmpty() || result.latestSnapshotId.isEmpty()) return std::pair{result, SaveSnapshot{}};
-        return std::pair{result, captureVerifiedSaveState(worker, gameId, "before manual peer transfer")};
-    });
-    RemovalProgress progress(parent); progress.setWindowTitle("Fetching saves");
-    auto progressLayout = new QVBoxLayout(&progress);
-    progressLayout->addWidget(new QLabel("Checking the selected device and verifying both save states…", &progress));
-    progress.resize(420, 100);
-    QTimer poll; poll.setInterval(60);
-    connect(&poll, &QTimer::timeout, &progress, [&] {
-        if (work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) progress.accept();
-    });
-    poll.start(); progress.exec(); poll.stop();
-    const auto [result, local] = work.get();
+    const auto [result, local] = runSaveOperation(parent, "Fetching saves",
+        "Checking the selected device and verifying both save states…", [root, gameId, fingerprint = peer.fingerprint] {
+            Library worker(root);
+            const auto result = refreshLinkedPeerSaves(worker, gameId, 5000, fingerprint);
+            if (!result.issues.isEmpty() || result.latestSnapshotId.isEmpty()) return std::pair{result, SaveSnapshot{}};
+            return std::pair{result, captureVerifiedSaveState(worker, gameId, "before manual peer transfer")};
+        });
     if (!result.issues.isEmpty()) {
         QMessageBox::information(parent, "Transfer saves", result.issues.join("\n"));
         return;
@@ -242,18 +241,11 @@ void Window::syncSavesFromPeer(const QString &gameId, QWidget *parent) {
         "Saves in this game's configured locations will be replaced with saves from " + peer.name +
         ". Novelty will keep the current state so you can undo this transfer.",
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
-    auto restore = std::async(std::launch::async, [root, gameId, snapshotId, expected = local.id] {
-        Library worker(root); replaceSavesFromPeer(worker, gameId, snapshotId, expected);
-    });
-    RemovalProgress restoring(parent); restoring.setWindowTitle("Transferring saves");
-    auto restoringLayout = new QVBoxLayout(&restoring);
-    restoringLayout->addWidget(new QLabel("Installing the selected saves and recording Undo…", &restoring));
-    restoring.resize(420, 100);
-    QTimer restorePoll; restorePoll.setInterval(60);
-    connect(&restorePoll, &QTimer::timeout, &restoring, [&] {
-        if (restore.wait_for(std::chrono::seconds(0)) == std::future_status::ready) restoring.accept();
-    });
-    restorePoll.start(); restoring.exec(); restorePoll.stop(); restore.get();
+    runSaveOperation(parent, "Transferring saves",
+        "Installing the selected saves and recording Undo…", [root, gameId, snapshotId, expected = local.id] {
+            Library worker(root);
+            replaceSavesFromPeer(worker, gameId, snapshotId, expected);
+        });
     message("Saves transferred from " + peer.name + ". Undo is available in Manage → Saves.");
 }
 } // namespace novelty

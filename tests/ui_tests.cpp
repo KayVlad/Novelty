@@ -1,7 +1,7 @@
 #include "window.h"
 #include "runner_manager.h"
 #include "app_settings.h"
-#include "provisioning.h"
+#include "provisioning_fixture.h"
 #include "metadata.h"
 #include <QtWidgets/qapplication.h>
 #include <QtWidgets/qpushbutton.h>
@@ -328,7 +328,7 @@ int main(int argc, char **argv) {
             search->setText("Copy");
             if (grid->model()->rowCount() != 1 || window.findChild<QLabel *>("gameTitle")->text() != "Copy") throw std::runtime_error("Search did not update selected details");
             search->setText("no matching title");
-            if (grid->currentIndex().data(LaunchableRole).toBool() || window.findChild<QLabel *>("gameTitle")->text() != "Your next story") throw std::runtime_error("Empty search left stale launch controls");
+            if (grid->currentIndex().data(LaunchableRole).toBool() || window.findChild<QLabel *>("gameTitle")->text() != "-") throw std::runtime_error("Empty search left stale launch controls");
             search->clear();
             // Selecting a different cover updates both list selection and the detail pane.
             grid->setCurrentIndex(grid->model()->index(1, 0));
@@ -638,8 +638,7 @@ int main(int argc, char **argv) {
                         }
                         if (!managedList || managedList->count() != 2 ||
                             managerDialog->findChild<QListWidget *>("availableGeList") ||
-                            !managerDialog->findChild<QPushButton *>("installGe_GE-Proton11-7") ||
-                            window.findChild<QDialog *>("geInstallerDialog"))
+                            !managerDialog->findChild<QPushButton *>("installGe_GE-Proton11-7"))
                             settingsError = "Proton Manager must combine installations and releases with direct installation";
                         managerDialog->accept();
                     });
@@ -656,6 +655,7 @@ int main(int argc, char **argv) {
                         umuDialog->reject();
                     });
                     getUmu->click();
+                    QCoreApplication::processEvents();
                 }
                 if (dialog) dialog->reject();
             });
@@ -874,57 +874,6 @@ int main(int argc, char **argv) {
             lock.unlock(); states.recordStatus(g.id, "Ready");
             if (!model.updateState(states, g.id) || !model.index(0, 0).data(ManageableRole).toBool() || resets != 0 || changes != 2)
                 throw std::runtime_error("Stopped game did not update actions without model reset");
-        }
-        {
-            const auto geRoot = t.path() + "/GE UI"; QDir().mkpath(geRoot);
-            const auto helper = t.path() + "/fake-ge-installer.py";
-            file(helper, R"PY(import json, pathlib, sys, time
-root = pathlib.Path(sys.argv[1])
-config = json.loads(pathlib.Path(sys.argv[3]).read_text())
-version = config['version']
-if version == 'GE-Proton0-0':
-    (root / 'waiting').touch()
-    time.sleep(20)
-else:
-    time.sleep(.15)
-target = root / '.novelty/runners' / version
-target.mkdir(parents=True)
-(target / 'proton').write_text('fixture')
-(target / 'version').write_text(version)
-print(target)
-)PY");
-            QWidget parent; QString error; int ticks = 0;
-            QTimer heartbeat; heartbeat.setInterval(10); QObject::connect(&heartbeat, &QTimer::timeout, &parent, [&] { ++ticks; }); heartbeat.start();
-            QTimer watchdog; watchdog.setSingleShot(true); watchdog.setInterval(4000);
-            QObject::connect(&watchdog, &QTimer::timeout, &parent, [&] {
-                error = "GE dialog did not finish";
-                if (auto dialog = parent.findChild<QDialog *>("geInstallerDialog")) dialog->reject();
-            });
-            auto start = [&](const QString &version) {
-                QTimer::singleShot(0, &parent, [&, version] {
-                    auto field = parent.findChild<QLineEdit *>("geVersion");
-                    auto install = parent.findChild<QPushButton *>("installGeButton");
-                    if (!field || !install) { error = "GE controls missing"; return; }
-                    field->setText(version); install->click();
-                });
-            };
-            start("GE-Proton11-7"); watchdog.start();
-            const auto installed = provisionGe(&parent, geRoot, helper); watchdog.stop();
-            if (!error.isEmpty() || installed != geRoot + "/.novelty/runners/GE-Proton11-7" || ticks < 2)
-                throw std::runtime_error("GE request failed or blocked UI event processing");
-            if (!QDir(geRoot + "/.novelty").entryList({"ge-request-*.json"}, QDir::Files).isEmpty())
-                throw std::runtime_error("Completed GE request configuration was not cleaned up");
-            QTimer cancel; cancel.setInterval(10);
-            QObject::connect(&cancel, &QTimer::timeout, &parent, [&] {
-                if (QFileInfo::exists(geRoot + "/waiting")) {
-                    cancel.stop(); parent.findChild<QDialog *>("geInstallerDialog")->reject();
-                }
-            });
-            start("GE-Proton0-0"); cancel.start(); watchdog.start();
-            const auto cancelled = provisionGe(&parent, geRoot, helper); watchdog.stop(); cancel.stop();
-            if (!error.isEmpty() || !cancelled.isEmpty() || QFileInfo::exists(geRoot + "/.novelty/runners/GE-Proton0-0"))
-                throw std::runtime_error("Cancelled GE request selected or installed a runner");
-            if (!QFileInfo::exists(installed + "/proton")) throw std::runtime_error("Cancellation changed a previously installed version");
         }
         {
             const auto umuRoot = t.path() + "/umu UI"; QDir().mkpath(umuRoot);

@@ -136,7 +136,7 @@ int main(int argc, char **argv) {
         require(menu && menu->actions().size() == 1 && menu->actions().first()->text() == "Install",
                 "remote context menu must offer Install only");
         auto install = menu->actions().first(); menu->hide(); install->trigger();
-        require(target.games().size() == 1, "context Install must transfer one game");
+        require(waitFor([&] { return target.games().size() == 1 && QFileInfo::exists(metadataCoverPath(target.dataRoot(), target.games().first().id)); }), "context Install must transfer one game");
         require(table->model()->rowCount() == 2, "installation must replace its remote card, not duplicate it");
         require(QFileInfo::exists(metadataCoverPath(target.dataRoot(), target.games().first().id)), "installed cover persists");
         require(waitFor(prepared), "context Install must reproduce the source runner and complete setup without playing");
@@ -152,7 +152,7 @@ int main(int argc, char **argv) {
         require(second.isValid(), "second remote game remains"); table->setCurrentIndex(second);
         // QListView emits activated for both double-click and keyboard activation.
         require(QMetaObject::invokeMethod(grid, "activated", Qt::DirectConnection, Q_ARG(QModelIndex, second)), "activate remote card");
-        require(target.games().size() == 2 && table->model()->rowCount() == 2, "activation must install once and replace the card");
+        require(waitFor([&] { return target.games().size() == 2 && table->model()->rowCount() == 2; }), "activation must install once and replace the card");
         require(waitFor(prepared), "activation must also prepare the installed game without playing");
         for (int row = 0; row < 2; ++row) require(!table->model()->index(row, 0).data(RemoteRole).toBool(), "installed cards are local");
         // Closing windows during a new background lookup must release connections before libraries.

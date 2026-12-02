@@ -39,8 +39,10 @@ Game Library::createInstallation(const QString &name, const QString &installer, 
     g.installer = canonicalPath(installer); g.installPending = true; g.source = "installer";
     // Validate the destination, executable and backend before creating any game data.
     const auto issue = launchPathIssue(g); if (!issue.isEmpty()) fail(issue);
-    auto preflight = g; preflight.folder = root(); preflight.workingDirectory = root();
-    extraLaunchCommand(*this, preflight, {installer, {}, {}});
+    validateWindowsExecutable(*this, g, installer, QFileInfo(installer).absolutePath());
+    const auto selection = runner.isEmpty() ? g.runnerSelector : runner;
+    if (QDir::isAbsolutePath(selection) && g.runner.isEmpty())
+        fail("The selected Proton installation is missing or unverified: " + selection);
     QLockFile mutation(dataRoot() + "/mutation.lock"); mutation.setStaleLockTime(0);
     if (!mutation.tryLock()) fail("Library maintenance is in progress. Retry shortly.");
     if (QFileInfo::exists(g.folder) || QFileInfo(g.folder).isSymLink()) fail("That folder already exists. Choose a new name or use Select folder.");

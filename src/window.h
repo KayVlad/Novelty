@@ -11,6 +11,7 @@
 #include <QtCore/qurl.h>
 #include <QtCore/qlist.h>
 #include <QtCore/qset.h>
+#include <functional>
 #include <future>
 
 class QTableView;
@@ -21,9 +22,11 @@ class QStackedWidget;
 class QDialog;
 class QAction;
 class QProcess;
+class QVBoxLayout;
 
 namespace novelty {
 class GeUpdateManager;
+class DownloadProgress;
 class VndbClient;
 class LanListener;
 class LanConnection;
@@ -50,6 +53,7 @@ public:
     QList<bool> launchable, manageable, setupPending;
     QString coverDataRoot;
     bool actionsAllowed = true;
+    QString preparingGame, peerDownload;
     bool inspectionAllowed = true;
     QHash<QString, PeerGame> remoteGames;
 };
@@ -85,7 +89,13 @@ private:
     void forceCloseSelectedGame();
     void openGameDirectory(bool prefix);
     bool chooseExecutable(const QString &id);
-    bool prepareLaunchRuntime(Game &game);
+    bool prepareLaunchRuntime(Game &game, std::function<void()> resume);
+    void launchGame(const QString &id, bool prepareOnly, const QString &tool = {}, const std::optional<ExtraLaunch> &extra = {}, bool installing = false, bool debugWine = false);
+    QVBoxLayout *downloads_;
+    LanConnection *downloadConnection_ = nullptr;
+    DownloadProgress *geProgress_ = nullptr;
+    QDialog *runtimeJob_ = nullptr;
+    QDialog *umuJob_ = nullptr;
     void queueAutomaticMetadata(const QString &id);
     void startNextAutomaticMetadata();
     void retryPendingServerSaves();

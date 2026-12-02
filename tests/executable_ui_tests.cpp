@@ -1,14 +1,13 @@
 #include "window.h"
 #include "runner_fixture.h"
 #include "app_settings.h"
-#include "provisioning.h"
+#include "provisioning_fixture.h"
 #include "recipes.h"
 #include "metadata.h"
 #include "saves.h"
 #include "devices.h"
 #include <QtWidgets/qapplication.h>
 #include <QtWidgets/qdialog.h>
-#include <QtWidgets/qdialogbuttonbox.h>
 #include <QtWidgets/qdialogbuttonbox.h>
 #include <QtWidgets/qlabel.h>
 #include <QtWidgets/qmessagebox.h>
@@ -18,6 +17,7 @@
 #include <QtWidgets/qcombobox.h>
 #include <QtWidgets/qcheckbox.h>
 #include <QtWidgets/qpushbutton.h>
+#include <QtWidgets/qprogressbar.h>
 #include <QtWidgets/qplaintextedit.h>
 #include <QtWidgets/qtabwidget.h>
 #include <QtWidgets/qtableview.h>
@@ -114,7 +114,7 @@ int main(int argc, char **argv) {
         const auto runner = temporary.path() + "/runner";
         touch(runner + "/proton");
         const auto umu = temporary.path() + "/umu";
-        touch(umu, "#!/bin/sh\nif [ \"$2\" = \"/c\" ]; then case \"$PROTONPATH:$WINEPREFIX\" in *GE-Proton11-7*runtime-probe-*) mkdir -p \"$UMU_FOLDERS_PATH/umu/steamrt4\"; touch \"$UMU_FOLDERS_PATH/preflight-invoked\" \"$UMU_FOLDERS_PATH/umu/steamrt4/.installed.ok\" \"$UMU_FOLDERS_PATH/umu/steamrt4/_v2-entry-point\";; esac; mkdir -p \"$WINEPREFIX/drive_c/windows/system32\"; touch \"$WINEPREFIX/system.reg\" \"$WINEPREFIX/drive_c/windows/system32/winecfg.exe\" \"$WINEPREFIX/drive_c/windows/regedit.exe\"; exit 0; fi\nif [ \"${1##*/}\" = setup.exe ]; then touch \"$WINEPREFIX/dosdevices/n:/First.exe\" \"$WINEPREFIX/dosdevices/n:/Second.exe\"; else touch \"$WINEPREFIX/played\"; fi\n");
+        touch(umu, "#!/bin/sh\nif [ \"$2\" = \"/c\" ]; then case \"$PROTONPATH:$WINEPREFIX\" in *GE-Proton11-7*runtime-probe-*) while test -f \"$UMU_FOLDERS_PATH/hold-download\"; do sleep 0.05; done; mkdir -p \"$UMU_FOLDERS_PATH/umu/steamrt4\"; touch \"$UMU_FOLDERS_PATH/preflight-invoked\" \"$UMU_FOLDERS_PATH/umu/steamrt4/.installed.ok\" \"$UMU_FOLDERS_PATH/umu/steamrt4/_v2-entry-point\";; esac; mkdir -p \"$WINEPREFIX/drive_c/windows/system32\"; touch \"$WINEPREFIX/system.reg\" \"$WINEPREFIX/drive_c/windows/system32/winecfg.exe\" \"$WINEPREFIX/drive_c/windows/regedit.exe\"; exit 0; fi\nif [ \"${1##*/}\" = setup.exe ]; then touch \"$WINEPREFIX/dosdevices/n:/First.exe\" \"$WINEPREFIX/dosdevices/n:/Second.exe\"; else touch \"$WINEPREFIX/played\"; fi\n");
         QFile::setPermissions(umu, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         Library library(root); library.setSettings({{"umu", umu}, {"runner", runner}});
         Window window(root, argv[1], QUrl("http://127.0.0.1:1/kana/")); window.show();
@@ -367,7 +367,25 @@ int main(int argc, char **argv) {
         require(singleCandidateShown && loadSaveConfig(library, aokanaGame.id).mappings.size() == 1,
                 "a sole candidate remains visible and needs an explicit Save");
         candidateWindow.close();
+        const auto gate = library.dataRoot() + "/runtime/hold-download";
+        touch(gate);
         firstPlay.launch();
+        require(waitFor([&] {
+            const auto bar = firstPlay.findChild<QProgressBar *>("downloadProgress");
+            return bar && bar->isVisible() && !QApplication::activeModalWidget();
+        }), "first Play should show progress and return to the library");
+        for (int row = 0; row < table->model()->rowCount(); ++row) {
+            const auto index = table->model()->index(row, 0);
+            if (index.data().toString() == "Many") table->setCurrentIndex(index);
+        }
+        require(table->currentIndex().data().toString() == "Many" &&
+                table->currentIndex().data(LaunchableRole).toBool(), "installed game remains playable during a download");
+        QFile::remove(library.prefix(id) + "/played");
+        firstPlay.launch();
+        require(waitFor([&] {
+            return QFileInfo::exists(library.prefix(id) + "/played") && table->currentIndex().data(LaunchableRole).toBool();
+        }), "second game launched and finished while the runtime download was still active");
+        QFile::remove(gate);
         deadline.restart();
         while (deadline.elapsed() < 8000 && !QFileInfo::exists(library.prefix(firstPlayGame.id) + "/played")) {
             QCoreApplication::processEvents(); QThread::msleep(10);
@@ -397,33 +415,33 @@ int main(int argc, char **argv) {
         QFile::setPermissions(fakeRuntimeUmu, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         Library runtimeLibrary(runtimeRoot); runtimeLibrary.setSettings({{"umu", fakeRuntimeUmu}});
         runtimeLibrary.import({inspect(runtimeRoot + "/Game")}, runtimeRunner);
-        const auto runtimeGame = runtimeLibrary.games().first();
+        auto runtimeGame = runtimeLibrary.games().first();
         const auto runtimeData = runtimeLibrary.dataRoot() + "/runtime";
         touch(runtimeData + "/fail");
         bool retriedRuntime = false;
         QTimer runtimeRetry; runtimeRetry.setInterval(20);
         QObject::connect(&runtimeRetry, &QTimer::timeout, &firstPlay, [&] {
-            auto dialog = firstPlay.findChild<QDialog *>("steamRuntimeDialog");
-            auto retry = dialog ? dialog->findChild<QPushButton *>("retrySteamRuntime") : nullptr;
-            if (!retry || !retry->isEnabled() || retriedRuntime) return;
+            auto dialog = firstPlay.findChild<QDialog *>("firstPlayPreparationDialog");
+            auto retry = dialog ? dialog->findChild<QPushButton *>("firstPlayPreparationStart") : nullptr;
+            if (!retry || !retry->isEnabled() || retry->text() != "Retry" || retriedRuntime) return;
             retriedRuntime = true; QFile::remove(runtimeData + "/fail"); retry->click(); runtimeRetry.stop();
         });
         QTimer runtimeWatchdog; runtimeWatchdog.setSingleShot(true);
         QObject::connect(&runtimeWatchdog, &QTimer::timeout, &firstPlay, [&] {
-            if (auto dialog = firstPlay.findChild<QDialog *>("steamRuntimeDialog")) dialog->reject();
+            if (auto dialog = firstPlay.findChild<QDialog *>("firstPlayPreparationDialog")) dialog->reject();
         });
         // A parent process may also export this; provisioning must remove it.
         const auto inheritedZenity = qgetenv("UMU_ZENITY");
         const bool hadZenity = qEnvironmentVariableIsSet("UMU_ZENITY");
         qputenv("UMU_ZENITY", "0");
         runtimeRetry.start(); runtimeWatchdog.start(5000);
-        const bool runtimeInstalled = provisionSteamRuntime(&firstPlay, runtimeLibrary, runtimeGame);
+        const bool runtimeInstalled = provisionFirstPlay(&firstPlay, runtimeLibrary, runtimeGame, {});
         runtimeRetry.stop(); runtimeWatchdog.stop();
         require(retriedRuntime && runtimeInstalled && QFileInfo::exists(runtimeData + "/umu/steamrt4/.installed.ok") &&
                 QDir(runtimeLibrary.dataRoot()).entryList({"runtime-probe-*"}, QDir::Dirs | QDir::NoDotAndDotDot).isEmpty(),
                 "Steam Linux Runtime failure/retry did not complete or clean its probe");
         QFile::remove(runtimeData + "/invoked");
-        require(provisionSteamRuntime(&firstPlay, runtimeLibrary, runtimeGame) && !QFileInfo::exists(runtimeData + "/invoked"),
+        require(provisionFirstPlay(&firstPlay, runtimeLibrary, runtimeGame, {}) && !QFileInfo::exists(runtimeData + "/invoked"),
                 "Installed Steam Linux Runtime was not reused offline");
         QFile::remove(runtimeData + "/umu/steamrt4/.installed.ok");
         QFile::remove(runtimeData + "/umu/steamrt4/_v2-entry-point");
@@ -432,10 +450,10 @@ int main(int argc, char **argv) {
         QObject::connect(&runtimeCancel, &QTimer::timeout, &firstPlay, [&] {
             if (!QFileInfo::exists(runtimeData + "/waiting")) return;
             runtimeCancel.stop();
-            if (auto dialog = firstPlay.findChild<QDialog *>("steamRuntimeDialog")) dialog->reject();
+            if (auto dialog = firstPlay.findChild<QDialog *>("firstPlayPreparationDialog")) dialog->reject();
         });
         runtimeCancel.start(); runtimeWatchdog.start(5000);
-        const bool cancelledRuntime = provisionSteamRuntime(&firstPlay, runtimeLibrary, runtimeGame);
+        const bool cancelledRuntime = provisionFirstPlay(&firstPlay, runtimeLibrary, runtimeGame, {});
         runtimeCancel.stop(); runtimeWatchdog.stop();
         require(!cancelledRuntime && !QFileInfo::exists(runtimeData + "/umu/steamrt4/.installed.ok") &&
                 QDir(runtimeLibrary.dataRoot()).entryList({"runtime-probe-*"}, QDir::Dirs | QDir::NoDotAndDotDot).isEmpty(),
@@ -453,6 +471,16 @@ int main(int argc, char **argv) {
         touch(combinedUmuHelper, "import os,sys,time\nr=sys.argv[1]\np=r+'/.novelty/tools/umu-1.4.4/umu-run'\nos.makedirs(os.path.dirname(p),exist_ok=True)\nopen(r+'/.novelty/umu-invoked','w').close()\nif os.path.exists(r+'/.novelty/umu-wait'): open(r+'/.novelty/waiting','w').close(); time.sleep(20)\nopen(p,'w').write('#!/bin/sh\\n[ -z \\\"$UMU_ZENITY\\\" ] || exit 1\\nmkdir -p \\\"$UMU_FOLDERS_PATH/umu/steamrt4\\\"\\ntouch \\\"$UMU_FOLDERS_PATH/umu/steamrt4/.installed.ok\\\" \\\"$UMU_FOLDERS_PATH/umu/steamrt4/_v2-entry-point\\\"\\n')\nos.chmod(p,0o700)\nprint(p)\n");
         touch(combinedLibrary.dataRoot() + "/ge-fail");
         writeJson(combinedLibrary.dataRoot() + "/ge-proton.json", {{"version", "GE-Proton11-7"}, {"auto_download", false}});
+        {
+            std::unique_ptr<QDialog> consent(beginFirstPlay(&firstPlay, combinedLibrary, combinedGame, nullptr,
+                                                           "GE-Proton11-7", combinedGeHelper, combinedUmuHelper));
+            require(consent != nullptr, "Disabled automatic downloads should ask before first Play");
+            QTimer::singleShot(0, consent.get(), &QDialog::reject);
+            require(consent->exec() == QDialog::Rejected &&
+                    !readJson(combinedLibrary.dataRoot() + "/ge-proton.json")["auto_download"].toBool(true) &&
+                    !QFileInfo::exists(combinedLibrary.dataRoot() + "/ge-invoked"),
+                    "Declining first-Play setup started GE or enabled automatic downloads");
+        }
         bool combinedStarted = false, combinedRetried = false, oneDialog = false, policyRespected = false;
         QTimer combinedPoll; combinedPoll.setInterval(20);
         QTimer combinedWatchdog; combinedWatchdog.setSingleShot(true);
@@ -462,9 +490,8 @@ int main(int argc, char **argv) {
         QObject::connect(&combinedPoll, &QTimer::timeout, &firstPlay, [&] {
             auto dialog = firstPlay.findChild<QDialog *>("firstPlayPreparationDialog");
             if (!dialog || !dialog->isVisible()) return;
-            oneDialog = !firstPlay.findChild<QDialog *>("geInstallerDialog") &&
-                        !firstPlay.findChild<QDialog *>("umuInstallerDialog") &&
-                        !firstPlay.findChild<QDialog *>("steamRuntimeDialog");
+            oneDialog = firstPlay.findChildren<QDialog *>("firstPlayPreparationDialog").size() == 1 &&
+                        !firstPlay.findChild<QDialog *>("umuInstallerDialog");
             auto start = dialog->findChild<QPushButton *>("firstPlayPreparationStart");
             if (!start || !start->isEnabled()) return;
             if (!combinedStarted && start->text() == "Start setup") {
@@ -517,28 +544,6 @@ int main(int argc, char **argv) {
         watchdog.start(5000);
         const auto installedUmu = provisionUmu(&firstPlay, provisionRoot, umuHelper, true); watchdog.stop();
         require(installedUmu == managedUmuPath(provisionRoot), "Automatic umu provisioning did not start and complete");
-        const auto geHelper = temporary.path() + "/fake-ge-helper.py";
-        touch(geHelper, "import os, sys\np = sys.argv[1] + '/.novelty/runners/GE-Proton11-7'\nos.makedirs(p, exist_ok=True)\nopen(p + '/proton', 'w').close()\nopen(sys.argv[1] + '/invoked', 'w').close()\nprint(p)\n");
-        watchdog.start(5000);
-        const auto installedGe = provisionGe(&firstPlay, provisionRoot, geHelper, true, "GE-Proton11-7"); watchdog.stop();
-        require(installedGe == provisionRoot + "/.novelty/runners/GE-Proton11-7",
-                "Pinned GE provisioning did not start and complete");
-        QFile::remove(provisionRoot + "/invoked");
-        writeJson(provisionRoot + "/.novelty/ge-proton.json", {{"version", "GE-Proton11-7"}, {"auto_download", false}});
-        QString disabledMessage;
-        QTimer disabledCheck;
-        disabledCheck.setSingleShot(true);
-        QObject::connect(&disabledCheck, &QTimer::timeout, &firstPlay, [&] {
-            auto dialog = firstPlay.findChild<QDialog *>("geInstallerDialog");
-            if (!dialog) return;
-            disabledMessage = dialog->findChild<QLabel *>("geInstallStatus")->text(); dialog->reject();
-        });
-        disabledCheck.start(100);
-        const auto disabledInstall = provisionGe(&firstPlay, provisionRoot, geHelper, true); disabledCheck.stop();
-        require(disabledInstall.isEmpty() && disabledMessage.contains("disabled") &&
-                !QFileInfo::exists(provisionRoot + "/invoked") &&
-                !readJson(provisionRoot + "/.novelty/ge-proton.json")["auto_download"].toBool(),
-                "First Play ignored the library's disabled automatic-download policy");
         Library reopened(root);
         require(reopened.game(id).executable == root + "/Many/Sub/second.exe" &&
                 reopened.game(pending.id).executable == pending.folder + "/Manual.EXE" &&

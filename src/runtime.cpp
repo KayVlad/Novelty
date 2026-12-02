@@ -86,13 +86,14 @@ public:
             for (const auto &name : QDir("/proc").entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
                 bool numeric = false; const auto pid = name.toLongLong(&numeric);
                 if (!numeric || pid <= 1 || pid == getpid()) continue;
-                const auto start = supervisedWindowProcess(pid, getpid());
+                // A Wine process can retain worker threads after its main thread exits.
+                const auto start = supervisedWindowProcess(pid, getpid(), true);
                 if (start.isEmpty()) continue;
                 const int descriptor = int(syscall(SYS_pidfd_open, pid, 0));
                 if (descriptor < 0) continue;
                 // pidfd pins the process identity; ancestry and start time are
                 // checked again after opening it so PID reuse cannot target another app.
-                if (supervisedWindowProcess(pid, getpid()) == start)
+                if (supervisedWindowProcess(pid, getpid(), true) == start)
                     syscall(SYS_pidfd_send_signal, descriptor, SIGKILL, nullptr, 0);
                 close(descriptor);
             }

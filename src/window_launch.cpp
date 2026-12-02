@@ -44,9 +44,10 @@ void Window::runExecutable(QDialog *manageDialog) {
     validate(); if (dialog.exec() != QDialog::Accepted) return;
     const auto extra = request(); manageDialog->reject(); launch(false, {}, extra);
 }
-bool Window::prepareLaunchRuntime(Game &g) {
+bool Window::prepareLaunchRuntime(Game &g, std::function<void()> resume) {
     if (g.backend != "umu") return true;
     const auto originalRunner = g.runner;
+    const auto originalSelector = g.runnerSelector;
     const auto originalUmu = g.umuResolved;
     if (!g.umuLauncher.isEmpty() && g.umuResolved.isEmpty())
         g.umuResolved = resolveUmuSelector(library_->root(), g.umuLauncher);
@@ -127,20 +128,66 @@ bool Window::prepareLaunchRuntime(Game &g) {
                 g.runnerSelector = "ge-proton-latest";
         }
     }
-    const auto settingsBefore = library_->settings();
-    if (!provisionFirstPlay(this, *library_, g, geVersionToInstall)) { message("Play preparation was cancelled. Your game and existing settings were kept."); return false; }
+    auto prepared = std::make_shared<Game>(g);
+    // A ready game takes the fast path even while another game is fetching tools.
+    auto job = beginFirstPlay(this, *library_, *prepared, runtimeJob_ ? nullptr : downloads_, geVersionToInstall);
+    if (job) {
+        if (runtimeJob_) {
+            delete job;
+            message("Another game is preparing its runtime. Try again when its download finishes.");
+            return false;
+        }
+        runtimeJob_ = job;
+        model_->preparingGame = g.id;
+        selectGame();
+        connect(job, &QDialog::finished, this, [this, job, prepared, resume, originalRunner, originalSelector, originalUmu](int result) {
+            job->deleteLater();
+            runtimeJob_ = nullptr;
+            model_->preparingGame.clear();
+            selectGame();
+            if (result != QDialog::Accepted) { message("Game preparation cancelled."); return; }
+            try {
+                auto current = library_->game(prepared->id);
+                if ((current.runner != originalRunner && current.runner != prepared->runner) ||
+                    current.runnerSelector != originalSelector || current.backend != prepared->backend ||
+                    current.umuLauncher != prepared->umuLauncher || current.umuResolved != originalUmu || library_->busy(current.id)) {
+                    message("Game settings changed during preparation. Start the game again to use its current settings.");
+                    return;
+                }
+                current.runner = prepared->runner;
+                current.runnerSelector = prepared->runnerSelector;
+                current.runnerRevision = runnerVersion(current.runner);
+                current.umuResolved = prepared->umuResolved;
+                library_->save(current);
+                refresh();
+                if (pendingLaunch_.isEmpty()) resume();
+                else message(current.name + (current.installPending ? " is ready. Run the installer from Manage → Setup." :
+                                                                      " is ready to play."));
+            } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }
+        });
+        return false;
+    }
+    g = *prepared;
     if (g.runner != originalRunner || g.umuResolved != originalUmu) {
-        library_->save(g); // Accept the selected runner only after the full first-Play setup succeeds.
+        library_->save(g);
         g = library_->game(g.id);
         refresh();
-    } else if (settingsBefore != library_->settings()) refresh();
+    }
     return true;
 }
 void Window::launch(bool prepareOnly, const QString &tool, const std::optional<ExtraLaunch> &extra, bool installing, bool debugWine) {
-    auto g = selected(); if (!library_ || g.id.isEmpty() || !pendingLaunch_.isEmpty() || importing_) return;
-    if (model_->remoteGames.contains(g.id)) { if (!prepareOnly && tool.isEmpty() && !extra && !installing) installFromPeer(); return; }
+    const auto id = selected().id;
+    if (model_->remoteGames.contains(id)) {
+        if (!prepareOnly && tool.isEmpty() && !extra && !installing) installFromPeer();
+        return;
+    }
+    launchGame(id, prepareOnly, tool, extra, installing, debugWine);
+}
+void Window::launchGame(const QString &id, bool prepareOnly, const QString &tool, const std::optional<ExtraLaunch> &extra, bool installing, bool debugWine) {
+    if (!library_ || id.isEmpty() || !pendingLaunch_.isEmpty() || importing_ || id == model_->preparingGame || id == model_->peerDownload) return;
     try {
         if (!rootAvailable()) throw std::runtime_error("Games library unavailable. Reconnect it and press Rescan.");
+        auto g = library_->game(id);
         if (!library_->recoveryIssue(g.id).isEmpty()) throw std::runtime_error(library_->recoveryIssue(g.id).toStdString());
         if (library_->busy(g.id)) throw std::runtime_error("This game is already running or preparing.");
         if (!installing && g.installPending) throw std::runtime_error("Finish or detect the installation before playing.");
@@ -149,7 +196,7 @@ void Window::launch(bool prepareOnly, const QString &tool, const std::optional<E
             if (!chooseExecutable(g.id)) return;
             g = library_->game(g.id);
         }
-        if (!prepareLaunchRuntime(g)) return;
+        if (!prepareLaunchRuntime(g, [=, this] { launchGame(id, prepareOnly, tool, extra, installing, debugWine); })) return;
         QString approvedWinetricks;
         const auto pendingComponents = pendingWinetricks(*library_, g);
         if (!pendingComponents.isEmpty()) {
@@ -164,7 +211,7 @@ void Window::launch(bool prepareOnly, const QString &tool, const std::optional<E
         if (installing) extraLaunchCommand(*library_, g, {g.installer, {}, {}});
         else if (extra) extraLaunchCommand(*library_, g, *extra);
         else if (tool.isEmpty()) launchCommand(*library_, g, prepareOnly); else prefixToolCommand(*library_, g, tool);
-        library_->recordStatus(g.id, "Starting");
+
         QProcess p; p.setProgram(launcherExecutable_);
         QStringList arguments{"--root", library_->root(), installing ? "--install" : prepareOnly ? "--prepare" : "--run", g.id};
         if (!tool.isEmpty()) arguments.append({"--prefix-tool", tool});
@@ -175,6 +222,7 @@ void Window::launch(bool prepareOnly, const QString &tool, const std::optional<E
             for (const auto &argument : extra->arguments) arguments.append("--extra-arg=" + argument);
             if (extra->locale) arguments.append("--extra-locale=" + *extra->locale);
         }
+        library_->recordStatus(g.id, "Starting");
         p.setArguments(arguments);
         p.setWorkingDirectory(g.workingDirectory);
         if (!p.startDetached()) throw std::runtime_error("Could not start the launch supervisor.");

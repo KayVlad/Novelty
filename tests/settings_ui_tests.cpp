@@ -309,7 +309,7 @@ void operationsAndPresets(const QString &base, const QString &launcher, const QS
                                  {"protonManager", "protonManagerDialog"}, {"getUmuSettings", "umuInstallerDialog"}}) {
             bool opened = false;
             QTimer::singleShot(0, d, [&] { auto child = window.findChild<QDialog *>(pair.second); opened = child != nullptr; if (child) child->reject(); });
-            control<QPushButton>(d, pair.first)->click(); require(opened, "independent management action did not open");
+            control<QPushButton>(d, pair.first)->click(); QCoreApplication::processEvents(); require(opened, "independent management action did not open");
         }
         d->reject();
     });

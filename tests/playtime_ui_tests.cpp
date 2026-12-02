@@ -42,7 +42,7 @@ void inspectPlaytime(Window &window, bool empty, bool unmeasured, const QString 
         const auto notice = dialog->findChild<QLabel *>("statisticsNotice");
         const auto total = dialog->findChild<QLabel *>("statisticsTotal");
         okay = chart && heatmap && notice && total && chart->isVisible() == (!empty && !unmeasured) && heatmap->isVisible() == chart->isVisible() &&
-            (empty ? notice->text().contains("No sessions") : unmeasured ? total->text() == "Unmeasured" : total->text() != "Unmeasured");
+            (empty ? notice->text() == "No recorded sessions." : unmeasured ? total->text() == "Unmeasured" : total->text() != "Unmeasured");
         const auto directory = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
         if (!directory.isEmpty()) for (const auto size : {QSize(860,650), QSize(760,560)}) {
             dialog->resize(size); QCoreApplication::processEvents();

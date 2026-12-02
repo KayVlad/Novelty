@@ -45,28 +45,28 @@ void FocusLedger::observe(qint64 mono, qint64 boot, const QDateTime &utc, bool k
 }
 namespace {
 struct ProcessIdentity { qint64 parent = 0; QString ticks; };
-ProcessIdentity identity(qint64 pid) {
+ProcessIdentity identity(qint64 pid, bool includeExiting) {
     QFile file("/proc/" + QString::number(pid) + "/stat");
     if (!file.open(QIODevice::ReadOnly)) return {};
     const auto bytes = file.readAll();
     const auto fields = bytes.mid(bytes.lastIndexOf(')') + 2).simplified().split(' ');
-    if (fields.size() < 20 || fields[0] == "Z" || fields[0] == "X") return {};
+    if (fields.size() < 20 || (!includeExiting && (fields[0] == "Z" || fields[0] == "X"))) return {};
     return {fields[1].toLongLong(), QString::fromLatin1(fields[19])};
 }
 qint64 monoNow() { timespec ts{}; clock_gettime(CLOCK_MONOTONIC, &ts); return qint64(ts.tv_sec)*1000 + ts.tv_nsec/1000000; }
 QString jsString(const QString &text) { return QString::fromUtf8(QJsonDocument(QJsonArray{text}).toJson(QJsonDocument::Compact)).mid(1).chopped(1); }
 }
-QString supervisedWindowProcess(qint64 pid, qint64 monitor) {
+QString supervisedWindowProcess(qint64 pid, qint64 monitor, bool includeExiting) {
     if (pid <= 1 || pid == monitor) return {};
-    const auto first = identity(pid);
+    const auto first = identity(pid, includeExiting);
     auto current = first;
     for (int depth = 0; depth < 128 && !current.ticks.isEmpty(); ++depth) {
         if (current.parent == monitor) {
             // Recheck the window owner after the walk; avoid a disappearing/reused PID.
-            return identity(pid).ticks == first.ticks ? first.ticks : QString();
+            return identity(pid, includeExiting).ticks == first.ticks ? first.ticks : QString();
         }
         if (current.parent <= 1 || current.parent == pid) break;
-        current = identity(current.parent);
+        current = identity(current.parent, includeExiting);
     }
     return {};
 }
