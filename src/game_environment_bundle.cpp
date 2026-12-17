@@ -173,6 +173,10 @@ void writeGameEnvironment(const Library &lib, const Game &original, const QStrin
         checkCancelled(stop);
         if (!safe(path)) fail("Environment contains an unsupported path: " + path);
         if (exclusions.contains(path)) return;
+        // Skip pressure-vessel ephemeral container scratch trees (e.g. runtime/umu/steamrt4/var/tmp-*)
+        // and transient umu lock files, which hold host symlinks and are recreated on every launch.
+        static const QRegularExpression ephemeralRuntime("^runtime/umu/(?:[^/]+/var(?:/.*)?|umu\\.lock)$");
+        if (ephemeralRuntime.match(path).hasMatch()) return;
         const QFileInfo info(absolute);
         if (info.isSymLink()) {
             const auto target = info.symLinkTarget();
@@ -190,9 +194,9 @@ void writeGameEnvironment(const Library &lib, const Game &original, const QStrin
             if (path == "prefix/dosdevices/z:" && target == "/") {
                 add({{"path", path}, {"type", "link"}, {"target", "@host-root"}}); return;
             }
-            // Host-specific Wine device/mount symlinks (e.g. d:, e:, com1, lpt1) are machine-local
+            // Host-specific Wine device/mount symlinks (e.g. d:, d::, e::, com1, lpt1) are machine-local
             // and cannot be reproduced on another device; skip them rather than aborting transfer.
-            static const QRegularExpression hostDosDevice("^prefix/dosdevices/(?:[a-z]:|com[1-9]|lpt[1-9]|unc)$",
+            static const QRegularExpression hostDosDevice("^prefix/dosdevices/(?:[a-z]::?|com[0-9]+|lpt[0-9]+|unc)$",
                                                           QRegularExpression::CaseInsensitiveOption);
             if (hostDosDevice.match(path).hasMatch() && path != "prefix/dosdevices/c:" && path != "prefix/dosdevices/z:")
                 return;

@@ -96,6 +96,7 @@ int main(int argc, char **argv) {
         require(QFile::link(prefix + "/drive_c", prefix + "/dosdevices/c:"), "C drive");
         require(QFile::link("/", prefix + "/dosdevices/z:"), "Z drive");
         require(QFile::link(temporary.path(), prefix + "/dosdevices/d:"), "host removable drive link");
+        require(QFile::link("/dev/null", prefix + "/dosdevices/d::"), "host raw block device link");
         require(QFile::link("/dev/null", prefix + "/dosdevices/com1"), "host serial device link");
         QDir().mkpath(prefix + "/drive_c/users/steamuser");
         require(QFile::link(temporary.path(), prefix + "/drive_c/users/steamuser/Documents"), "host user directory");
@@ -104,6 +105,9 @@ int main(int argc, char **argv) {
         auto receipt = readJson(source.gamePath(game.id, "recipe.lock.json")); receipt["winetricks_applied"] = QJsonArray{"corefonts"}; writeJson(source.gamePath(game.id, "recipe.lock.json"), receipt);
         write(source.dataRoot() + "/runtime/umu/steamrt3/.installed.ok", "ready");
         write(source.dataRoot() + "/runtime/umu/steamrt3/_v2-entry-point", "runtime");
+        QDir().mkpath(source.dataRoot() + "/runtime/umu/steamrt3/var/tmp-TEST01/usr/bin");
+        require(QFile::link("/run/host/usr/bin/getconf", source.dataRoot() + "/runtime/umu/steamrt3/var/tmp-TEST01/usr/bin/getconf"), "ephemeral pressure-vessel link");
+        write(source.dataRoot() + "/runtime/umu/umu.lock", {});
         QString font;
         QDirIterator fonts("/usr/share/fonts", {"*.ttf", "*.otf"}, QDir::Files, QDirIterator::Subdirectories);
         if (fonts.hasNext()) {

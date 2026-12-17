@@ -67,6 +67,12 @@ void Window::queryPeerGames(const TrustedPeer &peer) {
                         remaining->append(game.descriptor["profile_game_id"].toString());
                     games.append(game);
                 }
+                for (const auto &prior : peerGames_.value(peer.fingerprint)) {
+                    if (prior.id() != model_->peerDownload) continue;
+                    const bool present = std::any_of(games.cbegin(), games.cend(),
+                        [&](const PeerGame &g) { return g.id() == prior.id(); });
+                    if (!present) games.append(prior);
+                }
                 peerGames_[peer.fingerprint] = games;
                 if (notice_->text().startsWith(peer.name + " is unavailable:")) message("Connected to " + namedPeer.name + ".");
                 refresh(); next();
