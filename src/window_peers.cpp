@@ -19,7 +19,7 @@ void Window::refreshPeerGames() {
 }
 void Window::queryPeerGames(const TrustedPeer &peer) {
     if (!rootAvailable() || importing_ || removing_ || peer.address.isEmpty() || !peer.port ||
-        catalogueConnections_.size() >= 2 || cataloguePeers_.contains(peer.fingerprint)) return;
+        catalogueConnections_.size() >= 4 || cataloguePeers_.contains(peer.fingerprint)) return;
     const auto now = QDateTime::currentMSecsSinceEpoch();
     if (now - peerLastAttempt_.value(peer.fingerprint) < 5000) return;
     // Discovery packets cannot change trust or stored addresses. Only the matching
@@ -37,6 +37,13 @@ void Window::queryPeerGames(const TrustedPeer &peer) {
             if (changed) refresh();
             message(peer.name + " is unavailable: " + error + " Retrying automatically.");
         } else peerLastAttempt_[peer.fingerprint] = QDateTime::currentMSecsSinceEpoch() + 25000;
+        // Immediately drain any remaining trusted peers that were waiting on the concurrency cap.
+        QTimer::singleShot(0, this, [this] {
+            if (!rootAvailable() || importing_ || removing_) return;
+            try {
+                for (const auto &other : trustedPeers(*library_)) queryPeerGames(other);
+            } catch (const std::exception &) {}
+        });
     };
     connection->onError = finish;
     connection->onReady = [this, connection, peer, finish](const QString &fingerprint) {
@@ -159,7 +166,8 @@ void Window::installFromPeer() {
                     if (loadSaveServerConfig(worker).enabled) return QString();
                     const auto result = refreshLinkedPeerSaves(worker, id, 5000, fingerprint);
                     if (!result.issues.isEmpty()) return result.issues.join(" ");
-                    if (setupComplete(worker, worker.game(id))) {
+                    const auto installed = worker.game(id);
+                    if (installed.backend != "umu" || setupComplete(worker, installed)) {
                         try { adoptInitialPeerSave(worker, id); }
                         catch (const std::exception &e) { return QString::fromUtf8(e.what()); }
                     }
@@ -228,9 +236,9 @@ void Window::syncSavesFromPeer(const QString &gameId, QWidget *parent) {
     const auto [result, local] = runSaveOperation(parent, "Fetching saves",
         "Checking the selected device and verifying both save states…", [root, gameId, fingerprint = peer.fingerprint] {
             Library worker(root);
+            const auto local = captureVerifiedSaveState(worker, gameId, "before manual peer transfer");
             const auto result = refreshLinkedPeerSaves(worker, gameId, 5000, fingerprint);
-            if (!result.issues.isEmpty() || result.latestSnapshotId.isEmpty()) return std::pair{result, SaveSnapshot{}};
-            return std::pair{result, captureVerifiedSaveState(worker, gameId, "before manual peer transfer")};
+            return std::pair{result, local};
         });
     if (!result.issues.isEmpty()) {
         QMessageBox::information(parent, "Transfer saves", result.issues.join("\n"));
@@ -249,10 +257,38 @@ void Window::syncSavesFromPeer(const QString &gameId, QWidget *parent) {
         QMessageBox::information(parent, "Transfer saves", "These saves are already installed locally.");
         return;
     }
-    if (local.files > 0 && QMessageBox::question(parent, "Replace local saves?",
-        "Saves in this game's configured locations will be replaced with saves from " + peer.name +
-        ". Novelty will keep the current state so you can undo this transfer.",
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+    const auto formatStamp = [](const QString &iso) -> QString {
+        const auto dt = QDateTime::fromString(iso, Qt::ISODateWithMs);
+        return dt.isValid() ? dt.toLocalTime().toString("dd-MM-yyyy HH:mm") : QString("unknown time");
+    };
+    const auto peerStamp = formatStamp(result.latestSnapshotCreated);
+    const auto localStamp = formatStamp(local.created);
+    QString title = "Replace local saves?";
+    QString prompt;
+    QMessageBox::Icon icon = QMessageBox::Question;
+    if (result.latestRelation == "ahead") {
+        prompt = peer.name + " has newer saves (" + peerStamp + ") based on your current progress.\n\n"
+                 "Replace local saves (" + localStamp + ")? Novelty keeps an Undo backup.";
+    } else if (result.latestRelation == "behind") {
+        title = "Replace with older saves?";
+        icon = QMessageBox::Warning;
+        prompt = peer.name + "'s saves (" + peerStamp + ") are OLDER than this device's saves (" + localStamp + ").\n\n"
+                 "Replacing will roll back your local progress (Undo will be available). Continue?";
+    } else if (result.latestRelation == "conflict") {
+        title = "Saves have diverged";
+        icon = QMessageBox::Warning;
+        prompt = "Both this device (" + localStamp + ") and " + peer.name + " (" + peerStamp + ") have separate un-synced progress.\n\n"
+                 "Replacing will overwrite this device's branch with " + peer.name + "'s saves (Undo will be available). Continue?";
+    } else {
+        prompt = "Install saves from " + peer.name + " (" + peerStamp + ")?\n\n"
+                 "Novelty will keep your current local state so you can undo this transfer.";
+    }
+    if (local.files > 0 || result.latestRelation == "behind" || result.latestRelation == "conflict") {
+        QMessageBox confirm(icon, title, prompt, QMessageBox::Yes | QMessageBox::No, parent);
+        confirm.setDefaultButton(result.latestRelation == "ahead" || result.latestRelation == "available"
+                                 ? QMessageBox::Yes : QMessageBox::No);
+        if (confirm.exec() != QMessageBox::Yes) return;
+    }
     runSaveOperation(parent, "Transferring saves",
         "Installing the selected saves and recording Undo…", [root, gameId, snapshotId, expected = local.id] {
             Library worker(root);

@@ -1,7 +1,10 @@
 #include "lan_discovery.h"
 #include <QtCore/qjsondocument.h>
+#include <QtCore/qset.h>
 #include <optional>
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -29,9 +32,31 @@ void LanDiscovery::announce() {
     if (socket_ < 0 || !port_) return;
     const auto bytes = QJsonDocument(QJsonObject{{"type", "novelty-service"},
         {"fingerprint", fingerprint_}, {"port", int(port_)}}).toJson(QJsonDocument::Compact);
-    sockaddr_in target{}; target.sin_family = AF_INET;
-    target.sin_port = htons(38374); target.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-    ::sendto(socket_, bytes.constData(), size_t(bytes.size()), 0, reinterpret_cast<sockaddr *>(&target), sizeof(target));
+    QList<in_addr> targets;
+    QSet<quint32> seen;
+    ifaddrs *interfaces = nullptr;
+    if (::getifaddrs(&interfaces) == 0) {
+        for (auto entry = interfaces; entry; entry = entry->ifa_next) {
+            if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET ||
+                !(entry->ifa_flags & IFF_UP) || (entry->ifa_flags & IFF_LOOPBACK) ||
+                !(entry->ifa_flags & IFF_BROADCAST) || !entry->ifa_broadaddr ||
+                entry->ifa_broadaddr->sa_family != AF_INET) continue;
+            const auto addr = reinterpret_cast<sockaddr_in *>(entry->ifa_broadaddr)->sin_addr;
+            if (addr.s_addr == 0 || seen.contains(addr.s_addr)) continue;
+            seen.insert(addr.s_addr);
+            targets.append(addr);
+        }
+        ::freeifaddrs(interfaces);
+    }
+    if (targets.isEmpty()) {
+        in_addr fallback{}; fallback.s_addr = htonl(INADDR_BROADCAST);
+        targets.append(fallback);
+    }
+    for (const auto &addr : targets) {
+        sockaddr_in target{}; target.sin_family = AF_INET;
+        target.sin_port = htons(38374); target.sin_addr = addr;
+        ::sendto(socket_, bytes.constData(), size_t(bytes.size()), 0, reinterpret_cast<sockaddr *>(&target), sizeof(target));
+    }
 }
 void LanDiscovery::poll() {
     try {

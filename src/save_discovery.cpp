@@ -1,4 +1,5 @@
 #include "save_internal.h"
+#include <QtCore/qregularexpression.h>
 
 namespace novelty {
 namespace save_detail {
@@ -187,15 +188,23 @@ QString saveNameKey(const QString &name) {
 QList<SaveMapping> heuristicSaveMappings(const Library &lib, const Game &game) {
     QList<SaveMapping> found;
     QSet<QString> paths;
-    const auto add = [&](const QString &absolute) {
-        if (!QFileInfo(absolute).isDir() || QFileInfo(absolute).isSymbolicLink()) return;
+    const auto add = [&](const QString &absolute, bool allowFile = false) {
+        const QFileInfo info(absolute);
+        if (info.isSymbolicLink() || (!info.isDir() && !(allowFile && info.isFile()))) return;
         try {
             const auto mapping = saveMappingFromPath(lib, game, absolute);
             if (!paths.contains(absolute)) { paths.insert(absolute); found.append(mapping); }
         } catch (const std::exception &) { /* Unsafe or unsupported paths are never candidates. */ }
     };
+    const auto overlapsAdded = [&](const QString &absolute) {
+        for (const auto &existing : paths)
+            if (existing == absolute || existing.startsWith(absolute + '/') || absolute.startsWith(existing + '/'))
+                return true;
+        return false;
+    };
     const QStringList conventional = {"save", "saves", "savedata", "save_data", "userdata", "user_data",
-                                      "game/saves", "game/savedata"};
+                                      "saved", "sav", "game/saves", "game/save", "game/savedata",
+                                      "data/save", "data/saves", "data/savedata", "system/save", "www/save"};
     QStringList bases{game.folder};
     const auto executableDirectory = QFileInfo(game.executable).absolutePath();
     if (executableDirectory.startsWith(game.folder + '/') && executableDirectory != game.folder)
@@ -217,38 +226,114 @@ QList<SaveMapping> heuristicSaveMappings(const Library &lib, const Game &game) {
             }
             for (const auto &path : current) add(path);
         }
+        // Catch standalone VN root save/global files (e.g. save0.dat, gloval.sav, savedata.dat)
+        // when there are only a handful in the game or executable directory.
+        static const QRegularExpression rootSaveFile(
+            R"(^(?:save\d*|savedata\d*|global|gloval|sysdata|sav\d+)\.(?:dat|sav|ksd|bsd|asd|rsd|ns2|scn)$)",
+            QRegularExpression::CaseInsensitiveOption);
+        QStringList looseSaves;
+        for (const auto &entry : QDir(base).entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Name)) {
+            if (rootSaveFile.match(entry.fileName()).hasMatch()) looseSaves.append(entry.absoluteFilePath());
+            if (looseSaves.size() > 8) break;
+        }
+        if (looseSaves.size() <= 8)
+            for (const auto &file : looseSaves) add(file, true);
     }
 
     QSet<QString> titles;
-    for (const auto &name : {game.name, QFileInfo(game.folder).fileName(), game.metadata["title"].toString(),
-                             game.metadata["original_title"].toString()})
-        if (auto key = saveNameKey(name); key.size() >= 3) titles.insert(key);
+    const auto addTitle = [&](const QString &name) {
+        if (const auto key = saveNameKey(name); key.size() >= 3) titles.insert(key);
+    };
+    for (const auto &name : {game.name, QFileInfo(game.folder).fileName(),
+                             game.metadata["title"].toString(), game.metadata["original_title"].toString()})
+        addTitle(name);
+    if (executableDirectory.startsWith(game.folder + '/') && executableDirectory != game.folder)
+        addTitle(QFileInfo(executableDirectory).fileName());
     const auto stem = saveNameKey(QFileInfo(game.executable).completeBaseName());
-    if (stem.size() >= 4 && !QSet<QString>{"game", "start", "launcher", "setup", "play", "autorun"}.contains(stem))
+    if (stem.size() >= 4 && !QSet<QString>{"game", "start", "launcher", "setup", "play", "autorun",
+                                           "siglusengine", "bgi", "reallive", "kirikiri", "krkr"}.contains(stem))
         titles.insert(stem);
-    const auto users = lib.prefix(game.id) + "/drive_c/users";
+
+    static const QSet<QString> boilerplate{
+        "microsoft", "dxvk", "temp", "tmp", "pictures", "music", "videos", "desktop", "downloads",
+        "mypictures", "mymusic", "myvideos", "cache", "caches", "logs", "shadercache", "crashdumps",
+        "d3dscache", "vulkan", "mesa", "nvidia", "amd", "intel", "steam", "openxr", "packages",
+        "packagecache", "low", "applicationdata", "localsettings", "templates", "favorites", "links",
+        "searches", "contacts", "savedgames", "documents", "startmenu", "sendto", "recent",
+        "nethood", "printhood", "cookies", "history", "inetcache", "windows", "wine",
+        "gstreamer10", "fontconfig", "directx", "opengl", "vkd3d"
+    };
+    const auto titleMatches = [&](const QString &key) {
+        if (titles.contains(key)) return true;
+        for (const auto &title : titles)
+            if ((title.size() >= 4 && key.contains(title)) || (key.size() >= 4 && title.contains(key)))
+                return true;
+        return false;
+    };
+    const auto hasAnyFile = [&](const QString &directory) {
+        int budget = 64;
+        const auto check = [&](auto &&self, const QString &dir, int depth) -> bool {
+            if (depth > 4 || budget <= 0) return false;
+            if (!QDir(dir).entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::NoSort).isEmpty()) return true;
+            for (const auto &sub : QDir(dir).entryInfoList(QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot, QDir::Name)) {
+                if (--budget < 0) return false;
+                if (boilerplate.contains(saveNameKey(sub.fileName()))) continue;
+                if (self(self, sub.absoluteFilePath(), depth + 1)) return true;
+            }
+            return false;
+        };
+        return check(check, directory, 1);
+    };
+    const auto descendSingleWrapper = [&](QString dir) {
+        for (int depth = 0; depth < 4; ++depth) {
+            if (!QDir(dir).entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::NoSort).isEmpty()) break;
+            QStringList subs;
+            for (const auto &sub : QDir(dir).entryInfoList(QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot, QDir::Name))
+                if (!boilerplate.contains(saveNameKey(sub.fileName()))) subs.append(sub.absoluteFilePath());
+            if (subs.size() != 1) break;
+            dir = subs.first();
+        }
+        return dir;
+    };
+
+    QStringList prefixRoots;
+    const auto prefixDir = lib.prefix(game.id);
+    const auto users = prefixDir + "/drive_c/users";
     int userCount = 0;
     for (const auto &user : QDir(users).entryInfoList(QDir::Dirs | QDir::NoSymLinks |
                                                      QDir::NoDotAndDotDot, QDir::Name)) {
         if (user.fileName().compare("Public", Qt::CaseInsensitive) == 0 || ++userCount > 4) continue;
         for (const auto &relative : {"Saved Games", "Documents", "AppData/Roaming", "AppData/Local",
-                                     "AppData/LocalLow"}) {
-            const auto root = user.absoluteFilePath() + '/' + relative;
-            if (!QFileInfo(root).isDir() || QFileInfo(root).isSymbolicLink()) continue;
-            int budget = 512;
-            const auto walk = [&](auto &&self, const QString &directory, int depth) -> void {
-                if (depth > 4 || budget <= 0) return;
-                for (const auto &child : QDir(directory).entryInfoList(QDir::Dirs | QDir::NoSymLinks |
-                                                                  QDir::NoDotAndDotDot, QDir::Name)) {
-                    if (--budget < 0) break;
-                    const auto key = saveNameKey(child.fileName());
-                    if (QSet<QString>{"cache", "caches", "logs", "temp", "tmp", "shadercache"}.contains(key)) continue;
-                    if (titles.contains(key))
-                        add(child.absoluteFilePath());
-                    else if (depth < 4) self(self, child.absoluteFilePath(), depth + 1);
-                }
-            };
-            walk(walk, root, 1);
+                                     "AppData/LocalLow"})
+            prefixRoots.append(user.absoluteFilePath() + '/' + relative);
+    }
+    prefixRoots.append(users + "/Public/Documents");
+    prefixRoots.append(prefixDir + "/drive_c/ProgramData");
+
+    for (const auto &root : prefixRoots) {
+        if (!QFileInfo(root).isDir() || QFileInfo(root).isSymbolicLink()) continue;
+        int budget = 512;
+        const auto walk = [&](auto &&self, const QString &directory, int depth) -> void {
+            if (depth > 4 || budget <= 0) return;
+            for (const auto &child : QDir(directory).entryInfoList(QDir::Dirs | QDir::NoSymLinks |
+                                                              QDir::NoDotAndDotDot, QDir::Name)) {
+                if (--budget < 0) break;
+                const auto key = saveNameKey(child.fileName());
+                if (boilerplate.contains(key)) continue;
+                if (titleMatches(key))
+                    add(descendSingleWrapper(child.absoluteFilePath()));
+                else if (depth < 4) self(self, child.absoluteFilePath(), depth + 1);
+            }
+        };
+        walk(walk, root, 1);
+        // Each umu game has its own isolated Wine prefix, so any non-boilerplate
+        // folder under these user/common data roots that actually holds files is a
+        // strong candidate even when named after a studio or localized edition.
+        for (const auto &child : QDir(root).entryInfoList(QDir::Dirs | QDir::NoSymLinks |
+                                                          QDir::NoDotAndDotDot, QDir::Name)) {
+            if (boilerplate.contains(saveNameKey(child.fileName()))) continue;
+            const auto leaf = descendSingleWrapper(child.absoluteFilePath());
+            if (!overlapsAdded(leaf) && hasAnyFile(leaf)) add(leaf);
         }
     }
     return found;

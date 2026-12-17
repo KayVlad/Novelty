@@ -9,6 +9,8 @@ struct PeerRefreshResult {
     int peersChecked = 0;
     int snapshotsImported = 0;
     QString latestSnapshotId; // Set when a single selected peer advertises a complete state.
+    QString latestSnapshotCreated; // ISO-8601 UTC timestamp of latestSnapshotId when available.
+    QString latestRelation; // "current", "available", "ahead", "behind", or "conflict".
     QStringList issues;
 };
 

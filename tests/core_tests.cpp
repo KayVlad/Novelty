@@ -779,6 +779,41 @@ void testSaveDiscovery(const QString &base) {
             loadSaveConfig(unusual, unusualGame.id).mappings.isEmpty(),
             "unmatched paths remain unconfigured for manual selection");
 
+    // VN-specific discovery patterns: Japanese edition suffix under studio wrapper,
+    // studio-only prefix folders, Public/Documents, ProgramData, standalone root save0.dat,
+    // while ignoring Wine/GPU boilerplate directories.
+    const auto vnRoot = base + "/VN discovery patterns";
+    touch(vnRoot + "/Hoshi Ori/toneworks/星織ユメミライ Perfect Edition/SiglusEngine.exe");
+    touch(vnRoot + "/Hoshi Ori/save0.dat", "global flags");
+    Library vnLib(vnRoot); vnLib.import({inspect(vnRoot + "/Hoshi Ori")}, {});
+    auto vnGame = vnLib.games().first();
+    vnGame.metadata["original_title"] = QString::fromUtf8("星織ユメミライ");
+    vnLib.save(vnGame);
+    const auto vnPfx = vnLib.prefix(vnGame.id);
+    touch(vnPfx + "/drive_c/users/steamuser/Documents/toneworks/星織ユメミライ Perfect Edition/savedata.dat", "siglus");
+    touch(vnPfx + "/drive_c/users/steamuser/AppData/Roaming/AkatsukiWORKS/save.dat", "studio-only");
+    touch(vnPfx + "/drive_c/users/steamuser/Saved Games/WillPlus/Konosora English/s01.dat", "abbreviated");
+    touch(vnPfx + "/drive_c/users/Public/Documents/BrandX/TitleY/save.bin", "public-docs");
+    touch(vnPfx + "/drive_c/ProgramData/Softpal/GameZ/save.bin", "programdata");
+    // Wine/GPU boilerplate must never become candidates even when non-empty.
+    touch(vnPfx + "/drive_c/users/steamuser/AppData/Local/dxvk/game.dxvk-cache", "shader");
+    touch(vnPfx + "/drive_c/users/steamuser/AppData/Roaming/Microsoft/Windows/recent.bin", "ms");
+    touch(vnPfx + "/drive_c/ProgramData/Microsoft/Windows/Start Menu/item.lnk", "ms");
+    QDir().mkpath(vnPfx + "/drive_c/users/steamuser/Documents/EmptyStudio/EmptyGame");
+    const auto vnCandidates = saveDiscoveryCandidates(vnLib, vnGame.id);
+    const auto hasCandidate = [&](const QString &scope, const QString &path) {
+        return std::any_of(vnCandidates.begin(), vnCandidates.end(),
+                           [&](const SaveMapping &m) { return m.scope == scope && m.path == path; });
+    };
+    require(hasCandidate("game", "save0.dat") &&
+            hasCandidate("documents", QString::fromUtf8("toneworks/星織ユメミライ Perfect Edition")) &&
+            hasCandidate("appdata", "AkatsukiWORKS") &&
+            hasCandidate("prefix", "drive_c/users/steamuser/Saved Games/WillPlus/Konosora English") &&
+            hasCandidate("prefix", "drive_c/users/Public/Documents/BrandX/TitleY") &&
+            hasCandidate("prefix", "drive_c/ProgramData/Softpal/GameZ") &&
+            vnCandidates.size() == 6,
+            "VN-specific save discovery catches studio/edition/public/programdata/root saves without Wine boilerplate");
+
     const auto priorRoot = base + "/Legacy observation";
     touch(priorRoot + "/Game/game.exe");
     Library prior(priorRoot); prior.import({inspect(priorRoot + "/Game")}, {});

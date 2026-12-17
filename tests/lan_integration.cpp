@@ -576,6 +576,187 @@ int main(int argc, char **argv) {
             throw std::runtime_error("New LAN game did not reconcile its source save history.");
         restoreSaveSnapshot(newDevice, installedId, nextSnapshot.id);
         std::puts("PASS: trusted LAN game install and saved-progress reconciliation");
+        {
+            // Native (non-umu) Linux game transfer: preserves executable bits, rebases arguments/env, skips Proton bundle.
+            const auto nativeFolder = deck.root() + "/NativeNovel";
+            QDir().mkpath(nativeFolder + "/bin");
+            QDir().mkpath(nativeFolder + "/saves");
+            QFile launcher(nativeFolder + "/launch.sh");
+            if (!launcher.open(QIODevice::WriteOnly) || launcher.write("#!/bin/sh\nexec \"$(dirname \"$0\")/bin/runner\"\n") <= 0)
+                throw std::runtime_error("Cannot create native launcher fixture.");
+            launcher.close();
+            QFile::setPermissions(nativeFolder + "/launch.sh", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner | QFile::ReadGroup | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther);
+            QFile helper(nativeFolder + "/bin/runner");
+            if (!helper.open(QIODevice::WriteOnly) || helper.write("#!/bin/sh\nexit 0\n") <= 0)
+                throw std::runtime_error("Cannot create native helper fixture.");
+            helper.close();
+            QFile::setPermissions(nativeFolder + "/bin/runner", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner | QFile::ReadGroup | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther);
+            QFile nativeSave(nativeFolder + "/saves/slot1.dat");
+            if (!nativeSave.open(QIODevice::WriteOnly) || nativeSave.write("native-progress") <= 0)
+                throw std::runtime_error("Cannot create native save fixture.");
+            nativeSave.close();
+            if (deck.import({inspect(nativeFolder, deck.root())}, {}) != 1)
+                throw std::runtime_error("Cannot import native LAN fixture.");
+            Game nativeDeckGame;
+            for (const auto &g : deck.games()) if (g.folder == nativeFolder) nativeDeckGame = g;
+            if (nativeDeckGame.id.isEmpty() || nativeDeckGame.backend != "native")
+                throw std::runtime_error("Imported fixture did not use native backend.");
+            nativeDeckGame.name = "Native Linux VN";
+            nativeDeckGame.executable = nativeFolder + "/launch.sh";
+            nativeDeckGame.workingDirectory = nativeFolder;
+            nativeDeckGame.locale = "ja_JP.UTF-8";
+            nativeDeckGame.arguments = {"--root=" + nativeFolder + "/bin", "--windowed"};
+            nativeDeckGame.environment["TZ"] = "Asia/Tokyo";
+            nativeDeckGame.environment["NOVELTY_APP_DATA"] = nativeFolder + "/bin";
+            auto nativeSaveCfg = loadSaveConfig(deck, nativeDeckGame.id);
+            nativeSaveCfg.mappings = {{"game", "saves"}};
+            deck.save(nativeDeckGame, &nativeSaveCfg);
+            const auto nativeSnap = createSaveSnapshot(deck, nativeDeckGame.id, "native-initial");
+            QString nativeError, nativeInstalledId;
+            QEventLoop nativeLoop; QTimer nativeTimer; nativeTimer.setSingleShot(true);
+            QObject::connect(&nativeTimer, &QTimer::timeout, &nativeLoop, [&] { nativeError = "Native LAN transfer timed out."; nativeLoop.quit(); });
+            LanConnection nativeClient(newDevice, false);
+            nativeClient.onError = [&](const QString &reason) { nativeError = reason; nativeLoop.quit(); };
+            nativeClient.onReady = [&](const QString &) {
+                auto router = new LanSaveExchange(newDevice, nativeClient, &nativeClient);
+                auto exchange = new LanGameExchange(newDevice, nativeClient, *router, &nativeClient);
+                exchange->onError = [&](const QString &reason) { nativeError = reason; nativeLoop.quit(); };
+                exchange->onCatalogue = [&, exchange](const QJsonArray &games) {
+                    try {
+                        QJsonObject targetItem;
+                        for (const auto &item : games)
+                            if (item.toObject()["profile_game_id"].toString() == nativeSaveCfg.profileGameId)
+                                targetItem = item.toObject();
+                        if (targetItem.isEmpty()) throw std::runtime_error("Native game missing from LAN catalogue.");
+                        exchange->install(targetItem);
+                    } catch (const std::exception &e) { nativeError = QString::fromUtf8(e.what()); nativeLoop.quit(); }
+                };
+                exchange->onInstalled = [&](const QString &id) { nativeInstalledId = id; nativeLoop.quit(); };
+                try { exchange->catalogue(); }
+                catch (const std::exception &e) { nativeError = QString::fromUtf8(e.what()); nativeLoop.quit(); }
+            };
+            nativeClient.connectTo("127.0.0.1", trustedListener.serverPort());
+            nativeTimer.start(15000); nativeLoop.exec(); nativeTimer.stop(); nativeClient.close();
+            if (!nativeError.isEmpty() || nativeInstalledId.isEmpty())
+                throw std::runtime_error(("Native LAN transfer failed: " + nativeError).toStdString());
+            const auto receivedNative = newDevice.game(nativeInstalledId);
+            if (receivedNative.backend != "native" || receivedNative.name != "Native Linux VN" ||
+                !nativeExecutable(receivedNative.executable) ||
+                !QFileInfo(receivedNative.folder + "/bin/runner").isExecutable() ||
+                receivedNative.arguments != QStringList{"--root=" + receivedNative.folder + "/bin", "--windowed"} ||
+                receivedNative.environment.value("TZ") != "Asia/Tokyo" ||
+                receivedNative.environment.value("NOVELTY_APP_DATA") != receivedNative.folder + "/bin" ||
+                newDevice.status(receivedNative) != "Ready" ||
+                QFileInfo::exists(receivedNative.folder + "/saves/slot1.dat"))
+                throw std::runtime_error("Native LAN install lost permissions, rebased config, or included saves.");
+            const auto cmd = launchCommand(newDevice, receivedNative, false);
+            if (cmd.program != canonicalPath(receivedNative.executable))
+                throw std::runtime_error("Received native game did not produce a valid launch command.");
+            const auto nativeSaves = refreshLinkedPeerSaves(newDevice, nativeInstalledId);
+            if (!nativeSaves.issues.isEmpty() || nativeSaves.snapshotsImported != 1 ||
+                !adoptInitialPeerSave(newDevice, nativeInstalledId) ||
+                !QFileInfo::exists(receivedNative.folder + "/saves/slot1.dat") ||
+                appliedSaveSnapshotId(newDevice, nativeInstalledId) != nativeSnap.id)
+                throw std::runtime_error("Received native game did not adopt initial peer saves.");
+            std::puts("PASS: native (non-umu) LAN game install, permissions and initial save adoption");
+
+            // Selected-peer relation detection: current, ahead, behind, and conflict (diverged).
+            const auto deckFp = ensureDeviceIdentity(deck).fingerprint;
+            const auto checkCurrent = refreshLinkedPeerSaves(newDevice, nativeInstalledId, 5000, deckFp);
+            if (!checkCurrent.issues.isEmpty() || checkCurrent.latestRelation != "current")
+                throw std::runtime_error("Expected 'current' save relation when both devices match.");
+            // Advance source (deck) -> newDevice sees 'ahead' with timestamp.
+            {
+                QFile s(nativeFolder + "/saves/slot1.dat");
+                if (!s.open(QIODevice::WriteOnly) || s.write("deck-chapter-2") <= 0)
+                    throw std::runtime_error("Cannot advance source save.");
+            }
+            const auto deckCh2 = createSaveSnapshot(deck, nativeDeckGame.id, "deck-ch2");
+            const auto checkAhead = refreshLinkedPeerSaves(newDevice, nativeInstalledId, 5000, deckFp);
+            if (!checkAhead.issues.isEmpty() || checkAhead.latestRelation != "ahead" ||
+                checkAhead.latestSnapshotId != deckCh2.id || checkAhead.latestSnapshotCreated.isEmpty())
+                throw std::runtime_error("Expected 'ahead' save relation with timestamp when peer is newer.");
+            // Advance newDevice on a different branch -> newDevice sees 'conflict' (diverged).
+            {
+                QFile s(receivedNative.folder + "/saves/slot1.dat");
+                if (!s.open(QIODevice::WriteOnly) || s.write("new-device-alt-route") <= 0)
+                    throw std::runtime_error("Cannot diverge receiver save.");
+            }
+            createSaveSnapshot(newDevice, nativeInstalledId, "local-alt-route");
+            const auto checkDiverged = refreshLinkedPeerSaves(newDevice, nativeInstalledId, 5000, deckFp);
+            if (!checkDiverged.issues.isEmpty() || checkDiverged.latestRelation != "conflict")
+                throw std::runtime_error("Expected 'conflict' save relation when both devices diverged.");
+            // Now replace newDevice with deckCh2, then advance newDevice further -> deck is 'behind'.
+            replaceSavesFromPeer(newDevice, nativeInstalledId, deckCh2.id, appliedSaveSnapshotId(newDevice, nativeInstalledId));
+            {
+                QFile s(receivedNative.folder + "/saves/slot1.dat");
+                if (!s.open(QIODevice::WriteOnly) || s.write("new-device-ch3") <= 0)
+                    throw std::runtime_error("Cannot advance receiver past source.");
+            }
+            createSaveSnapshot(newDevice, nativeInstalledId, "receiver-ch3");
+            const auto checkBehind = refreshLinkedPeerSaves(newDevice, nativeInstalledId, 5000, deckFp);
+            if (!checkBehind.issues.isEmpty() || checkBehind.latestRelation != "behind")
+                throw std::runtime_error("Expected 'behind' save relation when peer is older.");
+
+            // Fail-fast before downloading any bytes if destination folder already exists.
+            const auto collisionFolder = deck.root() + "/CollisionTitle";
+            QDir().mkpath(collisionFolder);
+            {
+                QFile sh(collisionFolder + "/run.sh");
+                if (!sh.open(QIODevice::WriteOnly) || sh.write("#!/bin/sh\nexit 0\n") <= 0)
+                    throw std::runtime_error("Cannot create collision fixture.");
+            }
+            QFile::setPermissions(collisionFolder + "/run.sh", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+            if (deck.import({inspect(collisionFolder, deck.root())}, {}) != 1)
+                throw std::runtime_error("Cannot import collision fixture.");
+            Game collisionDeck;
+            for (const auto &g : deck.games()) if (g.folder == collisionFolder) collisionDeck = g;
+            const auto collisionProfileId = loadSaveConfig(deck, collisionDeck.id).profileGameId;
+            QDir().mkpath(newDevice.root() + "/CollisionTitle");
+            bool gotChunk = false; QString collisionError;
+            QEventLoop collLoop; QTimer collTimer; collTimer.setSingleShot(true);
+            QObject::connect(&collTimer, &QTimer::timeout, &collLoop, [&] { collisionError = "timeout"; collLoop.quit(); });
+            LanConnection collClient(newDevice, false);
+            collClient.onError = [&](const QString &r) { collisionError = r; collLoop.quit(); };
+            collClient.onReady = [&](const QString &) {
+                auto router = new LanSaveExchange(newDevice, collClient, &collClient);
+                auto ex = new LanGameExchange(newDevice, collClient, *router, &collClient);
+                ex->onProgress = [&](qint64 done, qint64) { if (done > 0) gotChunk = true; };
+                ex->onError = [&](const QString &r) { collisionError = r; collLoop.quit(); };
+                ex->onCatalogue = [&, ex](const QJsonArray &games) {
+                    for (const auto &v : games)
+                        if (v.toObject()["profile_game_id"].toString() == collisionProfileId) { ex->install(v.toObject()); return; }
+                    collisionError = "missing"; collLoop.quit();
+                };
+                ex->catalogue();
+            };
+            collClient.connectTo("127.0.0.1", trustedListener.serverPort());
+            collTimer.start(10000); collLoop.exec(); collTimer.stop(); collClient.close();
+            if (gotChunk || !collisionError.contains("already exists in Games"))
+                throw std::runtime_error(("Existing-folder collision did not fail fast: " + collisionError).toStdString());
+
+            // One-sided revoke: pairing attempt must report clear pair-error to the revoked side.
+            QDir().mkpath(temp.path() + "/OneSidedA"); QDir().mkpath(temp.path() + "/OneSidedB");
+            Library sideA(temp.path() + "/OneSidedA"), sideB(temp.path() + "/OneSidedB");
+            const auto fpA = ensureDeviceIdentity(sideA).fingerprint;
+            ensureDeviceIdentity(sideB);
+            approvePairedPeer(sideB, fpA, "SideA"); // B still trusts A, A does not trust B.
+            LanListener oneSidedListener(sideB, true);
+            if (!oneSidedListener.listen(QHostAddress::LocalHost, 0))
+                throw std::runtime_error("Cannot listen for one-sided revoke test.");
+            oneSidedListener.onConnection = [](LanConnection *c) { c->usePairingCode("SideB"); return true; };
+            QEventLoop revokeLoop; QTimer revokeTimer; revokeTimer.setSingleShot(true);
+            QObject::connect(&revokeTimer, &QTimer::timeout, &revokeLoop, &QEventLoop::quit);
+            QString revokeError;
+            LanConnection revokeClient(sideA, true); revokeClient.usePairingCode("SideA");
+            revokeClient.onError = [&](const QString &r) { revokeError = r; revokeLoop.quit(); };
+            revokeClient.connectTo("127.0.0.1", oneSidedListener.serverPort());
+            revokeTimer.start(5000); revokeLoop.exec(); revokeTimer.stop();
+            revokeClient.close(); oneSidedListener.close();
+            if (!revokeError.contains("still trusts you"))
+                throw std::runtime_error(("One-sided revoke did not explain why pairing failed: " + revokeError).toStdString());
+            std::puts("PASS: save relation detection (ahead/behind/conflict), fail-fast folder collision, and one-sided revoke clarity");
+        }
         // These callbacks capture local event loops, so destroy the listener's connections first.
         trustedClient.close(); trustedListener.close();
         const auto trustedConnections = trustedListener.children();

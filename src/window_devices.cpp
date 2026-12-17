@@ -1,4 +1,5 @@
 #include "window_internal.h"
+#include <net/if.h>
 
 namespace novelty {
 namespace {
@@ -16,6 +17,29 @@ QStringList localLanAddresses() {
     ::freeifaddrs(interfaces);
     addresses.removeDuplicates();
     return addresses;
+}
+QList<in_addr> lanBroadcastAddresses() {
+    QList<in_addr> targets;
+    QSet<quint32> seen;
+    ifaddrs *interfaces = nullptr;
+    if (::getifaddrs(&interfaces) == 0) {
+        for (auto entry = interfaces; entry; entry = entry->ifa_next) {
+            if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET ||
+                !(entry->ifa_flags & IFF_UP) || (entry->ifa_flags & IFF_LOOPBACK) ||
+                !(entry->ifa_flags & IFF_BROADCAST) || !entry->ifa_broadaddr ||
+                entry->ifa_broadaddr->sa_family != AF_INET) continue;
+            const auto addr = reinterpret_cast<sockaddr_in *>(entry->ifa_broadaddr)->sin_addr;
+            if (addr.s_addr == 0 || seen.contains(addr.s_addr)) continue;
+            seen.insert(addr.s_addr);
+            targets.append(addr);
+        }
+        ::freeifaddrs(interfaces);
+    }
+    if (targets.isEmpty()) {
+        in_addr fallback{}; fallback.s_addr = htonl(INADDR_BROADCAST);
+        targets.append(fallback);
+    }
+    return targets;
 }
 }
 void Window::devices() {
@@ -59,10 +83,73 @@ void Window::devices() {
     try { render(); } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); return; }
     auto actions = new QHBoxLayout; actions->setSpacing(8);
     auto pairButton = new QPushButton("Pair device…", &dialog); markPrimary(pairButton);
-    auto revokeButton = new QPushButton("Revoke selected", &dialog); markDanger(revokeButton); revokeButton->setEnabled(false);
-    actions->addWidget(pairButton); actions->addWidget(revokeButton); actions->addStretch(); trustedBody->addLayout(actions);
-    connect(list, &QListWidget::itemSelectionChanged, &dialog,
-            [=] { revokeButton->setEnabled(list->currentItem() != nullptr); });
+    auto renameButton = new QPushButton("Rename…", &dialog); renameButton->setEnabled(false);
+    auto reconnectButton = new QPushButton("Reconnect…", &dialog); reconnectButton->setEnabled(false);
+    auto revokeButton = new QPushButton("Revoke", &dialog); markDanger(revokeButton); revokeButton->setEnabled(false);
+    actions->addWidget(pairButton); actions->addWidget(renameButton); actions->addWidget(reconnectButton);
+    actions->addStretch(); actions->addWidget(revokeButton); trustedBody->addLayout(actions);
+    connect(list, &QListWidget::itemSelectionChanged, &dialog, [=] {
+        const bool selected = list->currentItem() != nullptr;
+        renameButton->setEnabled(selected);
+        reconnectButton->setEnabled(selected);
+        revokeButton->setEnabled(selected);
+    });
+    connect(renameButton, &QPushButton::clicked, &dialog, [&, this] {
+        if (!list->currentItem()) return;
+        const auto fp = list->currentItem()->data(Qt::UserRole).toString();
+        QString currentName;
+        for (const auto &peer : trustedPeers(*library_)) if (peer.fingerprint == fp) currentName = peer.name;
+        QDialog edit(&dialog); edit.setWindowTitle("Rename device"); edit.resize(360, 140);
+        auto box = new QVBoxLayout(&edit); box->setContentsMargins(16, 14, 16, 14); box->setSpacing(10);
+        auto label = new QLabel("Display name for this paired device:", &edit); label->setProperty("muted", true); box->addWidget(label);
+        auto input = new QLineEdit(currentName, &edit); input->setMaxLength(80); input->selectAll(); box->addWidget(input);
+        auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &edit);
+        buttons->button(QDialogButtonBox::Ok)->setText("Save");
+        markPrimary(buttons->button(QDialogButtonBox::Ok));
+        connect(buttons, &QDialogButtonBox::accepted, &edit, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &edit, &QDialog::reject);
+        box->addWidget(buttons);
+        if (edit.exec() != QDialog::Accepted) return;
+        const auto next = input->text().trimmed();
+        if (next.isEmpty() || next == currentName) return;
+        try {
+            approvePairedPeer(*library_, fp, next);
+            render(); refreshPeerGames(); refresh();
+        } catch (const std::exception &e) { QMessageBox::warning(&dialog, "Cannot rename device", QString::fromUtf8(e.what())); }
+    });
+    connect(reconnectButton, &QPushButton::clicked, &dialog, [&, this] {
+        if (!list->currentItem()) return;
+        const auto fp = list->currentItem()->data(Qt::UserRole).toString();
+        TrustedPeer target;
+        for (const auto &peer : trustedPeers(*library_)) if (peer.fingerprint == fp) target = peer;
+        if (target.fingerprint.isEmpty()) return;
+        QDialog edit(&dialog); edit.setWindowTitle("Reconnect " + target.name); edit.resize(380, 160);
+        auto box = new QVBoxLayout(&edit); box->setContentsMargins(16, 14, 16, 14); box->setSpacing(10);
+        auto hint = new QLabel("Enter " + target.name + "'s current LAN IP and service port (shown at the top of its Devices screen):", &edit);
+        hint->setWordWrap(true); hint->setProperty("muted", true); box->addWidget(hint);
+        auto row = new QHBoxLayout; row->setSpacing(8);
+        auto ip = new QLineEdit(target.address, &edit); ip->setPlaceholderText("LAN IP (e.g. 192.168.1.20)");
+        auto portEdit = new QLineEdit(QString::number(target.port ? target.port : 38373), &edit);
+        portEdit->setValidator(new QIntValidator(1, 65535, portEdit)); portEdit->setMaximumWidth(84);
+        row->addWidget(ip, 1); row->addWidget(portEdit); box->addLayout(row);
+        auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &edit);
+        buttons->button(QDialogButtonBox::Ok)->setText("Connect");
+        markPrimary(buttons->button(QDialogButtonBox::Ok));
+        connect(buttons, &QDialogButtonBox::accepted, &edit, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &edit, &QDialog::reject);
+        box->addWidget(buttons);
+        if (edit.exec() != QDialog::Accepted) return;
+        bool validPort = false;
+        const auto nextPort = portEdit->text().toUShort(&validPort);
+        if (QHostAddress(ip->text().trimmed()).isNull() || !validPort || nextPort == 0) {
+            QMessageBox::warning(&dialog, "Invalid address", "Enter a valid LAN IP address and port."); return;
+        }
+        try {
+            rememberPeerEndpoint(*library_, fp, ip->text().trimmed(), nextPort);
+            peerLastAttempt_.remove(fp);
+            render(); refreshPeerGames();
+        } catch (const std::exception &e) { QMessageBox::warning(&dialog, "Cannot update address", QString::fromUtf8(e.what())); }
+    });
     connect(revokeButton, &QPushButton::clicked, &dialog, [&, this] {
         if (!list->currentItem()) return;
         try { revokePeer(*library_, list->currentItem()->data(Qt::UserRole).toString()); render(); refreshPeerGames(); }
@@ -127,10 +214,12 @@ void Window::devices() {
             beacon.setInterval(2000);
             auto announce = [&] {
                 const auto bytes = encodeDiscoveryAnnouncement({ownSession, listener.serverPort()});
-                sockaddr_in broadcast{}; broadcast.sin_family = AF_INET; broadcast.sin_port = htons(38374);
-                broadcast.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-                ::sendto(discoveryFd, bytes.constData(), size_t(bytes.size()), 0,
-                         reinterpret_cast<sockaddr *>(&broadcast), sizeof(broadcast));
+                for (const auto &target : lanBroadcastAddresses()) {
+                    sockaddr_in broadcast{}; broadcast.sin_family = AF_INET; broadcast.sin_port = htons(38374);
+                    broadcast.sin_addr = target;
+                    ::sendto(discoveryFd, bytes.constData(), size_t(bytes.size()), 0,
+                             reinterpret_cast<sockaddr *>(&broadcast), sizeof(broadcast));
+                }
             };
             connect(&beacon, &QTimer::timeout, &pair, announce);
             discoveryPoll.setInterval(250);
@@ -186,23 +275,39 @@ void Window::devices() {
         code->setAlignment(Qt::AlignCenter);
         code->setPlaceholderText("000000"); code->setValidator(new QIntValidator(0, 999999, code));
         code->hide(); verifyBody->addWidget(code, 0, Qt::AlignHCenter);
-        auto checkedCode = new QCheckBox("Code verified on the other device", &pair);
-        verifyBody->addWidget(checkedCode); checkedCode->hide();
         auto approve = new QPushButton("Pair", &pair); approve->setObjectName("approvePairing");
-        markPrimary(approve); approve->setEnabled(false); verifyBody->addWidget(approve, 0, Qt::AlignRight);
+        markPrimary(approve); approve->setEnabled(false); approve->hide(); verifyBody->addWidget(approve, 0, Qt::AlignRight);
         column->addStretch();
 
         LanConnection *active = nullptr;
         bool enteringCode = false;
+        bool paired = false;
+        quint16 outgoingPort = 0;
+        auto submitCode = [&] {
+            if (!active || !enteringCode) return;
+            const auto entered = code->text().trimmed();
+            if (entered.size() != 6) return;
+            if (!active->submitPairingCode(entered)) {
+                if (active) {
+                    state->setText("That code does not match. Check the other device and try again.");
+                    code->selectAll();
+                    code->setFocus();
+                }
+                return;
+            }
+            approve->setEnabled(false); code->setEnabled(false);
+            state->setText("Code matches — pairing with " + active->peerName() + "…");
+        };
         auto attach = [&](LanConnection *connection, bool outgoing) {
             enteringCode = outgoing;
-            checkedCode->setChecked(false); checkedCode->setVisible(!outgoing);
+            paired = false;
             code->clear(); code->setEnabled(true); code->setVisible(outgoing);
+            approve->setVisible(outgoing); approve->setEnabled(false);
             phrase->setProperty("codeActive", false); repolish(phrase); phrase->hide();
             connection->usePairingCode(QSysInfo::machineHostName());
             connection->setServicePort(saveListener_ ? saveListener_->serverPort() : 0);
             connection->onEndpoint = [&, this] { render(); refreshPeerGames(); };
-            active = connection; approve->setEnabled(false); state->setText("Connecting…");
+            active = connection; state->setText("Connecting…");
             connection->onPhrase = [&, connection](const QString &fingerprint, const QString &value) {
                 if (active != connection) return;
                 phrase->setToolTip("Device certificate: " + fingerprint);
@@ -211,6 +316,7 @@ void Window::devices() {
                     state->setText("Enter the 6-digit code shown on " + connection->peerName() + ":");
                     approve->setText("Pair");
                     approve->setEnabled(true);
+                    approve->show();
                     code->setFocus();
                 } else {
                     const QString spaced = value.size() == 6 ? (value.left(3) + "  " + value.mid(3)) : value;
@@ -218,18 +324,20 @@ void Window::devices() {
                     phrase->setTextFormat(Qt::PlainText);
                     phrase->setProperty("codeActive", true); repolish(phrase);
                     phrase->show();
-                    state->setText("Type this code on " + connection->peerName() + ", then check the box and click Allow:");
-                    approve->setText("Allow " + connection->peerName());
-                    approve->setEnabled(false);
+                    approve->hide();
+                    state->setText("Enter this code on " + connection->peerName() + " to pair:");
                 }
             };
             connection->onRemoteApproval = [&, connection] {
-                if (active == connection && !enteringCode)
-                    state->setText(connection->peerName() + " matched the code. Check the box and click Allow to finish.");
+                if (active == connection && !enteringCode) {
+                    state->setText("Code matched — finishing pairing with " + connection->peerName() + "…");
+                    connection->approvePairing(connection->peerName());
+                }
             };
             connection->onReady = [&, connection](const QString &) {
                 if (active != connection) return;
-                code->hide(); checkedCode->hide(); approve->setEnabled(false);
+                paired = true;
+                code->hide(); approve->hide(); approve->setEnabled(false);
                 phrase->setProperty("codeActive", false); repolish(phrase);
                 phrase->setText("Paired with " + connection->peerName());
                 phrase->show();
@@ -238,41 +346,50 @@ void Window::devices() {
             };
             connection->onError = [&, connection](const QString &error) {
                 if (active != connection) return;
-                approve->setEnabled(false); state->setText(error); active = nullptr;
+                active = nullptr;
                 connection->deleteLater();
+                if (paired) return; // Closing the temporary pairing socket after success is normal.
+                code->hide(); approve->hide(); approve->setEnabled(false);
+                phrase->setProperty("codeActive", false); repolish(phrase); phrase->hide();
+                state->setText(error);
             };
         };
         listener.onConnection = [&](LanConnection *connection) {
-            if (active) return false;
+            if (active && paired) {
+                auto previous = active; active = nullptr; paired = false;
+                previous->close(); previous->deleteLater();
+            } else if (active && enteringCode && active->pairingCode().isEmpty() && listener.serverPort() > outgoingPort) {
+                // Both users clicked Connect simultaneously: deterministic tie-breaker lets one side yield cleanly.
+                auto previous = active; active = nullptr;
+                previous->close(); previous->deleteLater();
+            } else if (active) {
+                return false;
+            }
             attach(connection, false); return true;
         };
         connect(connectButton, &QPushButton::clicked, &pair, [&, this] {
-            if (active) { state->setText("Finish or close the current pairing first."); return; }
+            if (active && paired) {
+                auto previous = active; active = nullptr; paired = false;
+                previous->close(); previous->deleteLater();
+            } else if (active) {
+                state->setText("Finish or close the current pairing first."); return;
+            }
             if (QHostAddress(host->text().trimmed()).isNull()) {
                 state->setText("Enter the other device's LAN IP address."); return;
             }
             bool validPort = false;
             const auto number = port->text().toUShort(&validPort);
             if (!validPort || number == 0) { state->setText("Enter a valid port."); return; }
+            outgoingPort = number;
             auto connection = new LanConnection(*library_, true, &pair);
             attach(connection, true);
             connection->connectTo(host->text().trimmed(), number);
         });
-        connect(checkedCode, &QCheckBox::toggled, &pair, [&](bool checked) {
-            if (!enteringCode) approve->setEnabled(checked && active && !active->pairingCode().isEmpty());
+        connect(code, &QLineEdit::textEdited, &pair, [&](const QString &text) {
+            if (enteringCode && text.trimmed().size() == 6) submitCode();
         });
-        connect(approve, &QPushButton::clicked, &pair, [&] {
-            if (!active) return;
-            if (enteringCode) {
-                if (!active->submitPairingCode(code->text())) {
-                    if (active) state->setText("That code does not match. Check the other device and retry.");
-                    return;
-                }
-                approve->setEnabled(false); code->setEnabled(false);
-                state->setText("Code matches. Confirm pairing on " + active->peerName() + ".");
-            } else if (checkedCode->isChecked()) { approve->setEnabled(false); active->approvePairing(active->peerName()); }
-        });
-        connect(code, &QLineEdit::returnPressed, approve, &QPushButton::click);
+        connect(approve, &QPushButton::clicked, &pair, submitCode);
+        connect(code, &QLineEdit::returnPressed, &pair, submitCode);
         connect(&pair, &QDialog::finished, &pair, [&] { listener.close(); if (active) active->close(); });
         pair.exec();
         if (discoveryFd >= 0) ::close(discoveryFd);

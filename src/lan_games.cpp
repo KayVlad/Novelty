@@ -1,6 +1,7 @@
 #include "filesystem_checks.h"
 #include "filesystem_durability.h"
 #include "lan_games.h"
+#include "game_environment.h"
 #include "game_environment_bundle.h"
 #include "saves.h"
 #include "devices.h"
@@ -10,6 +11,7 @@
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qjsondocument.h>
 #include <QtCore/qpointer.h>
+#include <QtCore/qregularexpression.h>
 #include <QtCore/qset.h>
 #include <QtCore/quuid.h>
 #include <QtCore/qsysinfo.h>
@@ -21,6 +23,20 @@ namespace {
 constexpr qint64 maxGameBytes = 512LL * 1024 * 1024 * 1024;
 constexpr int maxGameEntries = 100000;
 constexpr qsizetype chunkBytes = 24 * 1024;
+constexpr int allowedFileMode = int(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner |
+                                    QFile::ReadGroup | QFile::WriteGroup | QFile::ExeGroup |
+                                    QFile::ReadOther | QFile::WriteOther | QFile::ExeOther);
+bool transferableBackend(const QString &backend) { return backend == "umu" || backend == "native"; }
+QString rebaseToken(QString value, const QString &from, const QString &to) {
+    if (from.isEmpty()) return value;
+    return value.replace(QRegularExpression(QRegularExpression::escape(from) + R"((?=$|[/\\\s"'=:;,]))"), to);
+}
+void checkNativePortableValue(const QString &value, const QString &folder, const QString &label) {
+    static const QRegularExpression externalPath(R"((?:^|[=;,\s])/(?!/))");
+    const auto rebased = rebaseToken(value, folder, "@game");
+    if (externalPath.match(rebased).hasMatch())
+        throw std::runtime_error(("Cannot reproduce uncaptured host path in " + label + ": " + value).toStdString());
+}
 bool uuid(const QString &id) { return !QUuid(id).isNull() && !id.contains('/'); }
 bool safePath(const QString &path, bool internalPartFile = false) {
     if (path.isEmpty() || path.size() > 1024 || path.startsWith('/') ||
@@ -89,7 +105,8 @@ void collect(const QString &folder, const QSet<QString> &excluded,
                 if (info.size() < 0 || info.size() > maxGameBytes - bytes)
                     throw std::runtime_error("Game exceeds the LAN transfer limit.");
                 bytes += info.size();
-                entries.append({relative, false, info.size(), QString::fromLatin1(fileHash(info.absoluteFilePath(), stop))});
+                const int mode = int(info.permissions() & allowedFileMode);
+                entries.append({relative, false, info.size(), QString::fromLatin1(fileHash(info.absoluteFilePath(), stop)), mode});
             }
             if (entries.size() > maxGameEntries)
                 throw std::runtime_error("Game contains too many files for LAN transfer.");
@@ -111,7 +128,11 @@ QJsonObject descriptor(const Library &lib, const Game &game) {
         mappings.append(QJsonObject{{"scope", item.scope}, {"path", item.path}});
     const auto metadata = QJsonDocument(game.metadata).toJson(QJsonDocument::Compact).size() <= 16 * 1024
         ? game.metadata : QJsonObject{};
-    return {{"environment_schema", 1}, {"folder_name", QFileInfo(game.folder).fileName()},
+    QJsonArray arguments;
+    for (const auto &arg : game.arguments)
+        arguments.append(game.backend == "native" ? rebaseToken(arg, game.folder, "@game") : arg);
+    QJsonObject result{{"environment_schema", 1}, {"backend", game.backend},
+            {"folder_name", QFileInfo(game.folder).fileName()},
             {"profile_game_id", config.profileGameId}, {"name", game.name.left(100)},
             {"engine", game.engine.left(60)}, {"executable", relativePath(game.folder, game.executable)},
             {"cwd", relativePath(game.folder, game.workingDirectory)},
@@ -119,7 +140,15 @@ QJsonObject descriptor(const Library &lib, const Game &game) {
             {"release_identity", config.releaseIdentity},
             {"save_compatibility", config.saveCompatibility}, {"mappings", mappings},
             {"server_game_key", config.serverGameKey},
-            {"arguments", QJsonArray::fromStringList(game.arguments)}, {"metadata", metadata}};
+            {"arguments", arguments}, {"metadata", metadata}};
+    if (game.backend == "native") {
+        result["architecture"] = QSysInfo::currentCpuArchitecture();
+        QJsonObject env;
+        for (auto it = game.environment.cbegin(); it != game.environment.cend(); ++it)
+            env.insert(it.key(), rebaseToken(it.value(), game.folder, "@game"));
+        result["environment"] = env;
+    }
+    return result;
 }
 QJsonObject summary(const QJsonObject &full) {
     return {{"profile_game_id", full["profile_game_id"]}, {"name", full["name"]},
@@ -140,6 +169,17 @@ bool validDescriptor(const QJsonObject &item) {
             return false;
         for (const auto c : item["server_game_key"].toString())
             if (c.isNull() || c.category() == QChar::Other_Control) return false;
+    }
+    if (item.contains("backend") && !transferableBackend(item["backend"].toString())) return false;
+    if (item.contains("architecture")) {
+        const auto arch = item["architecture"].toString();
+        if (arch.isEmpty() || arch.size() > 64) return false;
+    }
+    if (item.contains("environment")) {
+        if (!item["environment"].isObject() || item["environment"].toObject().size() > 64) return false;
+        const auto env = item["environment"].toObject();
+        for (auto it = env.begin(); it != env.end(); ++it)
+            if (!it.value().isString() || !supportedGameEnvironment(it.key(), it.value().toString())) return false;
     }
     if ((item.contains("environment_schema") && (item["environment_schema"] != 1 || !safeName(item["folder_name"].toString()))) ||
         !validSummary(item) ||
@@ -195,8 +235,9 @@ void validateLanGameManifest(const QJsonObject &item,
     qint64 bytes = 0;
     for (const auto &entry : entries) {
         if (!safePath(entry.path) || paths.contains(entry.path) || entry.size < 0 ||
-            (entry.directory && (entry.size != 0 || !entry.sha256.isEmpty())) ||
-            (!entry.directory && (!digest(entry.sha256) || entry.size > maxGameBytes - bytes)))
+            (entry.directory && (entry.size != 0 || !entry.sha256.isEmpty() || entry.mode != -1)) ||
+            (!entry.directory && (!digest(entry.sha256) || entry.size > maxGameBytes - bytes ||
+                                  (entry.mode != -1 && (entry.mode < 0 || (entry.mode & ~allowedFileMode))))))
             throw std::runtime_error("Invalid game manifest entry.");
         for (const auto &value : item["mappings"].toArray()) {
             const auto mapping = value.toObject();
@@ -212,7 +253,8 @@ void validateLanGameManifest(const QJsonObject &item,
             if (!paths.contains(parent) || !paths.value(parent))
                 throw std::runtime_error("Game manifest omits a parent directory.");
     if (bytes != totalBytes) throw std::runtime_error("Game manifest byte count differs.");
-    if (item["environment_schema"] == 1 && (!paths.contains(environmentArchiveName) || paths.value(environmentArchiveName)))
+    const auto backend = item["backend"].toString("umu");
+    if (backend == "umu" && item["environment_schema"] == 1 && (!paths.contains(environmentArchiveName) || paths.value(environmentArchiveName)))
         throw std::runtime_error("Peer game has no reproducible environment bundle. Update both devices.");
     const auto executable = item["executable"].toString();
     const auto cwd = item["cwd"].toString();
@@ -264,19 +306,52 @@ static QString finalizeReceivedGame(Library &library, QString stage, const QJson
         for (const auto &game : library.games()) if (game.folder == destination) local = game;
     }
     if (local.id.isEmpty()) throw std::runtime_error("Transferred game was not registered.");
-    QString environmentHash;
-    for (const auto &entry : entries) if (entry.path == environmentArchiveName) environmentHash = entry.sha256;
-    local = restoreGameEnvironment(library, local, destination + '/' + environmentArchiveName, environmentHash);
-    local.name = descriptor["name"].toString(); local.backend = "umu";
+    const auto backend = descriptor["backend"].toString("umu");
+    if (backend == "umu") {
+        QString environmentHash;
+        for (const auto &entry : entries) if (entry.path == environmentArchiveName) environmentHash = entry.sha256;
+        local = restoreGameEnvironment(library, local, destination + '/' + environmentArchiveName, environmentHash);
+        local.backend = "umu";
+    } else if (backend == "native") {
+        if (descriptor.contains("architecture") &&
+            descriptor["architecture"].toString() != QSysInfo::currentCpuArchitecture())
+            throw std::runtime_error("The source native game uses a different CPU architecture.");
+        local.backend = "native";
+        local.source = "peer";
+        local.installPending = false;
+        local.installer.clear();
+        local.runner.clear();
+        local.runnerSelector.clear();
+        local.runnerRevision.clear();
+        local.umuLauncher.clear();
+        local.umuResolved.clear();
+        local.winetricks.clear();
+        local.arguments.clear();
+        for (const auto &arg : descriptor["arguments"].toArray())
+            local.arguments.append(rebaseToken(arg.toString(), "@game", destination));
+        local.environment.clear();
+        const auto env = descriptor["environment"].toObject();
+        for (auto it = env.begin(); it != env.end(); ++it) {
+            const auto value = rebaseToken(it.value().toString(), "@game", destination);
+            if (!supportedGameEnvironment(it.key(), value))
+                throw std::runtime_error(("Unsupported environment variable in source game: " + it.key()).toStdString());
+            local.environment.insert(it.key(), value);
+        }
+    } else {
+        throw std::runtime_error("Unsupported peer game backend.");
+    }
+    local.name = descriptor["name"].toString();
     local.locale = descriptor["locale"].toString();
     local.metadata = descriptor["metadata"].toObject();
-    // restoreGameEnvironment has already rebound materialized launch settings.
-    // Descriptor arguments still contain source-device paths.
+    // For umu, restoreGameEnvironment has already rebound materialized launch settings.
+    // For native, arguments and environment were rebased above.
     const auto executable = descriptor["executable"].toString();
     if (!executable.isEmpty()) {
         const auto path = destination + '/' + executable;
         if (!QFileInfo(path).isFile() || QFileInfo(path).isSymbolicLink())
             throw std::runtime_error("Transferred game executable is missing.");
+        if (backend == "native" && !nativeExecutable(path))
+            throw std::runtime_error("Transferred native game executable is not runnable.");
         local.executable = path;
     }
     const auto cwd = descriptor["cwd"].toString();
@@ -301,8 +376,10 @@ static QString finalizeReceivedGame(Library &library, QString stage, const QJson
     if (!QFile::remove(destination + "/.novelty-transfer.json"))
         throw std::runtime_error("Game settings were saved, but transfer cleanup is pending. Retry the LAN installation.");
     persistParent(destination + "/.novelty-transfer.json");
-    QFile::remove(destination + '/' + environmentArchiveName); // Registration committed; an interrupted cleanup is harmless.
-    persistParent(destination + '/' + environmentArchiveName);
+    if (backend == "umu") {
+        QFile::remove(destination + '/' + environmentArchiveName); // Registration committed; an interrupted cleanup is harmless.
+        persistParent(destination + '/' + environmentArchiveName);
+    }
     return local.id;
 }
 
@@ -455,10 +532,11 @@ void LanGameExchange::sendCatalogue(const QJsonObject &request) {
     std::sort(available.begin(), available.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
     for (const auto &game : available) {
         if (paginated && game.id <= after) continue;
-        if (game.backend != "umu" || game.installPending || QFileInfo::exists(game.folder + "/.novelty-transfer.json") || library_.busy(game.id) ||
+        if (!transferableBackend(game.backend) || game.installPending || QFileInfo::exists(game.folder + "/.novelty-transfer.json") || library_.busy(game.id) ||
             !QFileInfo(game.folder).isDir() || QFileInfo(game.folder).isSymbolicLink() ||
             folderIdentity(game.folder) != game.folderIdentity ||
             QFileInfo(game.folder).absolutePath() != library_.root()) continue;
+        if (game.backend == "native" && !nativeExecutable(game.executable)) continue;
         try {
             const auto full = descriptor(library_, game);
             if (validDescriptor(full)) {
@@ -507,7 +585,7 @@ void LanGameExchange::sendManifest(const QJsonObject &request) {
             if (!chosen.id.isEmpty()) throw std::runtime_error("Peer game identity is duplicated.");
             chosen = game;
         }
-    if (chosen.id.isEmpty() || chosen.backend != "umu" || chosen.installPending || QFileInfo::exists(chosen.folder + "/.novelty-transfer.json") ||
+    if (chosen.id.isEmpty() || !transferableBackend(chosen.backend) || chosen.installPending || QFileInfo::exists(chosen.folder + "/.novelty-transfer.json") ||
         library_.busy(chosen.id) || QFileInfo(chosen.folder).absolutePath() != library_.root() ||
         folderIdentity(chosen.folder) != chosen.folderIdentity)
         throw std::runtime_error("That game is unavailable for LAN installation.");
@@ -522,15 +600,26 @@ void LanGameExchange::sendManifest(const QJsonObject &request) {
                          undecided.join(", ")).left(180)}});
         return;
     }
+    if (chosen.backend == "native") {
+        launchCommand(library_, chosen, false);
+        for (auto it = chosen.environment.cbegin(); it != chosen.environment.cend(); ++it)
+            checkNativePortableValue(it.value(), chosen.folder, "environment " + it.key());
+        for (const auto &argument : chosen.arguments)
+            checkNativePortableValue(argument, chosen.folder, "game arguments");
+    }
     if (manifestWorker_.joinable()) manifestWorker_.join();
     sendingFolder_ = chosen.folder; sendingRequest_ = id; sendingTimeout_.start(120000);
     sendingDescriptor_ = descriptor(library_, chosen);
     auto excluded = transferExclusions(loadSaveConfig(library_, chosen.id));
-    if (QFileInfo::exists(library_.gamePath(chosen.id, "environment") + "/ownership.json")) excluded.insert(environmentArchiveName);
+    if (chosen.backend == "umu" && QFileInfo::exists(library_.gamePath(chosen.id, "environment") + "/ownership.json")) excluded.insert(environmentArchiveName);
     if (!validDescriptor(sendingDescriptor_))
         throw std::runtime_error("This game's portable settings exceed the LAN transfer limit.");
-    sendingEnvironment_ = std::make_shared<QTemporaryDir>(library_.dataRoot() + "/transfer-environment-XXXXXX");
-    if (!sendingEnvironment_->isValid()) throw std::runtime_error("Cannot stage the source game environment.");
+    if (chosen.backend == "umu") {
+        sendingEnvironment_ = std::make_shared<QTemporaryDir>(library_.dataRoot() + "/transfer-environment-XXXXXX");
+        if (!sendingEnvironment_->isValid()) throw std::runtime_error("Cannot stage the source game environment.");
+    } else {
+        sendingEnvironment_.reset();
+    }
     lastManifestHeartbeat_ = QDateTime::currentMSecsSinceEpoch();
     sendingGameLock_ = std::make_shared<QLockFile>(library_.gamePath(chosen.id, "launch.lock"));
     sendingGameLock_->setStaleLockTime(0);
@@ -544,20 +633,23 @@ void LanGameExchange::sendManifest(const QJsonObject &request) {
             if (stop.stop_requested()) throw std::runtime_error("Game manifest scan was cancelled.");
             Library worker(root);
             captureAvailableSaveSnapshot(worker, gameId, "before game transfer");
+            const auto workerGame = worker.game(gameId);
             if (!lock->tryLock() || !worker.recoveryIssue(gameId).isEmpty() ||
-                worker.game(gameId).folder != folder || descriptor(worker, worker.game(gameId)) != expected)
+                workerGame.folder != folder || descriptor(worker, workerGame) != expected)
                 throw std::runtime_error("Game settings changed or Play started. Retry the transfer.");
             if (stop.stop_requested()) throw std::runtime_error("Game manifest scan was cancelled.");
             QList<Entry> entries; qint64 bytes = 0;
             collect(folder, excluded, entries, bytes, stop);
-            for (const auto &entry : entries) if (entry.path == environmentArchiveName)
-                throw std::runtime_error("Game folder uses Novelty's reserved environment archive name.");
-            const auto archive = environment->path() + '/' + environmentArchiveName;
-            writeGameEnvironment(worker, worker.game(gameId), archive, stop);
-            const auto archiveSize = QFileInfo(archive).size();
-            if (archiveSize > maxGameBytes - bytes) throw std::runtime_error("Game and environment exceed the transfer limit.");
-            entries.append({environmentArchiveName, false, archiveSize, QString::fromLatin1(fileHash(archive, stop))});
-            bytes += archiveSize;
+            if (workerGame.backend == "umu") {
+                for (const auto &entry : entries) if (entry.path == environmentArchiveName)
+                    throw std::runtime_error("Game folder uses Novelty's reserved environment archive name.");
+                const auto archive = environment->path() + '/' + environmentArchiveName;
+                writeGameEnvironment(worker, workerGame, archive, stop);
+                const auto archiveSize = QFileInfo(archive).size();
+                if (archiveSize > maxGameBytes - bytes) throw std::runtime_error("Game and environment exceed the transfer limit.");
+                entries.append({environmentArchiveName, false, archiveSize, QString::fromLatin1(fileHash(archive, stop))});
+                bytes += archiveSize;
+            }
             promise.set_value({std::move(entries), bytes});
         } catch (...) { promise.set_exception(std::current_exception()); }
     });
@@ -593,9 +685,11 @@ void LanGameExchange::pump() {
                 sendingManifest_ = false; break;
             }
             const auto &entry = sendingEntries_[sendingIndex_++];
-            connection_.send({{"type", "game-entry"}, {"request_id", sendingRequest_},
+            QJsonObject entryMessage{{"type", "game-entry"}, {"request_id", sendingRequest_},
                 {"path", entry.path}, {"directory", entry.directory},
-                {"size", static_cast<double>(entry.size)}, {"sha256", entry.sha256}});
+                {"size", static_cast<double>(entry.size)}, {"sha256", entry.sha256}};
+            if (!entry.directory && entry.mode >= 0) entryMessage["mode"] = entry.mode;
+            connection_.send(entryMessage);
         }
         while (sendingFileActive_ && connection_.pendingBytes() < 256 * 1024) {
             const auto bytes = sendingFile_.read(chunkBytes);
@@ -642,12 +736,16 @@ void LanGameExchange::receiveBegin(const QJsonObject &message) {
         {"save_compatibility", descriptor_["save_compatibility"]}};
     // A prior attempt may have placed the verified folder but failed while registering
     // its settings. The same ownership marker makes that step retryable too.
+    // Otherwise fail fast before downloading gigabytes into a conflicting folder name.
     const auto published = library_.root() + '/' + descriptor_["folder_name"].toString();
     if (!QFileInfo::exists(stage_) && QFileInfo::exists(published + "/.novelty-transfer.json")) {
         if (QFileInfo(published).isSymbolicLink() || QFileInfo(published + "/.novelty-transfer.json").isSymbolicLink() ||
             readJson(published + "/.novelty-transfer.json") != identity)
             throw std::runtime_error("An existing game folder belongs to a different transfer.");
         stage_ = published;
+    } else if (QFileInfo(published).exists() || QFileInfo(published).isSymbolicLink()) {
+        throw std::runtime_error(("A game folder named \"" + descriptor_["folder_name"].toString() +
+            "\" already exists in Games. Remove or rename it before installing from a paired device.").toStdString());
     }
     const auto activeMarker = stage_ + "/.novelty-transfer.json";
     if (QFileInfo(stage_).exists()) {
@@ -669,10 +767,17 @@ void LanGameExchange::receiveEntry(const QJsonObject &message) {
     const auto rawSize = message["size"].toDouble(-1);
     if (rawSize < 0 || rawSize > maxGameBytes || rawSize != qint64(rawSize))
         throw std::runtime_error("Invalid game manifest entry size.");
+    int mode = -1;
+    if (message.contains("mode")) {
+        const double rawMode = message["mode"].toDouble(-1);
+        if (rawMode < 0 || rawMode != int(rawMode) || (int(rawMode) & ~allowedFileMode))
+            throw std::runtime_error("Invalid game manifest entry mode.");
+        mode = int(rawMode);
+    }
     Entry entry{message["path"].toString(), message["directory"].toBool(),
-                qint64(rawSize), message["sha256"].toString()};
+                qint64(rawSize), message["sha256"].toString(), mode};
     if (!safePath(entry.path) ||
-        (entry.directory && (entry.size != 0 || !entry.sha256.isEmpty())) ||
+        (entry.directory && (entry.size != 0 || !entry.sha256.isEmpty() || entry.mode != -1)) ||
         (!entry.directory && (!digest(entry.sha256) || entry.size > maxGameBytes)))
         throw std::runtime_error("Invalid game manifest entry.");
     if (receivedPaths_.contains(entry.path)) throw std::runtime_error("Duplicate game manifest path.");
@@ -739,6 +844,8 @@ void LanGameExchange::receiveManifestEnd(const QJsonObject &message) {
                         throw std::runtime_error("Cannot replace outdated staged game file.");
                     continue;
                 }
+                if (entry.mode >= 0)
+                    QFile::setPermissions(target, QFile::Permissions(entry.mode) | QFile::ReadOwner | QFile::WriteOwner);
                 verified.insert(entry.path);
             }
             promise.set_value(std::move(verified));
@@ -821,6 +928,8 @@ void LanGameExchange::receiveFileEnd(const QJsonObject &message) {
     if (QFileInfo(final).exists() || QFileInfo(final).isSymbolicLink() ||
         !QFile::rename(part, final))
         throw std::runtime_error("Cannot publish verified staged game file.");
+    if (entry.mode >= 0 && !QFile::setPermissions(final, QFile::Permissions(entry.mode) | QFile::ReadOwner | QFile::WriteOwner))
+        throw std::runtime_error("Cannot restore staged game file permissions.");
     completeBytes_ += entry.size; ++nextEntry_; currentPath_.clear();
     verifiedStagedFiles_.insert(entry.path);
     if (onProgress) onProgress(completeBytes_, totalBytes_);
@@ -831,7 +940,8 @@ void LanGameExchange::finalize() {
     if (currentFile_.isOpen() || nextEntry_ != entries_.size() || completeBytes_ != totalBytes_ || finalFuture_.valid())
         throw std::runtime_error("LAN game installation is incomplete.");
     timeout_.stop();
-    if (onStatus) onStatus("Reproducing the source game's environment…");
+    if (onStatus) onStatus(descriptor_["backend"].toString("umu") == "native"
+        ? "Finishing native game installation…" : "Reproducing the source game's environment…");
     std::promise<QString> promise; finalFuture_ = promise.get_future();
     finalWorker_ = std::jthread([root = library_.root(), stage = stage_, descriptor = descriptor_, entries = entries_,
         remote = remoteGameId_, verified = verifiedStagedFiles_, promise = std::move(promise)]() mutable {

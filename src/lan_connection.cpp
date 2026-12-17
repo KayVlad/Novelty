@@ -73,6 +73,10 @@ void LanConnection::encrypted() {
     }
     try {
         if (isTrustedPeer(library_, peerFingerprint_)) {
+            const QJsonObject notice{{"type", "pair-error"},
+                {"message", "This device still trusts you. Revoke it on the other device before pairing again."}};
+            socket_.write(encodeControlFrame(QJsonDocument(notice).toJson(QJsonDocument::Compact)));
+            socket_.flush();
             fail("This device is already paired. Reconnect normally or revoke it first."); return;
         }
         localNonce_ = newPairingNonce();
@@ -151,6 +155,9 @@ void LanConnection::process(const QJsonObject &message) {
             }
             helloReceived_ = true; showVerification();
             return;
+        }
+        if (type == "pair-error" && message["message"].isString() && message.size() == 2) {
+            fail(message["message"].toString().left(180)); return;
         }
         if (type == "pair-approve" && helloReceived_ && !remoteApproved_ && message.size() == 1) {
             remoteApproved_ = true;

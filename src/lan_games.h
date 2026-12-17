@@ -19,7 +19,7 @@ namespace novelty {
 // profile-local staging directory. Complete files survive a disconnected peer.
 class LanGameExchange : public QObject {
 public:
-    struct Entry { QString path; bool directory = false; qint64 size = 0; QString sha256; };
+    struct Entry { QString path; bool directory = false; qint64 size = 0; QString sha256; int mode = -1; };
     LanGameExchange(Library &, LanConnection &, LanSaveExchange &, QObject *parent = nullptr);
     ~LanGameExchange() override;
     void catalogue();

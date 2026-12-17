@@ -80,26 +80,46 @@ PeerRefreshResult refreshLinkedPeerSaves(Library &library, const QString &gameId
                         return;
                     }
                     const auto snapshotId = match["snapshot_id"].toString();
-                    if (!selectedFingerprint.isEmpty()) result.latestSnapshotId = snapshotId;
-                    if (snapshotId.isEmpty() || snapshotId == appliedSaveSnapshotId(library, gameId)) {
+                    const auto localHead = appliedSaveSnapshotId(library, gameId);
+                    const auto advertised = match["snapshot_ids"].toArray();
+                    if (!selectedFingerprint.isEmpty()) {
+                        result.latestSnapshotId = snapshotId;
+                        if (!snapshotId.isEmpty()) {
+                            if (snapshotId == localHead) {
+                                result.latestRelation = "current";
+                            } else if (localHead.isEmpty()) {
+                                result.latestRelation = "available";
+                            } else {
+                                bool localInRemote = false;
+                                for (const auto &v : advertised)
+                                    if (v.toString() == localHead) { localInRemote = true; break; }
+                                if (localInRemote) result.latestRelation = "ahead";
+                                else if (saveSnapshotLineage(library, gameId).contains(snapshotId)) result.latestRelation = "behind";
+                                else result.latestRelation = "conflict";
+                            }
+                        }
+                    }
+                    if (snapshotId.isEmpty() || snapshotId == localHead) {
                         finish(); return;
                     }
                     try {
                         if (!selectedFingerprint.isEmpty()) {
                             if (QUuid(snapshotId).isNull()) throw std::runtime_error("Peer save head is invalid.");
-                            const auto advertised = match["snapshot_ids"].toArray();
                             if (!advertised.isEmpty() && advertised.last().toString() != snapshotId)
                                 throw std::runtime_error("Peer save head does not match its history.");
                             bool known = false;
                             for (const auto &snapshot : listSaveSnapshots(library, gameId))
-                                if (snapshot.id == snapshotId) { known = true; break; }
+                                if (snapshot.id == snapshotId) {
+                                    known = true;
+                                    result.latestSnapshotCreated = snapshot.created;
+                                    break;
+                                }
                             if (known) { verifiedSaveSnapshotBundle(library, gameId, snapshotId); finish(); return; }
                             remaining = {snapshotId};
                             fetchNext();
                             return;
                         }
                         QStringList history;
-                        const auto advertised = match["snapshot_ids"].toArray();
                         if (advertised.size() > 64) throw std::runtime_error("Peer save history is too long.");
                         QSet<QString> seen;
                         for (const auto &value : advertised) {
@@ -127,6 +147,11 @@ PeerRefreshResult refreshLinkedPeerSaves(Library &library, const QString &gameId
                     }
                     remaining.removeFirst();
                     if (imported.added) ++result.snapshotsImported;
+                    if (!selectedFingerprint.isEmpty() && imported.snapshotId == result.latestSnapshotId &&
+                        result.latestSnapshotCreated.isEmpty()) {
+                        for (const auto &snapshot : listSaveSnapshots(library, gameId))
+                            if (snapshot.id == imported.snapshotId) { result.latestSnapshotCreated = snapshot.created; break; }
+                    }
                     fetchNext();
                 };
                 // Separate TLS connect timeout from source-side save hashing/lookup time.

@@ -80,9 +80,33 @@ void GameModel::load(const Library &lib, const QList<PeerGame> &peers) {
         launchable.append(available && !g.installPending && !QFileInfo::exists(g.folder + "/.novelty-transfer.json") && QFileInfo(g.folder).isDir() &&
                           (g.executable.isEmpty() || QFileInfo(g.executable).isFile()));
     }
+    // Deduplicate remote games offered by 3+ peers by profile_game_id, preferring an
+    // actively-downloading peer, then an online peer, then one with cover artwork.
+    QHash<QString, int> seenRemote;
+    QList<PeerGame> uniquePeers;
     for (const auto &peer : peers) {
         const auto remoteId = peer.descriptor["profile_game_id"].toString();
         if (installed.contains(remoteId) || linked.contains(peer.peer.fingerprint + ':' + remoteId)) continue;
+        const auto it = seenRemote.constFind(remoteId);
+        if (it == seenRemote.cend()) {
+            seenRemote.insert(remoteId, uniquePeers.size());
+            uniquePeers.append(peer);
+        } else {
+            auto &chosen = uniquePeers[*it];
+            const bool activeMatch = !peerDownload.isEmpty() && peer.id() == peerDownload;
+            const bool chosenActive = !peerDownload.isEmpty() && chosen.id() == peerDownload;
+            const bool better = activeMatch || (!chosenActive && ((peer.online && !chosen.online) ||
+                                (peer.online == chosen.online && !peer.cover.isNull() && chosen.cover.isNull())));
+            if (better) {
+                const auto fallbackCover = chosen.cover;
+                chosen = peer;
+                if (chosen.cover.isNull() && !fallbackCover.isNull()) chosen.cover = fallbackCover;
+            } else if (chosen.cover.isNull() && !peer.cover.isNull()) {
+                chosen.cover = peer.cover;
+            }
+        }
+    }
+    for (const auto &peer : uniquePeers) {
         Game game; game.id = peer.id(); game.name = peer.descriptor["name"].toString();
         game.engine = peer.descriptor["engine"].toString(); game.metadata = peer.descriptor["metadata"].toObject();
         game.folder = "On " + peer.peer.name;
@@ -1096,7 +1120,7 @@ void Window::addGame() {
     markPrimary(submit);
     connect(tabs, &QTabWidget::currentChanged, &dialog, [=](int index) { submit->setText(index == 0 ? "Move to Games" : "Run installer"); error->clear(); });
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QString addedId, importWarning; bool installing = false, movedFolder = false;
+    QString addedId, importWarning; bool installing = false, movedFolder = false, metaTimedOut = false;
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
         try {
             installing = tabs->currentIndex() == 1;
@@ -1118,11 +1142,55 @@ void Window::addGame() {
                 connect(&poll, &QTimer::timeout, &wait, [&] {
                     if (transfer.wait_for(std::chrono::seconds(0)) == std::future_status::ready) wait.quit();
                 });
-                poll.start(40); progress.show(); wait.exec(); progress.close(); importing_ = false;
+                poll.start(40); progress.show(); wait.exec(); poll.stop();
                 const auto result = transfer.get(); addedId = result.game.id; importWarning = result.warning; movedFolder = result.moved;
+                if (result.game.metadata.isEmpty() && !result.game.name.trimmed().isEmpty() && !result.game.installPending) {
+                    progressText->setText("Fetching game info and cover…");
+                    QEventLoop metaWait;
+                    QTimer metaTimeout; metaTimeout.setSingleShot(true);
+                    auto metaDone = std::make_shared<bool>(false);
+                    auto timedOut = std::make_shared<bool>(false);
+                    QPointer<QEventLoop> loopPtr(&metaWait);
+                    const int generation = autoMetadataGeneration_;
+                    connect(&metaTimeout, &QTimer::timeout, &metaWait, [metaDone, timedOut, loopPtr] {
+                        if (*metaDone) return;
+                        *metaDone = true; *timedOut = true;
+                        if (loopPtr) loopPtr->quit();
+                    });
+                    metaTimeout.start(6000);
+                    autoMetadataClient_->search(result.game.name,
+                        [this, generation, addedId, name = result.game.name, metaDone, loopPtr](const QJsonArray &hits, const QString &err) {
+                            if (*metaDone || generation != autoMetadataGeneration_) return;
+                            const auto match = err.isEmpty() ? bestVndbMatch(name, hits) : QString();
+                            if (match.isEmpty()) {
+                                *metaDone = true;
+                                if (loopPtr) loopPtr->quit();
+                                return;
+                            }
+                            autoMetadataClient_->fetch(match,
+                                [this, generation, addedId, metaDone, loopPtr](const QJsonObject &data, const QByteArray &image, const QString &) {
+                                    if (*metaDone || generation != autoMetadataGeneration_) return;
+                                    if (!data.isEmpty() && rootAvailable()) try {
+                                        if (library_->game(addedId).metadata.isEmpty()) {
+                                            library_->setMetadata(addedId, data);
+                                            if (!image.isEmpty()) {
+                                                const auto path = metadataCoverPath(library_->dataRoot(), addedId);
+                                                if (saveMetadataCover(path, image)) invalidateCover(path);
+                                            }
+                                        }
+                                    } catch (const std::exception &) {}
+                                    *metaDone = true;
+                                    if (loopPtr) loopPtr->quit();
+                                });
+                        });
+                    if (!*metaDone) metaWait.exec();
+                    metaTimeout.stop();
+                    metaTimedOut = *timedOut;
+                }
+                progress.close(); importing_ = false;
             }
             dialog.accept();
-        } catch (const std::exception &e) { error->setText(QString::fromUtf8(e.what())); }
+        } catch (const std::exception &e) { importing_ = false; error->setText(QString::fromUtf8(e.what())); }
     });
     if (dialog.exec() != QDialog::Accepted) return;
     search_->clear(); refresh();
@@ -1131,7 +1199,7 @@ void Window::addGame() {
     if (installing) launch(false, {}, {}, true);
     else {
         message(importWarning.isEmpty() ? (movedFolder ? "Game folder moved into Games and scanned." : "Game folder scanned in Games.") : importWarning);
-        queueAutomaticMetadata(addedId);
+        if (metaTimedOut) queueAutomaticMetadata(addedId);
         scanDelay_.start();
         if (library_->game(addedId).executable.isEmpty()) chooseExecutable(addedId);
     }
