@@ -218,8 +218,8 @@ QString manageProton(QWidget *parent, Library &library, GeUpdateManager &updates
     auto add = new QPushButton("Add", external); add->setObjectName("addExternalProtonPath"); add->setProperty("primary", true); row->addWidget(add); externalLayout->addLayout(row);
     auto locations = new QListWidget(external); locations->setObjectName("externalProtonLocations"); externalLayout->addWidget(locations, 1);
     auto extButtons = new QHBoxLayout; extButtons->setSpacing(8);
-    auto unregister = new QPushButton("Remove registration", external); unregister->setObjectName("removeExternalProtonPath"); unregister->setProperty("danger", true);
-    auto externalDefault = new QPushButton("Use selected installation as default", external); externalDefault->setObjectName("defaultExternalProton");
+    auto unregister = new QPushButton("Remove registration", external); unregister->setObjectName("removeExternalProtonPath"); unregister->setProperty("danger", true); unregister->setEnabled(false);
+    auto externalDefault = new QPushButton("Use selected installation as default", external); externalDefault->setObjectName("defaultExternalProton"); externalDefault->setEnabled(false);
     extButtons->addWidget(unregister); extButtons->addWidget(externalDefault); extButtons->addStretch();
     externalLayout->addLayout(extButtons);
     auto versions = new QListWidget(external); versions->setObjectName("externalProtonVersions");
@@ -320,8 +320,12 @@ QString manageProton(QWidget *parent, Library &library, GeUpdateManager &updates
                 const auto state = QFileInfo(root).isDir() ? "registered" : "missing — reconnect or remove registration";
                 auto item = new QListWidgetItem(root + " · " + state, locations); item->setData(Qt::UserRole, root);
             }
+            unregister->setEnabled(locations->currentItem() != nullptr);
+            externalDefault->setEnabled(versions->currentItem() != nullptr);
         } catch (const std::exception &error) { status->setText(QString::fromUtf8(error.what())); }
     };
+    QObject::connect(locations, &QListWidget::itemSelectionChanged, &dialog, [&] { unregister->setEnabled(locations->currentItem() != nullptr); });
+    QObject::connect(versions, &QListWidget::itemSelectionChanged, &dialog, [&] { externalDefault->setEnabled(versions->currentItem() != nullptr); });
     QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
     QObject::connect(automatic, &QCheckBox::toggled, &dialog, [&](bool enabled) {
         try { localStatus.clear(); updates.setAutomaticUpdates(enabled); } catch (const std::exception &error) { localStatus = QString::fromUtf8(error.what()); }

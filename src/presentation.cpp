@@ -360,7 +360,15 @@ void LibraryRowDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
 
-    const bool selected = option.state & QStyle::State_Selected;
+    bool selected = option.state & QStyle::State_Selected;
+    if (!selected) {
+        if (const auto *view = qobject_cast<const QAbstractItemView *>(option.widget)) {
+            if (const auto *sm = view->selectionModel()) {
+                const auto cur = sm->currentIndex();
+                if (cur.isValid() && cur.row() == index.row() && sm->hasSelection()) selected = true;
+            }
+        }
+    }
     const bool hovered = option.state & QStyle::State_MouseOver;
     const QRect r = option.rect;
 

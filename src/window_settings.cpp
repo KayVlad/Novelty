@@ -889,6 +889,8 @@ void Window::recipes() {
         catch (const std::exception &e) { error->setText(QString::fromUtf8(e.what())); }
     });
     connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
-    reload(); remove->setEnabled(false); dialog.exec();
+    remove->setEnabled(false); reload();
+    if (list->count() > 0) list->setCurrentRow(0);
+    dialog.exec();
 }
 } // namespace novelty

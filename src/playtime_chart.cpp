@@ -120,7 +120,7 @@ bool PlaytimeChart::event(QEvent *event) {
     return QWidget::event(event);
 }
 PlaytimeHeatmap::PlaytimeHeatmap(QWidget *parent) : QWidget(parent) {
-    setObjectName("playtimeHeatmap"); setMinimumSize(360, 168);
+    setObjectName("playtimeHeatmap"); setMinimumSize(360, 176);
     setAccessibleName("Foreground playtime activity heatmap over the last year");
 }
 void PlaytimeHeatmap::setDays(const QList<PlaytimeDay> &days) { days_ = days; update(); }
@@ -130,7 +130,7 @@ QRectF PlaytimeHeatmap::cellRect(QDate day) const {
     const auto columns = std::max<qint64>(1, first.daysTo(days_.last().day)/7+1);
     const double step = std::min(15.0, std::max(1.0, (width()-64.0)/columns));
     const auto index = first.daysTo(day);
-    return QRectF(48 + index/7*step, 38 + index%7*14, std::max(1.0, step-2.2), 11.8);
+    return QRectF(48 + index/7*step, 46 + index%7*14, std::max(1.0, step-2.2), 11.8);
 }
 void PlaytimeHeatmap::paintEvent(QPaintEvent *) {
     QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
@@ -140,12 +140,12 @@ void PlaytimeHeatmap::paintEvent(QPaintEvent *) {
 
     QFont titleFont = p.font(); titleFont.setPixelSize(11); titleFont.setWeight(QFont::Bold);
     p.setFont(titleFont); p.setPen(QColor("#84a5c7"));
-    p.drawText(QRect(12, 8, width()-24, 18), Qt::AlignVCenter, "PLAYTIME ACTIVITY · LAST YEAR");
+    p.drawText(QRect(14, 10, width()-28, 18), Qt::AlignVCenter, "PLAYTIME ACTIVITY · LAST YEAR");
 
     QFont smallFont = p.font(); smallFont.setPixelSize(10); smallFont.setWeight(QFont::Normal);
     p.setFont(smallFont); p.setPen(inkMuted);
     for (int row : {0, 2, 4, 6})
-        p.drawText(QRect(6, 36+row*14, 36, 15), Qt::AlignRight|Qt::AlignVCenter, QStringList{"Mon","Tue","Wed","Thu","Fri","Sat","Sun"}[row]);
+        p.drawText(QRect(6, 44+row*14, 36, 15), Qt::AlignRight|Qt::AlignVCenter, QStringList{"Mon","Tue","Wed","Thu","Fri","Sat","Sun"}[row]);
     qint64 maximum = 1; for (const auto &day : days_) maximum = std::max(maximum, day.foregroundMs);
     p.setPen(Qt::NoPen);
     for (const auto &day : days_) {
@@ -159,19 +159,19 @@ void PlaytimeHeatmap::paintEvent(QPaintEvent *) {
         p.drawRoundedRect(rect, 2.2, 2.2);
         if (day.day.day() == 1 && rect.left() < width()-32) {
             p.setPen(inkMuted);
-            p.drawText(QRectF(rect.left(), 23, 36, 14), day.day.toString("MMM"));
+            p.drawText(QRectF(rect.left(), 30, 36, 14), day.day.toString("MMM"));
             p.setPen(Qt::NoPen);
         }
     }
-    p.setPen(inkMuted); p.drawText(QRect(48, 140, 34, 18), Qt::AlignVCenter, "Less");
+    p.setPen(inkMuted); p.drawText(QRect(48, 148, 34, 18), Qt::AlignVCenter, "Less");
     for (int level = 0; level < 5; ++level) {
         QColor color = level ? heatActive : QColor("#172940");
         if (level) color.setAlphaF(.28 + .72 * level / 4.0);
         p.setPen(Qt::NoPen); p.setBrush(color);
-        p.drawRoundedRect(QRectF(83 + level*15, 143, 11.5, 11.5), 2.2, 2.2);
+        p.drawRoundedRect(QRectF(83 + level*15, 151, 11.5, 11.5), 2.2, 2.2);
     }
     p.setPen(inkMuted);
-    p.drawText(QRect(164, 140, width()-176, 18), Qt::AlignVCenter, "More · measured foreground time");
+    p.drawText(QRect(164, 148, width()-176, 18), Qt::AlignVCenter, "More · measured foreground time");
 }
 bool PlaytimeHeatmap::event(QEvent *event) {
     if (event->type() == QEvent::ToolTip) {
@@ -272,15 +272,10 @@ MonthlyPlaytimeChart::MonthlyAxis MonthlyPlaytimeChart::axisScale() const {
     }
     const double hours = double(highest) / hourMs;
     double step = 1.0;
-    if (hours > 200.0) step = 50.0;
-    else if (hours > 100.0) step = 25.0;
-    else if (hours > 60.0) step = 20.0;
-    else if (hours > 40.0) step = 15.0;
-    else if (hours > 24.0) step = 10.0;
-    else if (hours > 16.0) step = 5.0;
-    else if (hours > 12.0) step = 4.0;
-    else if (hours > 8.0) step = 3.0;
-    else if (hours > 4.0) step = 2.0;
+    for (double candidate : {1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 100.0}) {
+        step = candidate;
+        if (candidate * 4.0 >= hours) break;
+    }
     const double maxUnits = std::ceil(hours / (step * 4.0)) * step * 4.0;
     return {std::max(4.0, maxUnits), hourMs, false};
 }
@@ -437,7 +432,7 @@ void MonthlyPlaytimeChart::paintEvent(QPaintEvent *) {
             rows.append({formatPercent(share), "other games", formatTrackedTime(otherMs), QColor("#536c87"), false});
         }
 
-        const double popW = 294.0;
+        const double popW = std::min(316.0, std::max(268.0, width() * 0.44));
         const double headerH = 30.0;
         const double rowH = 24.0;
         const double bodyH = std::max(108.0, 26.0 + rows.size() * rowH + 10.0);

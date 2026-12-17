@@ -450,6 +450,13 @@ HygieneResult runAutomaticHygiene(const QString &libraryRoot) {
     HygieneResult result;
     try {
         Library library(libraryRoot);
+        // Avoid empty maintenance lock contention on clean libraries (matches recoverRemovals/recoverSettingsChanges).
+        const auto precheck = inspectLibraryHygiene(library);
+        const bool hasSafeFiles = !precheck.pendingRecovery && !precheck.activeOperations &&
+                                  (!precheck.orphanedInstallations.isEmpty() || !precheck.orphanedPrefixes.isEmpty() ||
+                                   !findStaleTempPaths(library, 3600, 86400).isEmpty());
+        if (precheck.totalOrphanedDbRows() == 0 && !hasSafeFiles) return result;
+
         QLockFile mutation(library.dataRoot() + "/mutation.lock");
         mutation.setStaleLockTime(0);
         if (!mutation.tryLock()) return result;

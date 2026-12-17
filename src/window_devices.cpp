@@ -26,7 +26,8 @@ void Window::devices() {
     auto layout = new QVBoxLayout(&dialog); layout->setContentsMargins(18, 16, 18, 16); layout->setSpacing(12);
     QVBoxLayout *thisDeviceBody = nullptr;
     layout->addWidget(sectionCard("This device", &dialog, &thisDeviceBody));
-    auto own = new QLabel("This device: " + QSysInfo::machineHostName(), &dialog);
+    auto own = new QLabel(QSysInfo::machineHostName(), &dialog);
+    own->setStyleSheet("font-size: 14px; font-weight: 600; color: #eef5ff;");
     own->setToolTip(ensureDeviceIdentity(*library_).fingerprint);
     own->setWordWrap(true); own->setTextInteractionFlags(Qt::TextSelectableByMouse); thisDeviceBody->addWidget(own);
     auto syncAddress = new QLabel(saveListener_ ?
@@ -39,6 +40,10 @@ void Window::devices() {
     QVBoxLayout *trustedBody = nullptr;
     layout->addWidget(sectionCard("Trusted devices", &dialog, &trustedBody), 1);
     auto list = new QListWidget(&dialog); list->setObjectName("trustedDevices"); trustedBody->addWidget(list, 1);
+    auto emptyHint = new QLabel("No paired devices yet. Click Pair device… to connect a nearby Steam Deck or PC on your LAN.", &dialog);
+    emptyHint->setProperty("muted", true); emptyHint->setWordWrap(true);
+    emptyHint->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    trustedBody->addWidget(emptyHint, 1);
     auto render = [&] {
         list->clear();
         for (const auto &peer : trustedPeers(*library_)) {
@@ -47,6 +52,9 @@ void Window::devices() {
             item->setData(Qt::UserRole, peer.fingerprint);
             item->setToolTip(peer.fingerprint);
         }
+        const bool hasPeers = list->count() > 0;
+        list->setVisible(hasPeers);
+        emptyHint->setVisible(!hasPeers);
     };
     try { render(); } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); return; }
     auto actions = new QHBoxLayout; actions->setSpacing(8);

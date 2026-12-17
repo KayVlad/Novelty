@@ -1403,18 +1403,16 @@ private:
         diagnosticsLayout->setSpacing(10);
 
         const auto last = readJson(lib().gamePath(g_.id, "status.json"));
-        error_ = new QLabel(last["message"].toString(), this);
+        error_ = new QLabel(this);
         error_->setObjectName("manageError");
         error_->setWordWrap(true);
         error_->setTextFormat(Qt::PlainText);
         error_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         error_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        error_->setStyleSheet("color: #edb2b2; padding: 6px;");
         errorPanel_ = manageScroll(error_, diagnosticsTab);
         errorPanel_->setMaximumHeight(96);
-        errorPanel_->setMinimumHeight(56);
-        errorPanel_->setVisible(!error_->text().isEmpty());
         diagnosticsLayout->addWidget(errorPanel_);
+        updateDiagnosticBanner(last);
 
         auto *technicalToggle = new QToolButton(diagnosticsTab);
         technicalToggle->setObjectName("diagnosticDetailsToggle");
@@ -1902,11 +1900,34 @@ private:
                 }
             }
             const auto status = readJson(lib().gamePath(g_.id, "status.json"));
-            error_->setText(status["message"].toString());
-            errorPanel_->setVisible(!error_->text().isEmpty());
+            updateDiagnosticBanner(status);
         } catch (const std::exception &e) {
             editingStatus_->setText(QString::fromUtf8(e.what()));
             editingStatus_->show();
+        }
+    }
+
+    void updateDiagnosticBanner(const QJsonObject &status) {
+        const auto msg = status["message"].toString();
+        const auto state = status["state"].toString();
+        error_->setText(msg);
+        const bool isError = state == "Needs attention" || state == "Save needs attention" ||
+                             state == "Save conflict" || state == "Recovery required";
+        const bool isWarn = state == "Interrupted" || state == "Sync pending";
+        if (isError) {
+            error_->setStyleSheet("background: #2c1922; border: 1px solid #7d424d; border-left: 3px solid #e99494; "
+                                  "border-radius: 6px; padding: 8px 10px; color: #f6b8bc;");
+        } else if (isWarn) {
+            error_->setStyleSheet("background: #262118; border: 1px solid #59492a; border-left: 3px solid #dfb676; "
+                                  "border-radius: 6px; padding: 8px 10px; color: #ebd09d;");
+        } else {
+            error_->setStyleSheet("background: #10243b; border: 1px solid #26486d; border-left: 3px solid #62a4dc; "
+                                  "border-radius: 6px; padding: 8px 10px; color: #c9def3;");
+        }
+        errorPanel_->setVisible(!msg.isEmpty());
+        if (!msg.isEmpty()) {
+            const int h = std::clamp(error_->sizeHint().height() + 4, 38, 96);
+            errorPanel_->setFixedHeight(h);
         }
     }
 
@@ -2056,9 +2077,12 @@ void Window::relinkGame() {
     form->addRow("New game folder", pathField(folder, &dialog, true, "Locate this game's folder"));
     form->addRow("Executable", pathField(exe, &dialog, false, "Choose this game's executable"));
     form->addRow("Working directory", pathField(cwd, &dialog, true, "Choose working directory")); relinkCardBody->addLayout(form);
+    QVBoxLayout *previewCardBody = nullptr;
+    layout->addWidget(sectionCard("Summary", &dialog, &previewCardBody), 1);
     auto preview = new QLabel(&dialog); preview->setTextFormat(Qt::PlainText); preview->setWordWrap(true);
-    preview->setStyleSheet("background: #0f1e33; border: 1px solid #203550; border-radius: 7px; padding: 10px 12px; color: #b8cbe0;");
-    layout->addWidget(preview, 1);
+    preview->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    preview->setStyleSheet("color: #b8cbe0; padding: 2px 0;");
+    previewCardBody->addWidget(preview, 1);
     auto buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog); layout->addWidget(buttons);
     auto apply = buttons->button(QDialogButtonBox::Save); apply->setText("Relink"); apply->setObjectName("applyRelink"); markPrimary(apply);
     std::optional<RelinkPlan> plan;

@@ -155,14 +155,13 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
     auto heatmap = new PlaytimeHeatmap(gameTab);
     gameLayout->addWidget(heatmap);
 
-    auto recentHeading = new QLabel("RECENT SESSIONS", gameTab);
-    recentHeading->setProperty("sectionHeading", true);
-    gameLayout->addWidget(recentHeading);
-
-    auto history = new QListWidget(gameTab);
+    QVBoxLayout *recentCardBody = nullptr;
+    auto recentCard = sectionCard("Recent sessions", gameTab, &recentCardBody);
+    auto history = new QListWidget(recentCard);
     history->setObjectName("statisticsHistory");
     history->setMinimumHeight(110);
-    gameLayout->addWidget(history);
+    recentCardBody->addWidget(history);
+    gameLayout->addWidget(recentCard);
 
     // --- Tab 2: All Games Combined Stats + Monthly Replay Chart ---
     auto allTab = new QWidget(&dialog);
@@ -255,7 +254,7 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
             for (auto *lbl : {statisticsTotal, statisticsFirst, statisticsLast, statisticsCount}) lbl->setText("—");
             statisticsNotice->setText("No recorded sessions.");
             statisticsNotice->show();
-            chart->hide(); heatmap->hide(); recentHeading->hide(); history->hide();
+            chart->hide(); heatmap->hide(); recentCard->hide();
             return;
         }
         const auto &g = gamesById[id];
@@ -293,7 +292,7 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
             statisticsNotice->setToolTip(hint);
             chart->setVisible(hasSessions && !unmeasured);
             heatmap->setVisible(hasSessions && !unmeasured);
-            recentHeading->setVisible(hasSessions);
+            recentCard->setVisible(hasSessions);
             history->setVisible(hasSessions);
             chart->setDays(stats.days);
             heatmap->setDays(stats.heatmap);
@@ -309,7 +308,7 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
         } catch (const std::exception &error) {
             statisticsTotal->setText("Unavailable");
             statisticsTotal->setToolTip(QString::fromUtf8(error.what()));
-            chart->hide(); heatmap->hide(); recentHeading->hide(); history->hide();
+            chart->hide(); heatmap->hide(); recentCard->hide();
             statisticsNotice->setText("Activity could not be loaded.");
             statisticsNotice->setToolTip(QString::fromUtf8(error.what()));
             statisticsNotice->show();

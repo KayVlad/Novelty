@@ -252,6 +252,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     });
     connect(listButton, &QToolButton::clicked, this, [this] {
         views_->setCurrentIndex(1);
+        if (table_->currentIndex().isValid()) table_->selectRow(table_->currentIndex().row());
         try { setAppSetting("libraryView", "list"); } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }
     });
 
