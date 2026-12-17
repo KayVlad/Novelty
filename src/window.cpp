@@ -2,6 +2,7 @@
 #include "hook_session.h"
 #include "download_progress.h"
 #include "playtime.h"
+#include "hygiene.h"
 #include "runtime.h"
 #include "library_setup.h"
 #include "window_internal.h"
@@ -1004,6 +1005,8 @@ void Window::scan() {
         recovered.append(recoverSaveRestores(worker)); recovered.append(recoverPeerSaveTransfers(worker));
         recovered.append(recoverSaveObservations(worker));
         recovered.append(recoverPendingSaveSnapshots(worker));
+        const auto hygiene = runAutomaticHygiene(root);
+        if (hygiene.changed()) recovered.append(hygiene.summary());
         auto found = scanDiscovery(root, known); found.recoveryMessages = recovered; return found;
     });
     scanButton_->setEnabled(false); message("Checking for new games…"); scanPoll_.start();

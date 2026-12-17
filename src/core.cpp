@@ -1,5 +1,6 @@
 #include "playtime.h"
 #include "core.h"
+#include "hygiene.h"
 #include "setup.h"
 #include "runtime.h"
 #include "saves.h"
@@ -514,6 +515,7 @@ void Library::rebaseMovedLibrary() {
         for (const auto &id : discarded) {
             QSqlQuery remove(db_); remove.prepare("DELETE FROM games WHERE id=?");
             remove.addBindValue(id); check(remove);
+            purgeGamePlaytime(db_, id);
         }
         for (const auto &g : updated) {
             if (discarded.contains(g.id)) continue;
@@ -528,6 +530,12 @@ void Library::rebaseMovedLibrary() {
         sql(db_, "DELETE FROM settings WHERE key='library_root'");
         if (!db_.commit()) fail(db_.lastError().text());
     } catch (...) { db_.rollback(); throw; }
+    for (const auto &id : discarded) {
+        const auto instDir = QFileInfo(gamePath(id, "launch.lock")).absolutePath();
+        if (QFileInfo(instDir).isDir() && !QFileInfo(instDir).isSymLink()) QDir(instDir).removeRecursively();
+        const auto prefDir = prefix(id);
+        if (QFileInfo(prefDir).isDir() && !QFileInfo(prefDir).isSymLink()) QDir(prefDir).removeRecursively();
+    }
 }
 QList<Game> Library::games() const {
     QList<Game> out; QSqlQuery q(db_);
@@ -716,6 +724,7 @@ void Library::relink(const RelinkPlan &plan) {
             if (duplicate.json() != plan.duplicateConfig || !unusedInstallation(*this, duplicate, true))
                 fail("The discovered duplicate was configured or prepared. Its data has been kept; review the destination again.");
             QSqlQuery remove(db_); remove.prepare("DELETE FROM games WHERE id=?"); remove.addBindValue(plan.duplicateId); check(remove);
+            purgeGamePlaytime(db_, plan.duplicateId);
         }
         store(g);
         const auto previousName = QFileInfo(plan.original.folder).fileName();
@@ -732,7 +741,14 @@ void Library::relink(const RelinkPlan &plan) {
         throw;
     }
     QFile::remove(gamePath(id, "settings-change.json"));
-    if (duplicateLock) { duplicateLock->unlock(); QDir().rmdir(duplicateDirectory); }
+    if (duplicateLock) {
+        duplicateLock->unlock();
+        if (QFileInfo(duplicateDirectory).isDir() && !QFileInfo(duplicateDirectory).isSymLink())
+            QDir(duplicateDirectory).removeRecursively();
+        const auto dupPrefix = prefix(plan.duplicateId);
+        if (QFileInfo(dupPrefix).isDir() && !QFileInfo(dupPrefix).isSymLink())
+            QDir(dupPrefix).removeRecursively();
+    }
 }
 int Library::reconcileFolders(const DiscoverySnapshot &snapshot) {
     auto existing = games(); int moved = 0;

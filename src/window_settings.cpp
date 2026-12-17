@@ -1,6 +1,8 @@
 #include "hook_session.h"
+#include "hygiene.h"
 #include "window_internal.h"
 #include "library_setup.h"
+#include <QtCore/qlocale.h>
 #include <QtGui/qfontdatabase.h>
 
 namespace novelty {
@@ -10,6 +12,219 @@ struct SettingsFlagGuard {
     explicit SettingsFlagGuard(bool &value) : flag(value) { flag = true; }
     ~SettingsFlagGuard() { flag = false; }
 };
+QString formatDiskSize(qint64 bytes) {
+    if (bytes <= 0) return "0 B";
+    return QLocale().formattedDataSize(bytes, 1, QLocale::DataSizeTraditionalFormat);
+}
+bool openLibraryHygieneDialog(QWidget *parent, Library &library) {
+    QDialog dialog(parent);
+    dialog.setObjectName("libraryHygieneDialog");
+    dialog.setWindowTitle("Library maintenance & cleanup");
+    dialog.resize(680, 560);
+    dialog.setMinimumSize(560, 440);
+    dialog.setStyleSheet(R"(
+        QLabel#hygieneSummary { background: #10243b; border: 1px solid #26486d; border-left: 3px solid #62a4dc; border-radius: 6px; padding: 9px 12px; color: #c9def3; font-size: 12.5px; }
+        QLabel#hygieneStatus { background: #0c1829; border: 1px solid #213652; border-radius: 6px; padding: 8px 11px; color: #b7cce3; font-size: 12.5px; }
+    )");
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(18, 16, 18, 16);
+    layout->setSpacing(12);
+
+    auto *summary = new QLabel(&dialog);
+    summary->setObjectName("hygieneSummary");
+    summary->setTextFormat(Qt::PlainText);
+    summary->setWordWrap(true);
+    layout->addWidget(summary);
+
+    QVBoxLayout *safeCardBody = nullptr;
+    layout->addWidget(sectionCard("Database & internal storage", &dialog, &safeCardBody));
+    auto *cleanDb = new QCheckBox(&dialog); cleanDb->setObjectName("hygieneCleanDb");
+    auto *cleanFiles = new QCheckBox(&dialog); cleanFiles->setObjectName("hygieneCleanFiles");
+    auto *cleanProton = new QCheckBox(&dialog); cleanProton->setObjectName("hygieneCleanProton");
+    auto *vacuumDb = new QCheckBox(&dialog); vacuumDb->setObjectName("hygieneVacuumDb");
+    safeCardBody->addWidget(cleanDb);
+    safeCardBody->addWidget(cleanFiles);
+    safeCardBody->addWidget(cleanProton);
+    safeCardBody->addWidget(vacuumDb);
+
+    QVBoxLayout *missingCardBody = nullptr;
+    layout->addWidget(sectionCard("Missing game folders", &dialog, &missingCardBody), 1);
+    auto *missingNote = new QLabel(
+        "Games whose folder no longer exists on disk are kept in case a drive is disconnected or a folder was renamed. "
+        "Check any game you deleted externally to remove its library entry, playtime history, prefix, and local saves.", &dialog);
+    missingNote->setProperty("muted", true);
+    missingNote->setWordWrap(true);
+    missingCardBody->addWidget(missingNote);
+
+    auto *missingList = new QListWidget(&dialog);
+    missingList->setObjectName("hygieneMissingList");
+    missingList->setMinimumHeight(110);
+    missingCardBody->addWidget(missingList, 1);
+
+    auto *missingEmpty = new QLabel("All registered game folders are present on disk.", &dialog);
+    missingEmpty->setObjectName("hygieneMissingEmpty");
+    missingEmpty->setProperty("muted", true);
+    missingCardBody->addWidget(missingEmpty);
+
+    auto *status = new QLabel(&dialog);
+    status->setObjectName("hygieneStatus");
+    status->setTextFormat(Qt::PlainText);
+    status->setWordWrap(true);
+    status->hide();
+    layout->addWidget(status);
+
+    auto *actions = new QHBoxLayout;
+    actions->setSpacing(8);
+    auto *rescanBtn = new QPushButton("Re-check", &dialog); rescanBtn->setObjectName("hygieneRefresh");
+    auto *runBtn = new QPushButton("Clean up selected", &dialog); runBtn->setObjectName("hygieneRun"); markPrimary(runBtn);
+    auto *closeBtn = new QPushButton("Close", &dialog); closeBtn->setObjectName("hygieneClose");
+    actions->addWidget(rescanBtn);
+    actions->addStretch();
+    actions->addWidget(runBtn);
+    actions->addWidget(closeBtn);
+    layout->addLayout(actions);
+
+    bool anyChanged = false;
+    HygieneReport current;
+
+    auto updateRunEnabled = [&] {
+        bool missingSelected = false;
+        for (int i = 0; i < missingList->count(); ++i)
+            if (missingList->item(i)->checkState() == Qt::Checked) { missingSelected = true; break; }
+        const bool anything =
+            (cleanDb->isEnabled() && cleanDb->isChecked()) ||
+            (cleanFiles->isEnabled() && cleanFiles->isChecked()) ||
+            (cleanProton->isEnabled() && cleanProton->isChecked()) ||
+            (vacuumDb->isEnabled() && vacuumDb->isChecked()) ||
+            missingSelected;
+        runBtn->setEnabled(anything);
+    };
+
+    auto reload = [&] {
+        current = inspectLibraryHygiene(library);
+        QString summaryText = QString("Library database: %1").arg(formatDiskSize(current.databaseBytes));
+        if (current.reclaimableDbBytes > 0)
+            summaryText += QString(" (%1 reclaimable)").arg(formatDiskSize(current.reclaimableDbBytes));
+        if (current.hasSafeTrash())
+            summaryText += QString(" · %1 orphaned DB %2, %3 leftover %4.")
+                .arg(current.totalOrphanedDbRows()).arg(current.totalOrphanedDbRows() == 1 ? "row" : "rows")
+                .arg(current.totalOrphanedPaths()).arg(current.totalOrphanedPaths() == 1 ? "folder/file" : "folders/files");
+        else
+            summaryText += " · No orphaned database rows or leftover internal folders detected.";
+        if (current.pendingRecovery)
+            summaryText += "\nPending recovery tasks exist — use Rescan first before cleaning orphaned folders.";
+        if (current.activeOperations)
+            summaryText += "\nA game is currently active — folder cleanup and database compaction are paused.";
+        summary->setText(summaryText);
+
+        const int dbRows = current.totalOrphanedDbRows();
+        cleanDb->setText(dbRows > 0
+            ? QString("Orphaned playtime records — %1 %2 across %3 removed %4")
+                .arg(dbRows).arg(dbRows == 1 ? "row" : "rows")
+                .arg(std::max<int>(1, current.orphanedGameIds.size()))
+                .arg(current.orphanedGameIds.size() == 1 ? "ID" : "IDs")
+            : "Orphaned playtime records — none found");
+        cleanDb->setEnabled(dbRows > 0);
+        cleanDb->setChecked(dbRows > 0);
+
+        const int fileCount = current.totalOrphanedPaths();
+        const bool filesSafe = !current.pendingRecovery && !current.activeOperations;
+        cleanFiles->setText(fileCount > 0
+            ? QString("Orphaned internal folders & temp files — %1 %2 (%3)")
+                .arg(fileCount).arg(fileCount == 1 ? "item" : "items")
+                .arg(formatDiskSize(current.totalOrphanedBytes()))
+            : "Orphaned internal folders & temp files — none found");
+        cleanFiles->setEnabled(fileCount > 0 && filesSafe);
+        cleanFiles->setChecked(fileCount > 0 && filesSafe);
+
+        const int protonCount = current.unusedProtonVersions.size();
+        cleanProton->setText(protonCount > 0
+            ? QString("Unused managed GE-Proton — %1 (%2)")
+                .arg(current.unusedProtonVersions.join(", "), formatDiskSize(current.unusedProtonBytes))
+            : "Unused managed GE-Proton — none found");
+        cleanProton->setEnabled(protonCount > 0 && !current.activeOperations);
+        cleanProton->setChecked(protonCount > 0 && !current.activeOperations);
+
+        vacuumDb->setText(current.reclaimableDbBytes > 0
+            ? QString("Verify integrity && compact database (VACUUM, ~%1 reclaimable)").arg(formatDiskSize(current.reclaimableDbBytes))
+            : "Verify integrity && compact database (VACUUM)");
+        vacuumDb->setEnabled(!current.activeOperations);
+        vacuumDb->setChecked(!current.activeOperations);
+
+        missingList->clear();
+        for (const auto &entry : current.missingGames) {
+            const qint64 localBytes = entry.prefixBytes + entry.stateBytes;
+            QString detail = entry.name + "  —  ";
+            QStringList bits;
+            if (entry.sessions > 0) bits.append(QString("%1 %2").arg(entry.sessions).arg(entry.sessions == 1 ? "session" : "sessions"));
+            if (localBytes > 0) bits.append(formatDiskSize(localBytes) + " local data");
+            if (bits.isEmpty()) bits.append("entry only");
+            detail += bits.join(" · ");
+            if (!entry.removalIssue.isEmpty()) detail += " (blocked)";
+            auto *item = new QListWidgetItem(detail, missingList);
+            item->setData(Qt::UserRole, entry.id);
+            item->setData(Qt::UserRole + 1, entry.name);
+            item->setToolTip(entry.removalIssue.isEmpty() ? ("Missing folder:\n" + entry.folder) : entry.removalIssue);
+            if (entry.removalIssue.isEmpty()) {
+                item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+                item->setCheckState(Qt::Unchecked);
+            } else {
+                item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
+            }
+        }
+        missingList->setVisible(!current.missingGames.isEmpty());
+        missingEmpty->setVisible(current.missingGames.isEmpty());
+        updateRunEnabled();
+    };
+
+    for (auto *box : {cleanDb, cleanFiles, cleanProton, vacuumDb})
+        QObject::connect(box, &QCheckBox::toggled, &dialog, updateRunEnabled);
+    QObject::connect(missingList, &QListWidget::itemChanged, &dialog, updateRunEnabled);
+    QObject::connect(rescanBtn, &QPushButton::clicked, &dialog, [&] { status->hide(); reload(); });
+    QObject::connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+    QObject::connect(runBtn, &QPushButton::clicked, &dialog, [&] {
+        HygieneOptions opts;
+        opts.cleanOrphanedDb = cleanDb->isEnabled() && cleanDb->isChecked();
+        opts.cleanOrphanedFiles = cleanFiles->isEnabled() && cleanFiles->isChecked();
+        opts.cleanUnusedProton = cleanProton->isEnabled() && cleanProton->isChecked();
+        opts.vacuumDatabase = vacuumDb->isEnabled() && vacuumDb->isChecked();
+        QStringList missingNames;
+        for (int i = 0; i < missingList->count(); ++i) {
+            auto *item = missingList->item(i);
+            if (item->checkState() == Qt::Checked) {
+                opts.removeMissingGameIds.append(item->data(Qt::UserRole).toString());
+                missingNames.append(item->data(Qt::UserRole + 1).toString());
+            }
+        }
+        if (!opts.removeMissingGameIds.isEmpty()) {
+            QMessageBox confirm(&dialog);
+            confirm.setObjectName("hygieneConfirmMissing");
+            confirm.setWindowTitle("Remove missing-folder games?");
+            confirm.setIcon(QMessageBox::Warning);
+            confirm.setTextFormat(Qt::PlainText);
+            confirm.setText(QString("Permanently remove %1 missing-folder %2?")
+                .arg(missingNames.size()).arg(missingNames.size() == 1 ? "game" : "games"));
+            confirm.setInformativeText("This removes the library entry, Novelty prefix (including local saves), playtime history, settings and logs for:\n\n• " +
+                missingNames.join("\n• "));
+            confirm.setStandardButtons(QMessageBox::Yes | QMessageBox::Cancel);
+            confirm.setDefaultButton(QMessageBox::Cancel);
+            if (confirm.exec() != QMessageBox::Yes) return;
+        }
+        runBtn->setEnabled(false);
+        const auto res = runManualHygiene(library.root(), opts);
+        for (const auto &id : opts.removeMissingGameIds) invalidateCover(metadataCoverPath(library.dataRoot(), id));
+        if (res.changed()) anyChanged = true;
+        QString msg = res.summary();
+        if (!res.warnings.isEmpty()) msg += "\n" + res.warnings.join("\n");
+        status->setText(msg);
+        status->show();
+        reload();
+    });
+
+    reload();
+    dialog.exec();
+    return anyChanged;
+}
 }
 void Window::settings() {
     if (rootPath_.isEmpty()) { firstRunSetup(); return; }
@@ -51,9 +266,13 @@ void Window::settings() {
     libraryForm->addRow("Games folder", folderRow);
     auto defaultRecipe = new QComboBox(&dialog); defaultRecipe->setObjectName("defaultRecipe");
     defaultRecipe->setToolTip("Applied automatically to newly added games."); libraryForm->addRow("Default recipe", defaultRecipe);
+    auto libraryActions = new QHBoxLayout; libraryActions->setSpacing(8);
     auto editRecipes = new QPushButton("Edit recipes…", &dialog); editRecipes->setObjectName("editRecipes");
-    libraryForm->addRow(QString(), editRecipes); editRecipes->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     editRecipes->setToolTip("Recipe edits are saved separately from Settings.");
+    auto cleanLibrary = new QPushButton("Clean up library…", &dialog); cleanLibrary->setObjectName("libraryHygieneButton");
+    cleanLibrary->setToolTip("Inspect and remove orphaned database rows, leftover folders, unused GE-Proton builds, or missing-folder games, and compact library.sqlite.");
+    libraryActions->addWidget(editRecipes); libraryActions->addWidget(cleanLibrary); libraryActions->addStretch();
+    libraryForm->addRow(QString(), libraryActions);
     auto libraryHint = new QLabel(&dialog); libraryHint->setObjectName("settingsLibraryHint"); libraryHint->setWordWrap(true);
     libraryPage->addWidget(libraryHint); libraryPage->addStretch();
 
@@ -291,7 +510,7 @@ void Window::settings() {
     };
     const auto updateActions = [&] {
         const bool active = selected && library_ && selectedRoot == library_->root() && rootAvailable();
-        for (auto button : {editRecipes, devicesButton, protonManager, getUmu, migrate}) button->setEnabled(active);
+        for (auto button : {editRecipes, cleanLibrary, devicesButton, protonManager, getUmu, migrate}) button->setEnabled(active);
         exportLibrary->setEnabled(selected != nullptr); importLibrary->setEnabled(selected != nullptr);
         migrate->setVisible(selected && !selected->managedRuntimeStorage());
         libraryHint->setText(active ? QString() : selectedRoot == rootPath_ && !selected ?
@@ -455,6 +674,10 @@ void Window::settings() {
         try { for (const auto &item : loadRecipes(selectedRoot)) if (item.tier == "general") defaultRecipe->addItem(item.name, item.id); }
         catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); }
         defaultRecipe->setCurrentIndex(defaultRecipe->findData(chosen));
+    });
+    connect(cleanLibrary, &QPushButton::clicked, &dialog, [&] {
+        try { if (!activeOperation()) return; } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); return; }
+        if (openLibraryHygieneDialog(&dialog, *library_)) refresh();
     });
     connect(devicesButton, &QPushButton::clicked, &dialog, [&] {
         try { if (activeOperation()) devices(); } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); }

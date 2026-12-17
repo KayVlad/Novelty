@@ -1,4 +1,5 @@
 #include "core.h"
+#include "hygiene.h"
 #include "runner_fixture.h"
 #include "app_settings.h"
 #include "setup.h"
@@ -1911,6 +1912,145 @@ void testRelinking(const QString &base, const QString &runner, const QString &fa
     rejects([&] { lib.planRelink(id, destination); }, "Steam shortcut paths not silently relinked");
 }
 }
+void testDatabaseHygiene(const QString &base) {
+    const auto root = base + "/Hygiene";
+    touch(root + "/KeepGame/game.exe");
+    touch(root + "/DeleteGame/game.exe");
+    touch(root + "/DeletedFolderGame/game.exe");
+    const auto runner = base + "/hygiene-runner";
+    touch(runner + "/proton");
+    Library lib(root);
+    lib.import(discover(root), runner);
+    Game keep, delGame, missingGame;
+    for (const auto &g : lib.games()) {
+        if (g.name == "KeepGame") keep = g;
+        else if (g.name == "DeleteGame") delGame = g;
+        else if (g.name == "DeletedFolderGame") missingGame = g;
+    }
+    require(!keep.id.isEmpty() && !delGame.id.isEmpty() && !missingGame.id.isEmpty(), "hygiene fixture games imported");
+
+    // Seed valid + orphaned playtime rows (including legacy numeric IDs) and child focus rows.
+    const auto conn = QUuid::createUuid().toString();
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+        db.setDatabaseName(lib.dataRoot() + "/library.sqlite");
+        require(db.open(), "open hygiene fixture db");
+        QSqlQuery q(db);
+        require(q.exec("CREATE TABLE IF NOT EXISTS play_sessions (session_id TEXT PRIMARY KEY, game_id TEXT NOT NULL, "
+                       "started_utc TEXT NOT NULL, elapsed_ms INTEGER NOT NULL, ended_utc TEXT, state TEXT NOT NULL, "
+                       "checkpoint_utc TEXT NOT NULL, start_monotonic_ms INTEGER NOT NULL, boot_id TEXT NOT NULL, "
+                       "owner_pid INTEGER NOT NULL, owner_start_ticks TEXT NOT NULL)"), "create play_sessions");
+        require(q.exec("CREATE TABLE IF NOT EXISTS play_focus (session_id TEXT PRIMARY KEY, foreground_ms INTEGER NOT NULL, "
+                       "observed_ms INTEGER NOT NULL, status TEXT NOT NULL)"), "create play_focus");
+        require(q.exec("CREATE TABLE IF NOT EXISTS play_focus_days (session_id TEXT NOT NULL, local_day TEXT NOT NULL, "
+                       "elapsed_ms INTEGER NOT NULL, PRIMARY KEY(session_id, local_day))"), "create play_focus_days");
+        auto insertSession = [&](const QString &sid, const QString &gid) {
+            q.prepare("INSERT INTO play_sessions VALUES(?,?, '2026-08-10T10:00:00.000Z', 3600000, '2026-08-10T11:00:00.000Z', "
+                      "'completed', '2026-08-10T11:00:00.000Z', 0, 'old-boot', 1, '1')");
+            q.addBindValue(sid); q.addBindValue(gid); require(q.exec(), "insert session");
+            q.prepare("INSERT INTO play_focus VALUES(?, 3600000, 3600000, 'ok')");
+            q.addBindValue(sid); require(q.exec(), "insert focus");
+            q.prepare("INSERT INTO play_focus_days VALUES(?, '2026-08-10', 3600000)");
+            q.addBindValue(sid); require(q.exec(), "insert focus day");
+        };
+        insertSession("s-keep", keep.id);
+        insertSession("s-del", delGame.id);
+        insertSession("s-missing", missingGame.id);
+        insertSession("s-orphan-num", "12345678");
+        insertSession("s-orphan-uuid", QUuid::createUuid().toString(QUuid::WithoutBraces));
+        // Dangling focus rows with no parent play_sessions row.
+        require(q.exec("INSERT INTO play_focus VALUES('s-dangling', 1000, 1000, 'ok')"), "insert dangling focus");
+        require(q.exec("INSERT INTO play_focus_days VALUES('s-dangling', '2026-08-10', 1000)"), "insert dangling focus day");
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(conn);
+
+    // 1. Delete game must purge its playtime rows + focus + focus_days while preserving others.
+    touch(lib.prefix(delGame.id) + "/save.dat", "del-prefix");
+    lib.remove(lib.planRemoval(delGame.id));
+    auto countRows = [&](const QString &sqlText) {
+        int n = -1;
+        const auto c = QUuid::createUuid().toString();
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", c);
+            db.setDatabaseName(lib.dataRoot() + "/library.sqlite");
+            require(db.open(), "open db for count");
+            QSqlQuery q(db); require(q.exec(sqlText) && q.next(), "count query");
+            n = q.value(0).toInt();
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(c);
+        return n;
+    };
+    require(countRows("SELECT COUNT(*) FROM play_sessions WHERE session_id='s-del'") == 0, "removeGame purges play_sessions");
+    require(countRows("SELECT COUNT(*) FROM play_focus WHERE session_id='s-del'") == 0, "removeGame purges play_focus");
+    require(countRows("SELECT COUNT(*) FROM play_focus_days WHERE session_id='s-del'") == 0, "removeGame purges play_focus_days");
+    require(countRows("SELECT COUNT(*) FROM play_sessions WHERE session_id='s-keep'") == 1, "removeGame preserves other games' sessions");
+
+    // 2. Simulate externally deleted folder + orphaned prefix/installations dirs.
+    touch(lib.prefix(missingGame.id) + "/drive_c/save.dat", "missing-prefix-data");
+    require(QDir(missingGame.folder).removeRecursively(), "externally delete folder");
+    const auto orphanId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    touch(lib.dataRoot() + "/installations/" + orphanId + "/status.json", "{}");
+    touch(lib.dataRoot() + "/prefixes/" + orphanId + "/drive_c/trash.bin", "trash");
+    touch(lib.dataRoot() + "/installations/999888/status.json", "{}");
+    touch(lib.prefix(keep.id) + "/drive_c/keep.dat", "keep");
+
+    const auto report = inspectLibraryHygiene(lib);
+    require(report.orphanedSessions == 2, "inspect finds orphaned numeric & uuid play_sessions");
+    require(report.orphanedFocusRows == 3, "inspect finds orphaned + dangling play_focus rows");
+    require(report.orphanedFocusDayRows == 3, "inspect finds orphaned + dangling play_focus_days rows");
+    require(report.orphanedInstallations.size() == 2, "inspect finds orphaned installations dirs");
+    require(report.orphanedPrefixes.size() == 1, "inspect finds orphaned prefix dir");
+    require(report.missingGames.size() == 1 && report.missingGames.first().id == missingGame.id &&
+            report.missingGames.first().sessions == 1 && report.missingGames.first().prefixBytes > 0,
+            "inspect reports externally deleted game folder with stats");
+
+    // 3. Automatic hygiene purges orphans but NEVER silently deletes missing-folder games or valid game data.
+    const auto autoRes = runAutomaticHygiene(root);
+    require(autoRes.purgedSessions == 2 && autoRes.purgedFocusRows == 3 && autoRes.purgedFocusDayRows == 3,
+            "automatic hygiene purges orphaned DB rows");
+    require(autoRes.removedInstallations == 2 && autoRes.removedPrefixes == 1,
+            "automatic hygiene removes orphaned internal dirs");
+    require(QFileInfo::exists(lib.prefix(keep.id) + "/drive_c/keep.dat"), "automatic hygiene preserves active game prefix");
+    require(lib.games().size() == 2 && QFileInfo::exists(lib.prefix(missingGame.id) + "/drive_c/save.dat"),
+            "automatic hygiene never silently deletes missing-folder games");
+    require(countRows("SELECT COUNT(*) FROM play_sessions") == 2, "only active + missing game sessions remain after auto hygiene");
+
+    // 4. Manual hygiene removes user-selected missing-folder game and compacts database via VACUUM.
+    HygieneOptions opts;
+    opts.cleanOrphanedDb = true;
+    opts.cleanOrphanedFiles = true;
+    opts.vacuumDatabase = true;
+    opts.removeMissingGameIds = {missingGame.id};
+    const auto manualRes = runManualHygiene(root, opts);
+    require(manualRes.removedMissingGames.size() == 1 && manualRes.removedMissingGames.first() == "DeletedFolderGame",
+            "manual hygiene removes selected missing-folder game");
+    require(manualRes.vacuumed && manualRes.integrityOk, "manual hygiene checks integrity and vacuums DB");
+    require(lib.games().size() == 1 && lib.games().first().id == keep.id, "only KeepGame remains in library");
+    require(!QFileInfo::exists(lib.prefix(missingGame.id)), "missing-folder game prefix removed");
+    require(countRows("SELECT COUNT(*) FROM play_sessions") == 1, "missing-folder game playtime removed");
+
+    // 5. Pending removals record protects orphaned-looking dirs/sessions from automatic hygiene.
+    const auto protectedId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    touch(lib.dataRoot() + "/prefixes/" + protectedId + "/staged.bin", "keep-during-recovery");
+    {
+        const auto c = QUuid::createUuid().toString();
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", c);
+            db.setDatabaseName(lib.dataRoot() + "/library.sqlite");
+            require(db.open(), "open db for recovery guard test");
+            QSqlQuery q(db);
+            q.prepare("INSERT INTO removals VALUES(?, 'committed', '{}')");
+            q.addBindValue(protectedId); require(q.exec(), "insert pending removal");
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(c);
+    }
+    const auto guardedRes = runAutomaticHygiene(root);
+    require(guardedRes.removedPrefixes == 0 && QFileInfo::exists(lib.dataRoot() + "/prefixes/" + protectedId + "/staged.bin"),
+            "automatic hygiene never deletes dirs while removals recovery is pending");
+}
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     try {
@@ -2051,6 +2191,7 @@ int main(int argc, char **argv) {
         testLanGameManifest();
         testEditableRecipes(temp.path());
         testLegacyRuntimeMigration(temp.path());
+        testDatabaseHygiene(temp.path());
         std::printf("PASS: %d assertions\n", assertions); return 0;
     } catch (const std::exception &e) { std::fprintf(stderr, "FAIL: %s\n", e.what()); return 1; }
 }

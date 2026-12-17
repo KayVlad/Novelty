@@ -1,4 +1,5 @@
 #include "core.h"
+#include "hygiene.h"
 #include "runtime.h"
 #include "saves.h"
 #include <QtCore/qdir.h>
@@ -166,6 +167,7 @@ void finishJob(const Library &lib, QSqlDatabase db, const QString &id, const QSt
         }
         syncDirectory(QFileInfo(state).absolutePath());
         if (progress) progress("state-cleaned");
+        purgeGamePlaytime(db, id);
     }
     QSqlQuery erase(db); erase.prepare("DELETE FROM removals WHERE game_id=?"); erase.addBindValue(id); check(erase);
 }
@@ -273,21 +275,7 @@ RemovalResult Library::remove(const RemovalPlan &plan, const std::function<void(
             if (progress) progress(index++ == 0 ? "game-staged" : "prefix-staged");
         }
         QSqlQuery erase(db_); erase.prepare("DELETE FROM games WHERE id=?"); erase.addBindValue(id); check(erase);
-        auto hasTable = [&](const char *name) {
-            QSqlQuery exists(db_); exists.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
-            exists.addBindValue(QString::fromLatin1(name)); check(exists);
-            return exists.next();
-        };
-        if (hasTable("play_sessions")) {
-            for (const char *child : {"play_focus", "play_focus_days"}) {
-                if (!hasTable(child)) continue;
-                QSqlQuery purge(db_);
-                purge.prepare(QString("DELETE FROM %1 WHERE session_id IN (SELECT session_id FROM play_sessions WHERE game_id=?)").arg(child));
-                purge.addBindValue(id); check(purge);
-            }
-            QSqlQuery purge(db_); purge.prepare("DELETE FROM play_sessions WHERE game_id=?");
-            purge.addBindValue(id); check(purge);
-        }
+        purgeGamePlaytime(db_, id);
         QSqlQuery committed(db_); committed.prepare("UPDATE removals SET phase='committed' WHERE game_id=?"); committed.addBindValue(id); check(committed);
         sql(db_, "COMMIT"); // Record deletion and cleanup authorization commit together.
     } catch (const std::exception &e) {

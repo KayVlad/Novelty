@@ -1279,7 +1279,10 @@ void Window::removeGame(const QString &id, QDialog *manageDialog) {
         confirm.setIcon(QMessageBox::Warning);
         confirm.setTextFormat(Qt::PlainText);
         confirm.setText("Delete “" + g.name + "” and its local files?");
-        confirm.setInformativeText("This removes the game folder, Novelty prefix (including local saves), settings and logs. This cannot be undone.");
+        const bool folderPresent = QFileInfo(g.folder).isDir();
+        confirm.setInformativeText(folderPresent
+            ? "This removes the game folder, Novelty prefix (including local saves), playtime history, settings and logs. This cannot be undone."
+            : "The game folder is already missing. This removes the library entry, Novelty prefix (including local saves), playtime history, settings and logs. This cannot be undone.");
         confirm.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
         confirm.setDefaultButton(QMessageBox::No);
         auto syncedSaves = new QCheckBox("Delete synced saves", &confirm);
@@ -1295,7 +1298,10 @@ void Window::removeGame(const QString &id, QDialog *manageDialog) {
         auto progressLayout = new QVBoxLayout(&progress); progressLayout->addWidget(new QLabel("Removing " + g.name + "…", &progress)); progress.resize(420, 100);
         QTimer poll; poll.setInterval(60); connect(&poll, &QTimer::timeout, &progress, [&] { if (work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) progress.accept(); });
         poll.start(); progress.exec(); poll.stop();
-        const auto result = work.get(); removing_ = false; if (manageDialog) manageDialog->reject(); refresh(); scanDelay_.start();
+        const auto result = work.get(); removing_ = false;
+        invalidateCover(metadataCoverPath(library_->dataRoot(), g.id));
+        if (manageDialog) manageDialog->reject();
+        refresh(); scanDelay_.start();
         if (result.cleanupPaths.isEmpty() && result.recoveryMessage.isEmpty()) message("Removed " + g.name + " and its local game data.");
         else {
             message("Removed the library entry; some files still need cleanup.");

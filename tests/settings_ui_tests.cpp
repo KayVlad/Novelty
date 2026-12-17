@@ -124,7 +124,7 @@ void uiAndPersistence(const QString &base, const QString &launcher, const QStrin
         require(runner(d)->currentText() == "Automatic" && runnerChoice(runner(d)).isEmpty(), "unset Proton must display Automatic with empty semantics");
         require(control<QLineEdit>(d, "settingsUmu")->text() == "/custom/umu", "custom tool path missing");
         require(!control<QPushButton>(d, "migrateLegacyRuntime")->isVisible(), "managed library must hide legacy migration");
-        const std::pair<int, const char *> placements[]{{0, "settingsGamesFolder"}, {0, "defaultRecipe"}, {0, "editRecipes"},
+        const std::pair<int, const char *> placements[]{{0, "settingsGamesFolder"}, {0, "defaultRecipe"}, {0, "editRecipes"}, {0, "libraryHygieneButton"},
             {1, "saveServerEnabled"}, {1, "devicesSettings"}, {2, "settingsBackend"}, {2, "settingsRunner"},
             {2, "protonManager"}, {2, "getUmuSettings"}, {3, "settingsUmu"}, {3, "settingsSteam"}, {3, "exportLibraryPreset"}, {3, "importLibraryPreset"}};
         for (auto [index, name] : placements) require(tabs(d)->widget(index)->isAncestorOf(control<QWidget>(d, name)), "control is on the wrong Settings tab");
@@ -308,7 +308,8 @@ void operationsAndPresets(const QString &base, const QString &launcher, const QS
     cacheGeCatalog(root, {{"GE-Proton11-7", "2026-01-01", 1234}});
     Window window(root, launcher); window.show();
     edit(window, [&](QDialog *d) {
-        for (const auto &pair : {std::pair{"editRecipes", "recipesDialog"}, {"devicesSettings", "devicesDialog"},
+        for (const auto &pair : {std::pair{"editRecipes", "recipesDialog"}, {"libraryHygieneButton", "libraryHygieneDialog"},
+                                 {"devicesSettings", "devicesDialog"},
                                  {"protonManager", "protonManagerDialog"}, {"getUmuSettings", "umuInstallerDialog"}}) {
             bool opened = false;
             QTimer::singleShot(0, d, [&] { auto child = window.findChild<QDialog *>(pair.second); opened = child != nullptr; if (child) child->reject(); });
