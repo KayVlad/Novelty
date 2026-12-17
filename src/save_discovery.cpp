@@ -209,8 +209,8 @@ QList<QList<SaveMapping>> manifestVariants(const Library &lib, const Game &game)
 QList<SaveMapping> resolvedManifestMappings(const Library &lib, const Game &game) {
     const auto variants = manifestVariants(lib, game);
     if (variants.isEmpty()) return {};
-    if (variants.size() == 1) return variants.first();
-    // Multiple release variants: lock automatically when exactly one exists on disk.
+    // Require at least one path in a variant to exist on disk before auto-locking,
+    // so an alternate release never gets locked to a nonexistent path.
     QList<QList<SaveMapping>> present;
     for (const auto &group : variants) {
         bool anyExists = false;
@@ -221,28 +221,6 @@ QList<SaveMapping> resolvedManifestMappings(const Library &lib, const Game &game
         if (anyExists) present.append(group);
     }
     if (present.size() == 1) return present.first();
-    if (present.isEmpty()) {
-        // Before first play, disambiguate when the game folder/executable path uniquely matches a variant.
-        QList<QList<SaveMapping>> hinted;
-        const auto exeParts = QDir(game.folder).relativeFilePath(game.executable).split('/', Qt::SkipEmptyParts) +
-                              QDir(game.folder).relativeFilePath(game.workingDirectory).split('/', Qt::SkipEmptyParts);
-        for (const auto &group : variants) {
-            bool matches = false;
-            for (const auto &m : group) {
-                if (m.scope == "game" && m.path.contains('/')) {
-                    const auto parent = QFileInfo(m.path).path();
-                    if (QFileInfo(game.folder + '/' + parent).isDir()) matches = true;
-                } else if (!m.path.isEmpty()) {
-                    const auto leaf = QFileInfo(m.path).fileName();
-                    if (leaf.size() >= 4 && std::any_of(exeParts.cbegin(), exeParts.cend(), [&](const QString &p) {
-                        return p.compare(leaf, Qt::CaseInsensitive) == 0;
-                    })) matches = true;
-                }
-            }
-            if (matches) hinted.append(group);
-        }
-        if (hinted.size() == 1) return hinted.first();
-    }
     return {};
 }
 QList<SaveMapping> engineConfirmedMappings(const Library &lib, const Game &game) {
@@ -585,7 +563,10 @@ QList<SaveMapping> candidateSaveMappings(const Library &lib, const Game &game, q
     if (sessionStartMs > 0)
         for (const auto &m : observedSaveMappings(lib, game, sessionStartMs)) append(m);
     for (const auto &group : manifestVariants(lib, game))
-        for (const auto &m : group) append(m);
+        for (const auto &m : group) {
+            try { if (exists(targetPath(lib, game, m))) append(m); }
+            catch (const std::exception &) {}
+        }
     for (const auto &value : game.recipeSaves) {
         const auto item = value.toObject();
         append({item["scope"].toString(), item["path"].toString()});

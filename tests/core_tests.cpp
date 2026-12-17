@@ -820,19 +820,38 @@ void testSaveDiscovery(const QString &base) {
                          [](const SaveMapping &m) { return m.scope == "game" && m.path == "save0.dat"; }),
             "additionalSaveCandidates surfaces unmapped save folders without duplicating existing mappings");
 
-    // Tier 1 (100% confidence): VNDB save manifest auto-locks single-variant & disambiguated multi-variant titles.
+    // Tier 1 (100% confidence): VNDB save manifest auto-locks only once verified on disk.
     const auto manifestRoot = base + "/VNDB manifest discovery";
     touch(manifestRoot + "/Wanko/WANKO.EXE");
     Library manifestLib(manifestRoot); manifestLib.import({inspect(manifestRoot + "/Wanko")}, {});
+    writeJson(manifestLib.dataRoot() + "/save-manifest.json", {
+        {"schema", 1},
+        {"games", QJsonObject{
+            {"v812", QJsonObject{{"variants", QJsonArray{
+                QJsonArray{QJsonObject{{"scope", "game"}, {"path", "save"}},
+                           QJsonObject{{"scope", "game"}, {"path", "save0.dat"}}}
+            }}}},
+            {"v14265", QJsonObject{{"variants", QJsonArray{
+                QJsonArray{QJsonObject{{"scope", "documents"}, {"path", QString::fromUtf8("toneworks/星織ユメミライ Perfect Edition")}}},
+                QJsonArray{QJsonObject{{"scope", "documents"}, {"path", QString::fromUtf8("toneworks/星織ユメミライ")}}}
+            }}}}
+        }}
+    });
     auto wanko = manifestLib.games().first();
     wanko.metadata["id"] = "v812";
     manifestLib.save(wanko);
+    // Before any manifest path exists on disk, it must NOT lock blindly.
+    refreshSaveDiscovery(manifestLib, manifestLib.game(wanko.id));
+    require(loadSaveConfig(manifestLib, wanko.id).discoveryState == "searching" &&
+            loadSaveConfig(manifestLib, wanko.id).mappings.isEmpty(),
+            "VNDB manifest does not auto-lock before any declared path exists on disk");
+    touch(wanko.folder + "/save0.dat", "flags");
     refreshSaveDiscovery(manifestLib, manifestLib.game(wanko.id));
     const auto wankoCfg = loadSaveConfig(manifestLib, wanko.id);
     require(wankoCfg.discoveryState == "identified" && wankoCfg.discoverySource == "manifest" &&
             wankoCfg.mappings.size() == 2 && wankoCfg.mappings[0].path == "save" &&
             wankoCfg.mappings[1].path == "save0.dat",
-            "VNDB manifest auto-locks multi-path save mappings (Wanko save/ + save0.dat)");
+            "VNDB manifest auto-locks multi-path save mappings once verified on disk");
 
     touch(manifestRoot + "/Hoshi/toneworks/星織ユメミライ Perfect Edition/SiglusEngine.exe");
     manifestLib.import({inspect(manifestRoot + "/Hoshi")}, {});
@@ -840,12 +859,13 @@ void testSaveDiscovery(const QString &base) {
     for (const auto &g : manifestLib.games()) if (g.folder.endsWith("/Hoshi")) hoshi = g;
     hoshi.metadata["id"] = "v14265";
     manifestLib.save(hoshi);
+    touch(manifestLib.prefix(hoshi.id) + QString::fromUtf8("/drive_c/users/steamuser/Documents/toneworks/星織ユメミライ Perfect Edition/save.dat"), "siglus");
     refreshSaveDiscovery(manifestLib, manifestLib.game(hoshi.id));
     const auto hoshiCfg = loadSaveConfig(manifestLib, hoshi.id);
     require(hoshiCfg.discoveryState == "identified" && hoshiCfg.discoverySource == "manifest" &&
             hoshiCfg.mappings.size() == 1 && hoshiCfg.mappings.first().scope == "documents" &&
             hoshiCfg.mappings.first().path == QString::fromUtf8("toneworks/星織ユメミライ Perfect Edition"),
-            "VNDB manifest disambiguates multi-variant titles from executable path");
+            "VNDB manifest selects the matching multi-variant entry present on disk");
 
     // Tier 1 post-play mtime observation: unambiguous single prefix/save folder auto-locks; ambiguous writes stay suggestions.
     const auto obsRoot = base + "/Post-play observed saves";
