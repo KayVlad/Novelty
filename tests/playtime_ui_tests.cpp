@@ -8,6 +8,7 @@
 #include <QtWidgets/qlabel.h>
 #include <QtWidgets/qdialog.h>
 #include <QtWidgets/qlistwidget.h>
+#include <QtGui/qevent.h>
 #include <QtCore/qtemporarydir.h>
 #include <QtCore/qdir.h>
 #include <QtCore/qfileinfo.h>
@@ -185,6 +186,10 @@ int main(int argc, char **argv) {
                 require(tabs && selector && monthly && topList, "stats controls missing");
                 require(selector->count() == 3, "game switcher missing library titles");
                 selector->setCurrentIndex(selector->findData(gameA));
+                const int beforeWheel = selector->currentIndex();
+                QWheelEvent wheel(QPointF(10, 10), QPointF(10, 10), QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                QCoreApplication::sendEvent(selector, &wheel);
+                require(selector->currentIndex() == beforeWheel && !wheel.isAccepted(), "wheel scroll must not change combo box selection");
                 QCoreApplication::processEvents();
                 const auto preview = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
                 if (!preview.isEmpty()) dialog->grab().save(preview + "/stats-game-tab.png");

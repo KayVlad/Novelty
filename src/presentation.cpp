@@ -8,6 +8,8 @@
 #include <QtCore/qdir.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qsavefile.h>
+#include <QtWidgets/qapplication.h>
+#include <QtWidgets/qcombobox.h>
 #include <QtWidgets/qstyle.h>
 #include <QtWidgets/qstyleoption.h>
 #include <QtWidgets/qscrollbar.h>
@@ -121,6 +123,27 @@ QString uiAssetPath(const QString &name) {
         }
     }
     return path;
+}
+
+namespace {
+class ComboWheelGuard : public QObject {
+public:
+    using QObject::QObject;
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (event->type() == QEvent::Wheel && qobject_cast<QComboBox *>(watched)) {
+            event->ignore();
+            return true;
+        }
+        return false;
+    }
+};
+} // namespace
+
+void installComboWheelGuard() {
+    if (!qApp || qApp->property("noveltyComboWheelGuard").toBool()) return;
+    qApp->setProperty("noveltyComboWheelGuard", true);
+    qApp->installEventFilter(new ComboWheelGuard(qApp));
 }
 
 QImage cachedCover(const QString &path) {

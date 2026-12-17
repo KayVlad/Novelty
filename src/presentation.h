@@ -23,6 +23,7 @@ QImage cachedCover(const QString &path);
 void invalidateCover(const QString &path);
 QIcon uiIcon(const QString &name);
 QString uiAssetPath(const QString &name);
+void installComboWheelGuard();
 QColor statusColor(const QString &status, bool setupPending = false);
 class Cover : public QWidget {
 public:

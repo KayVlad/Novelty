@@ -114,6 +114,7 @@ bool GameModel::updateState(const Library &lib, const QString &id) {
 Window::Window(const QString &root, const QString &launcherExecutable, QUrl metadataApiBase)
     : launcherExecutable_(launcherExecutable.isEmpty() ? QCoreApplication::applicationFilePath() : launcherExecutable),
       metadataApiBase_(std::move(metadataApiBase)) {
+    installComboWheelGuard();
     discoveryClock_.start();
     autoMetadataClient_ = new VndbClient(this, metadataApiBase_);
     setWindowTitle("Novelty"); resize(1280, 800); setMinimumSize(900, 620);
@@ -427,7 +428,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         QLabel#metadataTags[empty="true"] { background: transparent; border: none; padding: 0; color: #7188a3; font-size: 12.5px; }
 
         QFrame[sectionCard="true"] { background: #0f1e33; border: 1px solid #203550; border-radius: 8px; }
-        QFrame[sectionCard="true"] QWidget { background: transparent; }
+        QFrame[sectionCard="true"] > .QWidget { background: transparent; }
 
         QLineEdit, QPlainTextEdit, QComboBox { background: #13243a; border: 1px solid #2a415e; border-radius: 6px; padding: 7px 10px; color: #e6eef8; selection-background-color: #2f608c; }
         QLineEdit#librarySearch { background: #0c1829; border: 1px solid #243955; border-radius: 7px; padding: 7px 10px; min-height: 22px; }
@@ -440,7 +441,12 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 26px; border: none; background: transparent; }
         QComboBox::down-arrow { image: url("%3"); width: 13px; height: 13px; }
         QComboBox::down-arrow:disabled { image: url("%4"); }
-        QComboBox QAbstractItemView { background: #122339; border: 1px solid #355174; selection-background-color: #2d5e8a; selection-color: #f2f7ff; outline: none; padding: 4px; }
+        QComboBox QFrame { background-color: #122339; border: 1px solid #355174; }
+        QComboBox QAbstractItemView, QComboBox QListView, QFrame[sectionCard="true"] QComboBox QAbstractItemView, QFrame[sectionCard="true"] QComboBox QAbstractItemView QWidget { background-color: #122339; color: #e6eef8; }
+        QComboBox QAbstractItemView, QComboBox QListView { border: none; selection-background-color: #2d5e8a; selection-color: #f2f7ff; outline: none; padding: 4px; }
+        QComboBox QAbstractItemView::item { background-color: #122339; color: #e6eef8; padding: 6px 10px; border-radius: 4px; }
+        QComboBox QAbstractItemView::item:hover { background-color: #1c3554; }
+        QComboBox QAbstractItemView::item:selected { background-color: #2d5e8a; color: #f2f7ff; }
 
         QPushButton, QToolButton { background: #172b45; border: 1px solid #2f4969; border-radius: 6px; padding: 7px 13px; min-height: 20px; color: #e2ebf6; font-weight: 500; }
         QDialog QLineEdit, QDialog QPlainTextEdit, QDialog QComboBox { padding: 6px 9px; }
