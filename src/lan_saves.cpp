@@ -1,5 +1,6 @@
 #include "lan_saves.h"
 #include "devices.h"
+#include "filesystem_checks.h"
 #include <QtCore/qdir.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qjsondocument.h>
@@ -150,7 +151,12 @@ void LanSaveExchange::answerLocate(const QJsonObject &request) {
         for (const auto &alias : config.folderAliases)
             if (remoteNames.contains(normalizedSaveGameName(alias))) named = true;
         if (!linked && !named) continue;
-        if (labelsMatch) captureVerifiedSaveState(library_, game.id, "on-demand peer transfer");
+        try {
+            if (labelsMatch) captureVerifiedSaveState(library_, game.id, "on-demand peer transfer");
+        } catch (const std::exception &e) {
+            sendError(id, QString::fromUtf8(e.what()));
+            return;
+        }
         QJsonArray history;
         for (const auto &snapshotId : saveSnapshotLineage(library_, game.id)) history.append(snapshotId);
         matches.append(QJsonObject{{"profile_game_id", config.profileGameId},
@@ -241,6 +247,7 @@ void LanSaveExchange::receiveBegin(const QJsonObject &message) {
         throw std::runtime_error("Save transfer exceeds its limits.");
     if (QFileInfo(library_.dataRoot() + "/transfers").isSymbolicLink())
         throw std::runtime_error("LAN transfer storage is unsafe.");
+    requireAvailableSpace(library_.dataRoot(), qint64(bytes) * 2);
     stage_ = library_.dataRoot() + "/transfers/in-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
     if (!QDir().mkpath(stage_)) throw std::runtime_error("Cannot stage incoming saves.");
     expectedEntries_ = entries; receivedEntries_ = 0; incomingTotal_ = qint64(bytes); incomingReceived_ = 0;
@@ -286,7 +293,7 @@ void LanSaveExchange::receiveChunk(const QJsonObject &message) {
 
 void LanSaveExchange::receiveFileEnd(const QJsonObject &) {
     if (!incomingActive_ || !incomingFile_.isOpen() || incomingFileReceived_ != incomingFileSize_ ||
-        QString::fromLatin1(incomingHash_.result().toHex()) != incomingPath_)
+        QString::fromLatin1(incomingHash_.result().toHex()) != incomingPath_ || !incomingFile_.flush())
         throw std::runtime_error("Transferred save file failed verification.");
     incomingFile_.close(); incomingPath_.clear(); ++receivedEntries_;
 }

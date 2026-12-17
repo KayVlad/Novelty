@@ -80,7 +80,7 @@ void collect(const QString &folder, const QSet<QString> &excluded,
             if (stop.stop_requested()) throw std::runtime_error("Game manifest scan was cancelled.");
             const auto relative = QDir(folder).relativeFilePath(info.absoluteFilePath());
             if (!safePath(relative) || info.isSymbolicLink() || (!info.isDir() && !info.isFile()))
-                throw std::runtime_error("Game folder contains an unsupported or unsafe path.");
+                throw std::runtime_error(("Game folder contains an unsupported or unsafe path: " + relative).toStdString());
             if (excluded.contains(relative)) continue;
             if (info.isDir()) {
                 entries.append({relative, true, 0, {}});
@@ -694,6 +694,35 @@ void LanGameExchange::receiveManifestEnd(const QJsonObject &message) {
     resumeFuture_ = promise.get_future();
     resumeWorker_ = std::jthread([entries, stage, promise = std::move(promise)](std::stop_token stop) mutable {
         try {
+            QSet<QString> expectedPaths{QStringLiteral(".novelty-transfer.json")};
+            QSet<QString> expectedDirs;
+            for (const auto &entry : entries) {
+                expectedPaths.insert(entry.path);
+                if (entry.directory) expectedDirs.insert(entry.path);
+            }
+            // Prune stale files/dirs (including .novelty-part or files removed on source between retries)
+            // inside our verified transfer stage so resume stays self-healing.
+            QStringList staleFiles, staleDirs;
+            QDirIterator walk(stage, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+                              QDirIterator::Subdirectories);
+            while (walk.hasNext()) {
+                if (stop.stop_requested()) throw std::runtime_error("Staged game verification was cancelled.");
+                const auto info = walk.nextFileInfo();
+                const auto relative = QDir(stage).relativeFilePath(info.absoluteFilePath());
+                if (info.isSymbolicLink())
+                    throw std::runtime_error("Staged game folder contains a symbolic link.");
+                if (!expectedPaths.contains(relative)) {
+                    if (info.isDir()) staleDirs.append(info.absoluteFilePath());
+                    else staleFiles.append(info.absoluteFilePath());
+                } else if (info.isDir() != expectedDirs.contains(relative)) {
+                    if (info.isDir()) staleDirs.append(info.absoluteFilePath());
+                    else staleFiles.append(info.absoluteFilePath());
+                }
+            }
+            for (const auto &file : staleFiles) QFile::remove(file);
+            std::sort(staleDirs.begin(), staleDirs.end(), [](const auto &a, const auto &b) { return a.size() > b.size(); });
+            for (const auto &dir : staleDirs) QDir(dir).removeRecursively();
+
             QSet<QString> verified;
             for (const auto &entry : entries) {
                 if (stop.stop_requested()) throw std::runtime_error("Staged game verification was cancelled.");
@@ -703,8 +732,13 @@ void LanGameExchange::receiveManifestEnd(const QJsonObject &message) {
                 const QFileInfo info(target);
                 if (!info.exists()) continue;
                 if (!info.isFile() || info.size() != entry.size ||
-                    QString::fromLatin1(fileHash(target, stop)) != entry.sha256)
-                    throw std::runtime_error("A staged game file changed. Review the incomplete transfer folder.");
+                    QString::fromLatin1(fileHash(target, stop)) != entry.sha256) {
+                    // File or generated environment bundle changed on source since last attempt:
+                    // remove the outdated copy from our stage so it is cleanly re-downloaded.
+                    if (!QFile::remove(target))
+                        throw std::runtime_error("Cannot replace outdated staged game file.");
+                    continue;
+                }
                 verified.insert(entry.path);
             }
             promise.set_value(std::move(verified));

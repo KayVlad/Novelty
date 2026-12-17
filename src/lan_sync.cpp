@@ -129,6 +129,8 @@ PeerRefreshResult refreshLinkedPeerSaves(Library &library, const QString &gameId
                     if (imported.added) ++result.snapshotsImported;
                     fetchNext();
                 };
+                // Separate TLS connect timeout from source-side save hashing/lookup time.
+                timeout.start(std::max(connectTimeoutMs, 60000));
                 exchange->locate(config);
             } catch (const std::exception &e) { finish(QString::fromUtf8(e.what())); }
         };

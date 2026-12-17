@@ -5,6 +5,8 @@
 #include "save_server_sync.h"
 #include "app_settings.h"
 #include "runtime.h"
+#include "hook_session.h"
+#include "provisioning.h"
 #include <QtWidgets/qapplication.h>
 #include <QtCore/qcommandlineparser.h>
 #include <QtCore/qcoreapplication.h>
@@ -65,7 +67,7 @@ int main(int argc, char **argv) {
     bool headless = false;
     for (int i = 1; i < argc; ++i) {
         const auto option = QByteArray(argv[i]).split('=').first();
-        if (option == "--monitor" || option == "--install" || option == "--debug-wine" || option == "--run" || option == "--prepare" || option == "--sync-server-game" || option == "--prefix-tool" || option == "--peer-checked" || option == "--approve-winetricks" || option.startsWith("--extra-") || option == "--list" || option == "--version" || option == "-v" || option == "--help" || option == "-h") headless = true;
+        if (option == "--lunahook" || option == "--hook" || option == "--monitor" || option == "--install" || option == "--debug-wine" || option == "--run" || option == "--prepare" || option == "--sync-server-game" || option == "--prefix-tool" || option == "--peer-checked" || option == "--approve-winetricks" || option.startsWith("--extra-") || option == "--list" || option == "--version" || option == "-v" || option == "--help" || option == "-h") headless = true;
     }
     std::unique_ptr<QCoreApplication> app;
     if (headless) app = std::make_unique<QCoreApplication>(argc, argv);
@@ -74,6 +76,7 @@ int main(int argc, char **argv) {
     QCommandLineParser parser; parser.setApplicationDescription("A focused visual novel launcher for Linux and Steam Deck.");
     parser.addHelpOption(); parser.addVersionOption();
     parser.addOption({"root", "Main Games folder", "path"});
+    parser.addOption({"lunahook", "Manage the shared tool (status, install, update, rollback, remove)", "action"});
     parser.addOption({"monitor", "Internal detached launch monitor", "spec"});
     parser.addOption({"run", "Launch a saved installation without opening the UI", "id"});
     parser.addOption({"novelty-shortcut", "Steam shortcut identity marker", "identity"});
@@ -85,6 +88,7 @@ int main(int argc, char **argv) {
     parser.addOption({"extra-cwd", "Working directory for --extra-exe (defaults to its folder)", "path"});
     parser.addOption({"extra-arg", "One literal argument for --extra-exe; repeat as needed", "argument"});
     parser.addOption({"extra-locale", "Locale for --extra-exe only (empty uses the system locale)", "locale"});
+    parser.addOption({"hook", "One-shot text inspector session for --run", "session"});
     parser.addOption({"debug-wine", "Enable Wine loader/exception traces for this --run only"});
     parser.addOption({"approve-winetricks", "Approval fingerprint for the pending recipe components", "fingerprint"});
     parser.addOption({"peer-checked", "The window already checked reachable peers before this launch"});
@@ -98,6 +102,17 @@ int main(int argc, char **argv) {
                 if (parser.optionNames().size() != 1 || !parser.positionalArguments().isEmpty())
                     throw std::runtime_error("Use --monitor internally only.");
                 return novelty::runMonitorFromSpec(parser.value("monitor"));
+            }
+            if (parser.isSet("lunahook")) {
+                if (parser.optionNames().size() != 1 || !parser.positionalArguments().isEmpty())
+                    throw std::runtime_error("Use --lunahook as a standalone tool-management command.");
+                QProcess manager;
+                novelty::configureLunaHookManager(manager, parser.value("lunahook"));
+                manager.setProcessChannelMode(QProcess::ForwardedChannels);
+                manager.start();
+                if (!manager.waitForStarted() || !manager.waitForFinished(-1))
+                    throw std::runtime_error(manager.errorString().toStdString());
+                return manager.exitStatus() == QProcess::NormalExit ? manager.exitCode() : 1;
             }
             if (!parser.isSet("root")) throw std::runtime_error("--root is required for headless commands.");
             if (int(parser.isSet("run")) + int(parser.isSet("prepare")) + int(parser.isSet("list")) + int(parser.isSet("install")) + int(parser.isSet("sync-server-game")) != 1 ||
@@ -114,6 +129,9 @@ int main(int argc, char **argv) {
             }
             if (parser.isSet("debug-wine") && (!parser.isSet("run") || parser.isSet("prefix-tool") || extra))
                 throw std::runtime_error("--debug-wine requires an ordinary --run game launch.");
+            if (parser.isSet("hook") && (!parser.isSet("run") || !novelty::validHookId(parser.value("hook")) ||
+                parser.values("hook").size() != 1 || parser.isSet("prefix-tool") || parser.isSet("debug-wine") || extra))
+                throw std::runtime_error("--hook requires a valid inspector session and an ordinary --run.");
             novelty::Library lib(parser.value("root"));
             if (parser.isSet("sync-server-game")) {
                 const auto config = novelty::loadSaveServerConfig(lib);
@@ -126,7 +144,7 @@ int main(int argc, char **argv) {
                 for (auto g : lib.games()) std::printf("%s\t%s\t%s\n", qPrintable(g.id), qPrintable(g.name), qPrintable(lib.status(g)));
                 return 0;
             }
-            return novelty::supervise(lib, parser.value(parser.isSet("install") ? "install" : parser.isSet("prepare") ? "prepare" : "run"), parser.isSet("prepare"), parser.value("prefix-tool"), extra, parser.isSet("install"), parser.isSet("debug-wine"), parser.value("approve-winetricks"));
+            return novelty::supervise(lib, parser.value(parser.isSet("install") ? "install" : parser.isSet("prepare") ? "prepare" : "run"), parser.isSet("prepare"), parser.value("prefix-tool"), extra, parser.isSet("install"), parser.isSet("debug-wine"), parser.value("approve-winetricks"), parser.value("hook"));
         }
         configurePortableSettings();
         // The command-line folder seeds first launch; Settings owns subsequent GUI launches.

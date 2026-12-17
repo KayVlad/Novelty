@@ -151,7 +151,13 @@ void Window::installFromPeer() {
                 auto work = std::async(std::launch::async, [root = library_->root(), id, fingerprint] {
                     Library worker(root);
                     if (loadSaveServerConfig(worker).enabled) return QString();
-                    return refreshLinkedPeerSaves(worker, id, 5000, fingerprint).issues.join(" ");
+                    const auto result = refreshLinkedPeerSaves(worker, id, 5000, fingerprint);
+                    if (!result.issues.isEmpty()) return result.issues.join(" ");
+                    if (setupComplete(worker, worker.game(id))) {
+                        try { adoptInitialPeerSave(worker, id); }
+                        catch (const std::exception &e) { return QString::fromUtf8(e.what()); }
+                    }
+                    return QString();
                 }).share();
                 auto poll = new QTimer(connection);
                 connect(poll, &QTimer::timeout, connection, [=, this] {

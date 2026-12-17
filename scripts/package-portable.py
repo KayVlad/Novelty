@@ -70,10 +70,16 @@ def package(binary: Path, output: Path) -> None:
         shutil.copy2(binary, destination)
         server_destination = stage / "bin" / "novelty-save-server"
         shutil.copy2(server_binary, server_destination)
+        companion_binary = binary.with_name("novelty-text-companion.exe")
+        if not companion_binary.is_file():
+            raise RuntimeError(f"Build the Windows text companion first: {companion_binary}")
+        shutil.copy2(companion_binary, destination.parent)
         helpers = stage / "share" / "novelty"
         helpers.mkdir(parents=True)
-        for name in ("install-ge.py", "install-umu.py"):
+        for name in ("install-ge.py", "install-umu.py", "install-lunahook.py"):
             shutil.copy2(PROJECT / "scripts" / name, helpers / name)
+        shutil.copytree(PROJECT / "scripts" / "lunahook", helpers / "lunahook")
+        shutil.copy2(PROJECT / "docs" / "lunahook.md", helpers / "lunahook.md")
 
         if sys.version_info < (3, 12):
             raise RuntimeError("Bundled installer Python must be version 3.12 or newer")

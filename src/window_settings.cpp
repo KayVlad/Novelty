@@ -1,3 +1,4 @@
+#include "hook_session.h"
 #include "window_internal.h"
 #include "library_setup.h"
 
@@ -80,7 +81,48 @@ void Window::settings() {
     auto getUmu = new QPushButton("Get umu…", &dialog); getUmu->setObjectName("getUmuSettings");
     getUmu->setToolTip("Installing umu is separate from saving its launcher selection.");
     compatibilityActions->addWidget(protonManager); compatibilityActions->addWidget(getUmu); compatibilityActions->addStretch();
-    compatibilityForm->addRow(QString(), compatibilityActions); compatibilityPage->addStretch();
+    compatibilityForm->addRow(QString(), compatibilityActions);
+
+    auto hookHeading = new QLabel("Text Hook (LunaHook)", &dialog); hookHeading->setProperty("settingsHeading", true);
+    compatibilityPage->addWidget(hookHeading);
+    auto hookStatusLabel = new QLabel("Checking LunaHook status…", &dialog);
+    hookStatusLabel->setObjectName("settingsHookStatus"); hookStatusLabel->setTextFormat(Qt::PlainText); hookStatusLabel->setWordWrap(true);
+    compatibilityPage->addWidget(hookStatusLabel);
+    auto hookActions = new QHBoxLayout; hookActions->setSpacing(10);
+    auto hookInstallBtn = new QPushButton("Install / Repair", &dialog); hookInstallBtn->setObjectName("settingsHookInstall");
+    auto hookUpdateBtn = new QPushButton("Update", &dialog); hookUpdateBtn->setObjectName("settingsHookUpdate");
+    auto hookRollbackBtn = new QPushButton("Rollback", &dialog); hookRollbackBtn->setObjectName("settingsHookRollback");
+    auto hookRemoveBtn = new QPushButton("Remove", &dialog); hookRemoveBtn->setObjectName("settingsHookRemove");
+    for (auto *btn : {hookInstallBtn, hookUpdateBtn, hookRollbackBtn, hookRemoveBtn}) { btn->setEnabled(false); hookActions->addWidget(btn); }
+    hookActions->addStretch();
+    compatibilityPage->addLayout(hookActions);
+
+    auto hookForm = form(compatibilityPage);
+    auto hookWsEnabled = new QCheckBox("Enable local WebSocket && browser texthooker", &dialog);
+    hookWsEnabled->setObjectName("settingsHookWsEnabled");
+    auto hookWsPort = new QLineEdit(&dialog); hookWsPort->setObjectName("settingsHookWsPort");
+    hookWsPort->setValidator(new QIntValidator(1024, 65535, hookWsPort));
+    hookWsPort->setMaximumWidth(100);
+    auto hookAutoCopy = new QCheckBox("Auto-copy selected stream to clipboard", &dialog);
+    hookAutoCopy->setObjectName("settingsHookAutoCopy");
+    auto hookFlushMs = new QComboBox(&dialog); hookFlushMs->setObjectName("settingsHookFlushMs");
+    for (int ms : {0, 50, 100, 150, 200, 300, 500, 1000})
+        hookFlushMs->addItem(ms == 0 ? "0 ms (instant)" : QString::number(ms) + " ms", ms);
+    hookFlushMs->setMaximumWidth(150);
+    auto hookDedupe = new QCheckBox("Ignore consecutive duplicate lines", &dialog);
+    hookDedupe->setObjectName("settingsHookDedupe");
+    auto hookCleanRepeats = new QCheckBox("Remove repeated characters and phrases", &dialog);
+    hookCleanRepeats->setObjectName("settingsHookCleanRepeats");
+    auto hookWsRow = new QWidget(&dialog); auto hookWsLayout = new QHBoxLayout(hookWsRow);
+    hookWsLayout->setContentsMargins(0, 0, 0, 0); hookWsLayout->setSpacing(10);
+    hookWsLayout->addWidget(hookWsEnabled); hookWsLayout->addWidget(new QLabel("Port", hookWsRow));
+    hookWsLayout->addWidget(hookWsPort); hookWsLayout->addStretch();
+    hookForm->addRow("WebSocket", hookWsRow);
+    hookForm->addRow("Clipboard", hookAutoCopy);
+    hookForm->addRow("Flush delay", hookFlushMs);
+    hookForm->addRow("Filtering", hookDedupe);
+    hookForm->addRow(QString(), hookCleanRepeats);
+    compatibilityPage->addStretch();
 
     auto advancedPage = page("Advanced");
     auto launcherHeading = new QLabel("Launchers", &dialog); launcherHeading->setProperty("settingsHeading", true); advancedPage->addWidget(launcherHeading);
@@ -110,6 +152,102 @@ void Window::settings() {
     std::unique_ptr<Library> selectedOwner;
     Library *selected = rootAvailable() ? library_.get() : nullptr;
     QJsonObject baseline; SaveServerConfig existingServer;
+    QJsonObject initialApp;
+    try { initialApp = loadAppSettings(); } catch (...) { initialApp = defaultAppSettings(); }
+    hookWsEnabled->setChecked(initialApp["hookWebSocketEnabled"].toBool(true));
+    hookWsPort->setText(QString::number(initialApp["hookWebSocketPort"].toInt(6677)));
+    hookWsPort->setEnabled(hookWsEnabled->isChecked());
+    connect(hookWsEnabled, &QCheckBox::toggled, hookWsPort, &QWidget::setEnabled);
+    hookAutoCopy->setChecked(initialApp["hookAutoCopy"].toBool(false));
+    const int initialFlush = std::clamp(initialApp["hookFlushMs"].toInt(150), 0, 1500);
+    int initialFlushIdx = hookFlushMs->findData(initialFlush);
+    if (initialFlushIdx < 0) {
+        hookFlushMs->addItem(QString::number(initialFlush) + " ms", initialFlush);
+        initialFlushIdx = hookFlushMs->count() - 1;
+    }
+    hookFlushMs->setCurrentIndex(initialFlushIdx);
+    hookDedupe->setChecked(initialApp["hookDedupe"].toBool(true));
+    hookCleanRepeats->setChecked(initialApp["hookCleanRepeats"].toBool(false));
+
+    QPointer<QProcess> hookTask;
+    std::function<void(const QString &)> runSettingsHookAction = [&](const QString &action) {
+        if (hookTask) return;
+        if (action == "remove" &&
+            QMessageBox::question(&dialog, "Remove LunaHook?",
+                                  "Remove the shared LunaHook text tools? Games and saves will not be affected.",
+                                  QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+            return;
+        auto *proc = new QProcess(&dialog);
+        hookTask = proc;
+        for (auto *btn : {hookInstallBtn, hookUpdateBtn, hookRollbackBtn, hookRemoveBtn}) btn->setEnabled(false);
+        if (action != "status") hookStatusLabel->setText("LunaHook: " + action + " in progress…");
+        try {
+            configureLunaHookManager(*proc, action);
+        } catch (const std::exception &failure) {
+            hookStatusLabel->setText(QString::fromUtf8(failure.what()));
+            hookTask = nullptr; proc->deleteLater();
+            return;
+        }
+        connect(proc, &QProcess::readyReadStandardError, &dialog, [proc, hookStatusLabel, action] {
+            const auto bytes = proc->readAllStandardError();
+            proc->setProperty("diagnostic", (proc->property("diagnostic").toByteArray() + bytes).right(4096));
+            if (action == "install" || action == "update") {
+                for (const auto &line : bytes.split('\n')) {
+                    if (line.startsWith("NOVELTY_PROGRESS "))
+                        hookStatusLabel->setText("Downloading and verifying LunaHook… " + QString::fromLatin1(line.mid(17).trimmed()) + "%");
+                }
+            }
+        });
+        connect(proc, &QProcess::finished, &dialog, [&, proc, action](int code, QProcess::ExitStatus exit) {
+            const auto result = QJsonDocument::fromJson(proc->readAllStandardOutput()).object();
+            const auto diagnostic = QString::fromUtf8(proc->property("diagnostic").toByteArray()).trimmed().section('\n', -1);
+            hookTask = nullptr; proc->deleteLater();
+            if (exit != QProcess::NormalExit) { hookStatusLabel->setText("LunaHook operation stopped."); return; }
+            if (action != "status") {
+                if (code != 0) hookStatusLabel->setText(diagnostic.isEmpty() ? "LunaHook operation failed." : diagnostic);
+                runSettingsHookAction("status");
+                return;
+            }
+            const bool busy = hookSessionInUse();
+            const auto version = result["version"].toString();
+            const auto recommended = result["recommended"].toString();
+            const bool installed = code == 0 && !version.isEmpty();
+            const bool hasPrev = !result["previous"].toString().isEmpty();
+            if (installed) {
+                QString summary = "Installed: " + version;
+                if (!recommended.isEmpty() && recommended != version) summary += " (update available: " + recommended + ")";
+                if (!result["staged"].toString().isEmpty()) summary += " · update staged for next session";
+                if (busy) summary += " · in use by an active game";
+                hookStatusLabel->setText(summary);
+            } else if (code != 0 && !diagnostic.isEmpty()) {
+                hookStatusLabel->setText("Needs repair: " + diagnostic);
+            } else {
+                hookStatusLabel->setText("Not installed" + (recommended.isEmpty() ? QString() : " (recommended: " + recommended + ")"));
+            }
+            hookInstallBtn->setEnabled(!busy);
+            hookUpdateBtn->setEnabled(installed && !busy);
+            hookRollbackBtn->setEnabled(hasPrev && !busy);
+            hookRemoveBtn->setEnabled(installed && !busy);
+        });
+        proc->start();
+    };
+    connect(&dialog, &QDialog::finished, &dialog, [&] {
+        if (hookTask) {
+            QObject::disconnect(hookTask, nullptr, nullptr, nullptr);
+            if (hookTask->state() != QProcess::NotRunning) {
+                hookTask->kill();
+                hookTask->waitForFinished(500);
+            }
+            hookTask->deleteLater();
+            hookTask = nullptr;
+        }
+    });
+    connect(hookInstallBtn, &QPushButton::clicked, &dialog, [&] { runSettingsHookAction("install"); });
+    connect(hookUpdateBtn, &QPushButton::clicked, &dialog, [&] { runSettingsHookAction("update"); });
+    connect(hookRollbackBtn, &QPushButton::clicked, &dialog, [&] { runSettingsHookAction("rollback"); });
+    connect(hookRemoveBtn, &QPushButton::clicked, &dialog, [&] { runSettingsHookAction("remove"); });
+    QTimer::singleShot(0, &dialog, [&] { if (dialog.isVisible()) runSettingsHookAction("status"); });
+
     bool managerPinChosen = false, changingRoot = false, saving = false;
     const auto runnerValue = [&] { return runner->currentText().trimmed() == "Automatic" ? QString() : runnerChoice(runner); };
     const auto chooseRunner = [&](const QString &value) {
@@ -195,6 +333,29 @@ void Window::settings() {
         if (!selected) { selectedOwner = prepareSetupLibrary(selectedRoot, desired["default_recipe"].toString()); selected = selectedOwner.get(); }
         const auto before = selected->settings();
         if (desired != before) selected->setSettings(desired);
+        bool portOk = false;
+        const int parsedPort = hookWsPort->text().trimmed().toInt(&portOk);
+        if (!portOk || parsedPort < 1024 || parsedPort > 65535) {
+            tabs->setCurrentIndex(2);
+            throw std::runtime_error("Choose a Text Hook WebSocket port between 1024 and 65535.");
+        }
+        const QJsonObject desiredHook{
+            {"hookWebSocketEnabled", hookWsEnabled->isChecked()},
+            {"hookWebSocketPort", parsedPort},
+            {"hookAutoCopy", hookAutoCopy->isChecked()},
+            {"hookFlushMs", hookFlushMs->currentData().toInt()},
+            {"hookDedupe", hookDedupe->isChecked()},
+            {"hookCleanRepeats", hookCleanRepeats->isChecked()}
+        };
+        bool hookPrefsChanged = false;
+        for (auto it = desiredHook.begin(); it != desiredHook.end(); ++it)
+            if (initialApp[it.key()] != it.value()) { hookPrefsChanged = true; break; }
+        if (hookPrefsChanged) {
+            for (auto it = desiredHook.begin(); it != desiredHook.end(); ++it) {
+                setAppSetting(it.key(), it.value());
+                initialApp[it.key()] = it.value();
+            }
+        }
         try { if (serverChanged) saveSaveServerConfig(*selected, configured); }
         catch (...) {
             if (desired != before && selected->settings() == desired) selected->setSettings(before);
@@ -222,6 +383,8 @@ void Window::settings() {
         const SettingsFlagGuard guard(changingRoot);
         const auto path = setupLibraryPath(folderField->text());
         if (path == selectedRoot) return true;
+        if (hookRunning_ || !hookRequest_.isEmpty() || (library_ && hookSessionInUse()))
+            throw std::runtime_error("Finish the active hook session before switching Games folders.");
         if (runtimeJob_ || umuJob_ || !model_->peerDownload.isEmpty() || geProgress_)
             throw std::runtime_error("Finish the active download before switching Games folders.");
         if (!pendingLaunch_.isEmpty()) throw std::runtime_error("Wait until this launch finishes before switching libraries.");

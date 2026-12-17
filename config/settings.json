@@ -2,5 +2,13 @@
   "schema": 1,
   "gamesRoot": "",
   "libraryView": "grid",
-  "autoGeUpdates": true
+  "autoGeUpdates": true,
+  "hookWebSocketEnabled": true,
+  "hookWebSocketPort": 6677,
+  "hookAutoCopy": false,
+  "hookFlushMs": 150,
+  "hookDedupe": true,
+  "hookCleanRepeats": false,
+  "hookAlwaysOnTop": false,
+  "hookFontSize": 15
 }

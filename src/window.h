@@ -10,6 +10,7 @@
 #include <QtCore/qtimer.h>
 #include <QtCore/qurl.h>
 #include <QtCore/qlist.h>
+#include <QtCore/qpointer.h>
 #include <QtCore/qset.h>
 #include <functional>
 #include <future>
@@ -58,6 +59,7 @@ public:
     QHash<QString, PeerGame> remoteGames;
 };
 
+class HookInspector;
 class Window : public QMainWindow {
 public:
     explicit Window(const QString &root = {}, const QString &launcherExecutable = {},
@@ -78,6 +80,9 @@ public:
     void launch(bool prepareOnly = false, const QString &tool = {}, const std::optional<ExtraLaunch> &extra = {}, bool installing = false, bool debugWine = false);
 private:
     void openRoot(const QString &, bool allowCreation = true, const QString &initialRecipe = {});
+    void runHookManager(const QString &action, const QString &id = {});
+    void playWithHook();
+    void finishHook();
     bool rootAvailable() const;
     void refresh();
     void selectGame();
@@ -90,7 +95,7 @@ private:
     void openGameDirectory(bool prefix);
     bool chooseExecutable(const QString &id);
     bool prepareLaunchRuntime(Game &game, std::function<void()> resume);
-    void launchGame(const QString &id, bool prepareOnly, const QString &tool = {}, const std::optional<ExtraLaunch> &extra = {}, bool installing = false, bool debugWine = false);
+    void launchGame(const QString &id, bool prepareOnly, const QString &tool = {}, const std::optional<ExtraLaunch> &extra = {}, bool installing = false, bool debugWine = false, bool withHook = false);
     QVBoxLayout *downloads_;
     LanConnection *downloadConnection_ = nullptr;
     DownloadProgress *geProgress_ = nullptr;
@@ -121,7 +126,7 @@ private:
     QLabel *timePlayed_, *lastPlayed_;
     QLabel *rootLabel_, *title_, *originalTitle_, *detail_, *notice_;
     QPushButton *scanButton_;
-    QAction *listPlay_, *listManage_, *listInstall_, *listForceClose_, *listOpenDirectory_, *listOpenPrefix_;
+    QAction *listHook_, *listPlay_, *listManage_, *listInstall_, *listForceClose_, *listOpenDirectory_, *listOpenPrefix_;
     QLineEdit *search_;
     QFileSystemWatcher watcher_;
     QTimer scanDelay_, scanPoll_, launchPoll_, syncTimer_, playtimeTimer_;
@@ -132,6 +137,9 @@ private:
     CopyTracker copyTracker_;
     QElapsedTimer discoveryClock_;
     QString rootPath_, scanRoot_, pendingLaunch_;
+    QString hookRequest_;
+    QPointer<HookInspector> hookInspector_;
+    bool hookRunning_ = false;
     bool pendingInstaller_ = false;
     bool pendingPrepare_ = false;
     bool rootRequiresDatabase_ = false;

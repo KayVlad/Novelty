@@ -162,6 +162,6 @@ Command extraLaunchCommand(const Library &, const Game &, const ExtraLaunch &);
 QStringList activeExtraPaths(const Library &, const Game &);
 int supervise(Library &, const QString &gameId, bool prepareOnly, const QString &tool = {},
               const std::optional<ExtraLaunch> &extra = {}, bool installing = false, bool debugWine = false,
-              const QString &winetricksApproval = {});
+              const QString &winetricksApproval = {}, const QString &hookSession = {});
 
 } // namespace novelty

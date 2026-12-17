@@ -1,3 +1,5 @@
+#include "hook_inspector.h"
+#include "hook_session.h"
 #include "download_progress.h"
 #include "playtime.h"
 #include "runtime.h"
@@ -146,7 +148,10 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     listInstall_->setVisible(false); table_->addAction(listInstall_);
     connect(listInstall_, &QAction::triggered, this, [this] { installFromPeer(); });
     listManage_->setShortcut(QKeySequence("Ctrl+M")); listManage_->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    table_->addAction(listPlay_); table_->addAction(listManage_); table_->setContextMenuPolicy(Qt::ActionsContextMenu);
+    listHook_ = new QAction("Play with hook", table_); listHook_->setObjectName("listHookAction");
+    listHook_->setShortcut(QKeySequence("Ctrl+Shift+P")); listHook_->setShortcutContext(Qt::WindowShortcut);
+    connect(listHook_, &QAction::triggered, this, &Window::playWithHook);
+    table_->addAction(listPlay_); table_->addAction(listHook_); table_->addAction(listManage_); table_->setContextMenuPolicy(Qt::ActionsContextMenu);
     listForceClose_ = new QAction("Force close", table_); listForceClose_->setObjectName("listForceCloseAction");
     listOpenDirectory_ = new QAction("Open directory", table_); listOpenDirectory_->setObjectName("listOpenDirectoryAction");
     listOpenPrefix_ = new QAction("Open Prefix", table_); listOpenPrefix_->setObjectName("listOpenPrefixAction");
@@ -167,6 +172,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
             connect(install, &QAction::triggered, this, [this] { installFromPeer(); });
             menu->popup(position); return;
         }
+        if (listHook_->isVisible()) menu->addAction(listHook_);
         auto forceClose = menu->addAction("Force close"); forceClose->setObjectName("cardForceCloseAction");
         forceClose->setVisible(library_ && canForceCloseGame(*library_, id));
         connect(forceClose, &QAction::triggered, this, &Window::forceCloseSelectedGame);
@@ -236,6 +242,8 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     auto footer = new QHBoxLayout; notice_ = new QLabel("", this); notice_->setObjectName("libraryNotice"); notice_->setTextFormat(Qt::PlainText); notice_->setWordWrap(true); footer->addWidget(notice_, 1);
     rootLabel_ = new QLabel("Choose a Games folder.", this); rootLabel_->setProperty("muted", true); rootLabel_->setTextFormat(Qt::RichText); rootLabel_->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard); rootLabel_->setMaximumWidth(380); rootLabel_->setObjectName("gamesFolderLink"); rootLabel_->setCursor(Qt::PointingHandCursor); footer->addWidget(rootLabel_); layout->addLayout(footer);
     downloads_ = new QVBoxLayout; layout->addLayout(downloads_);
+    if (QFileInfo::exists(appDataDirectory() + "/tools/lunahook/active.json"))
+        QTimer::singleShot(0, this, [this] { runHookManager("update"); });
     setStyleSheet(R"(
         QWidget { background: #0a1423; color: #dce5f1; font-size: 14px; }
         QLabel { background: transparent; }
@@ -338,7 +346,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
                 const auto completedId = pendingLaunch_;
                 const bool completedInstaller = pendingInstaller_;
                 const bool completedPrepare = pendingPrepare_;
-                launchPoll_.stop(); pendingLaunch_.clear(); pendingInstaller_ = false; pendingPrepare_ = false;
+                launchPoll_.stop(); finishHook(); pendingLaunch_.clear(); pendingInstaller_ = false; pendingPrepare_ = false;
                 refresh(); message(recovery.isEmpty() ? j["message"].toString(state) : recovery); scanDelay_.start();
                 if (completedPrepare && recovery.isEmpty() && state == "Ready" &&
                     !loadSaveServerConfig(*library_).enabled &&
@@ -359,10 +367,10 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
                     library_->game(completedId).executable.isEmpty()) chooseExecutable(completedId);
                 if (completedInstaller && recovery.isEmpty()) queueAutomaticMetadata(completedId);
             } else if (!active && QDateTime::currentMSecsSinceEpoch() - launchStarted_ > 10000) {
-                launchPoll_.stop(); pendingLaunch_.clear(); pendingInstaller_ = false; pendingPrepare_ = false;
+                launchPoll_.stop(); finishHook(); pendingLaunch_.clear(); pendingInstaller_ = false; pendingPrepare_ = false;
                 message("The launch supervisor did not start. Check the command-line output."); selectGame();
             }
-        } catch (const std::exception &e) { launchPoll_.stop(); pendingLaunch_.clear(); pendingInstaller_ = false; pendingPrepare_ = false; message(QString::fromUtf8(e.what())); }
+        } catch (const std::exception &e) { launchPoll_.stop(); finishHook(); pendingLaunch_.clear(); pendingInstaller_ = false; pendingPrepare_ = false; message(QString::fromUtf8(e.what())); }
     });
     syncTimer_.setInterval(30000);
     connect(&syncTimer_, &QTimer::timeout, this, [this] {
@@ -383,7 +391,70 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         QTimer::singleShot(0, this, [this] { if (rootPath_.isEmpty()) firstRunSetup(); });
     }
 }
+void Window::playWithHook() {
+    const auto g = selected();
+    if (!library_ || !rootAvailable() || !pendingLaunch_.isEmpty() || !hookRequest_.isEmpty() ||
+        model_->remoteGames.contains(g.id) || !hookGameEligible(g) || library_->busy(g.id)) return;
+    hookRequest_ = g.id; selectGame();
+    runHookManager("status", g.id);
+}
+void Window::finishHook() {
+    if (!hookRunning_) return;
+    hookRunning_ = false;
+    if (hookInspector_) hookInspector_->finish();
+    runHookManager("update");
+}
+void Window::runHookManager(const QString &action, const QString &id) {
+    auto process = new QProcess(this);
+    process->setObjectName("lunaHookManager");
+    try {
+        configureLunaHookManager(*process, action);
+    } catch (const std::exception &e) {
+        if (!id.isEmpty()) { hookRequest_.clear(); selectGame(); }
+        process->deleteLater(); message(QString::fromUtf8(e.what())); return;
+    }
+    auto row = new DownloadProgress(downloads_, "LunaHook", "Cancel");
+    if (action == "install") row->updateProgress("Installing verified text tools"); else row->hide();
+    connect(row->button, &QPushButton::clicked, process, [process] { process->terminate(); });
+    connect(process, &QProcess::readyReadStandardError, row, [process, row] {
+        const auto bytes = process->readAllStandardError();
+        process->setProperty("diagnostic", (process->property("diagnostic").toByteArray() + bytes).right(4096));
+        if (bytes.contains("NOVELTY_PROGRESS")) row->show();
+        row->readInstallerOutput(bytes);
+    });
+    connect(process, &QProcess::errorOccurred, this, [this, process, row, id](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            if (!id.isEmpty()) { hookRequest_.clear(); selectGame(); }
+            message("LunaHook manager could not start: " + process->errorString());
+            row->deleteLater(); process->deleteLater();
+        }
+    });
+    connect(process, &QProcess::finished, this, [this, process, row, action, id](int code, QProcess::ExitStatus exit) {
+        const auto result = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
+        const auto diagnostic = QString::fromUtf8(process->property("diagnostic").toByteArray()).trimmed().section('\n', -1);
+        row->deleteLater(); process->deleteLater();
+        if (!id.isEmpty()) { hookRequest_.clear(); selectGame(); }
+        if (exit != QProcess::NormalExit) { message("LunaHook operation stopped."); return; }
+        if (action == "status" && (code || !QFileInfo(result["path"].toString() + "/kimochi-hookd-x64.exe").isFile())) {
+            hookRequest_ = id;
+            if (QMessageBox::question(this, "Install text tools?", "Download and verify the shared LunaHook text tools for this game?",
+                    QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes) runHookManager("install", id);
+            else { hookRequest_.clear(); selectGame(); }
+        } else if (code) message(diagnostic.isEmpty() ? "LunaHook manager failed." : diagnostic);
+        else if (result["status"] == "staged") message("LunaHook update will activate between hook sessions.");
+        else if (!id.isEmpty() && pendingLaunch_.isEmpty()) launchGame(id, false, {}, {}, false, false, true);
+        else if (!id.isEmpty()) message("Text tools are ready. Use Play with hook after the running game closes.");
+    });
+    process->start();
+}
 Window::~Window() {
+    // QProcess can emit finished while its destructor waits. Disarm callbacks
+    // before Qt starts destroying the download row and the rest of the window.
+    for (auto manager : findChildren<QProcess *>("lunaHookManager", Qt::FindDirectChildrenOnly)) {
+        QObject::disconnect(manager, nullptr, nullptr, nullptr);
+        if (manager->state() != QProcess::NotRunning) manager->kill();
+        delete manager;
+    }
     delete runtimeJob_;
     delete umuJob_;
     delete downloadConnection_;
@@ -452,6 +523,8 @@ bool Window::rootAvailable() const {
     return library_ && QFileInfo(library_->root()).isDir() && QFileInfo(library_->dataRoot() + "/library.sqlite").isFile();
 }
 void Window::openRoot(const QString &root, bool allowCreation, const QString &initialRecipe) {
+    if (hookRunning_ || !hookRequest_.isEmpty() || (library_ && hookSessionInUse()))
+        throw std::runtime_error("Finish the active hook session before switching Games folders.");
     if (runtimeJob_ || umuJob_ || !model_->peerDownload.isEmpty() || geProgress_)
         throw std::runtime_error("Finish or cancel the active download before switching Games folders.");
     if (!allowCreation && !QFileInfo(QDir(root).filePath(".novelty/library.sqlite")).isFile())
@@ -565,6 +638,8 @@ void Window::selectGame() {
     model_->inspectionAllowed = accessible && !removing_ && !importing_;
     const auto index = table_->currentIndex();
     const bool remote = index.data(RemoteRole).toBool();
+    listHook_->setVisible(valid && accessible && !remote && hookGameEligible(g));
+    listHook_->setEnabled(index.data(LaunchableRole).toBool() && hookRequest_.isEmpty());
     listPlay_->setVisible(!remote); listManage_->setVisible(!remote); listInstall_->setVisible(remote);
     listForceClose_->setVisible(valid && accessible && !remote && canForceCloseGame(*library_, g.id));
     listOpenDirectory_->setVisible(!remote); listOpenPrefix_->setVisible(!remote);

@@ -512,6 +512,18 @@ int main(int argc, char **argv) {
         interruptTransfer = true; runGameTransfer();
         if (!interrupted || !installedId.isEmpty() || !newDevice.games().isEmpty())
             throw std::runtime_error("An interrupted transfer registered a game");
+        // Simulate an outdated staged file + removed file left behind from an interrupted attempt;
+        // retrying must self-heal by pruning stale entries and re-downloading changed files.
+        const auto stageDir = newDevice.root() + "/.novelty-incoming-" +
+            ensureDeviceIdentity(deck).fingerprint.left(16) + '-' + loadSaveConfig(deck, deckGame.id).profileGameId;
+        if (!QFileInfo(stageDir).isDir()) throw std::runtime_error("Expected incoming LAN stage after interruption");
+        {
+            QFile stale(stageDir + "/obsolete-from-prior-attempt.bin");
+            if (!stale.open(QIODevice::WriteOnly) || stale.write("stale") != 5)
+                throw std::runtime_error("Could not seed stale staged file");
+            QFile outdated(stageDir + "/Game.exe");
+            if (outdated.open(QIODevice::WriteOnly)) outdated.write("outdated-bytes");
+        }
         registrationSql("CREATE TRIGGER fail_game_update BEFORE UPDATE ON games BEGIN SELECT RAISE(ABORT,'injected registration failure'); END");
         runGameTransfer();
         if (gameError.isEmpty() || !installedId.isEmpty() ||
@@ -537,8 +549,9 @@ int main(int argc, char **argv) {
             canonicalPath(newDevice.prefix(installedId) + "/drive_c/NoveltyGames") != newDevice.root())
             throw std::runtime_error("LAN install did not reproduce the source environment.");
         if (!senderProtected || newDevice.games().size() != 1 || QFileInfo::exists(newDevice.root() + "/Game/.novelty-transfer.json") ||
+            QFileInfo::exists(newDevice.root() + "/Game/obsolete-from-prior-attempt.bin") ||
             QFileInfo::exists(newDevice.game(installedId).folder + "/saves/slot1.sav"))
-            throw std::runtime_error("Retry duplicated the game or transferred saves with installation files.");
+            throw std::runtime_error("Retry duplicated the game, kept stale files, or transferred saves with installation files.");
         QElapsedTimer unlockWait; unlockWait.start();
         while (deck.supervisorActive(deckGame.id) && unlockWait.elapsed() < 2000) {
             QCoreApplication::processEvents(); QThread::msleep(5);
@@ -548,6 +561,15 @@ int main(int argc, char **argv) {
         unlocked.unlock();
         rememberPeerEndpoint(newDevice, ensureDeviceIdentity(deck).fingerprint,
                              "127.0.0.1", trustedListener.serverPort());
+        {
+            // While the source game is busy, save lookup must report a clean busy error rather than dropping the connection.
+            QLockFile busyLock(deck.gamePath(deckGame.id, "launch.lock")); busyLock.setStaleLockTime(0);
+            if (!busyLock.tryLock()) throw std::runtime_error("Could not hold source lock for busy save test");
+            const auto busySaves = refreshLinkedPeerSaves(newDevice, installedId);
+            busyLock.unlock();
+            if (busySaves.issues.isEmpty() || !busySaves.issues.first().contains("busy", Qt::CaseInsensitive))
+                throw std::runtime_error(("Busy source did not return a clear error: " + busySaves.issues.join("; ")).toStdString());
+        }
         const auto gameSaves = refreshLinkedPeerSaves(newDevice, installedId);
         if (!gameSaves.issues.isEmpty() || gameSaves.snapshotsImported != 3 ||
             importedSaveCandidates(newDevice, installedId).size() != 1)

@@ -1,0 +1,208 @@
+{
+  "schema": 1,
+  "recommended": "12.1.4.1+1",
+  "releases": {
+    "12.1.4.1": {
+      "source": "https://github.com/HIllya51/LunaTranslator/tree/e8ba0dc40e017882c78196abe7b4129356b6ff9c",
+      "url": "https://github.com/HIllya51/LunaTranslator/releases/download/v12.1.4.1/LunaTranslator_x64_win7.zip",
+      "size": 53339059,
+      "sha256": "fab29c0282e8486805d7b8b401a040188e73b780a01b1f108afa5051161286e8",
+      "files": {
+        "BakinClrHelper.dll": {
+          "member": "LunaTranslator_x64_win7/files/LunaHook/BakinClrHelper.dll",
+          "size": 4096,
+          "sha256": "9d5fbaa95303b894f34cc0b67b34b66221feeb53ff334d0d0b348f222933dece"
+        },
+        "LunaHook32.dll": {
+          "member": "LunaTranslator_x64_win7/files/LunaHook/LunaHook32.dll",
+          "size": 2183480,
+          "sha256": "bfc7d42284e5fa09d7119996616c44c30ea2c0e1b7458de72e213bd9dd87214b"
+        },
+        "LunaHook64.dll": {
+          "member": "LunaTranslator_x64_win7/files/LunaHook/LunaHook64.dll",
+          "size": 2667832,
+          "sha256": "f9ed9c16e84b5450d006d2c6f8328e30e394ea0fd63451f051c15a00705ab82d"
+        },
+        "LunaHost64.dll": {
+          "member": "LunaTranslator_x64_win7/files/LunaHook/LunaHost64.dll",
+          "size": 337208,
+          "sha256": "3d70154f39ceacddc2d335f23a03217ef0951ecf5b5cfac6c6464e63d6c0f75a"
+        },
+        "LunaTmpFontLoader.dll": {
+          "member": "LunaTranslator_x64_win7/files/LunaHook/LunaTmpFontLoader.dll",
+          "size": 15872,
+          "sha256": "7f5455345c53fd12dfaaf783654ff9f37cc9a5ee4ea28604ab9bd68a3efe44c6"
+        },
+        "LunaSubprocess32.exe": {
+          "member": "LunaTranslator_x64_win7/files/LunaSubprocess32.exe",
+          "size": 320832,
+          "sha256": "f86e4c2c81fa53d87e1532fde161b092c3787eddbed221ed95f39844a32116b7"
+        },
+        "LunaSubprocess64.exe": {
+          "member": "LunaTranslator_x64_win7/files/LunaSubprocess64.exe",
+          "size": 513344,
+          "sha256": "242d6f7904e1330e82aff9c109e4c2d324d15253b6b25270e02914b63020b34e"
+        },
+        "LICENSE.Artikash.Textractor": {
+          "member": "LunaTranslator_x64_win7/LICENSES/LICENSE.Artikash.Textractor",
+          "size": 35821,
+          "sha256": "0b383d5a63da644f628d99c33976ea6487ed89aaa59f0b3257992deac1171e6b"
+        },
+        "LICENSE.Chuyu-Team.VC-LTL5": {
+          "member": "LunaTranslator_x64_win7/LICENSES/LICENSE.Chuyu-Team.VC-LTL5",
+          "size": 14066,
+          "sha256": "bd598a2270a8eb86edb250ebe7524149175098e1efae4bdf5bd402ce148ea8ab"
+        },
+        "LICENSE.Chuyu-Team.YY-Thunks": {
+          "member": "LunaTranslator_x64_win7/LICENSES/LICENSE.Chuyu-Team.YY-Thunks",
+          "size": 1088,
+          "sha256": "8b0d79abcb6a198d472eac3e756a136ab51a0b3ad72784847a81395763eb7889"
+        },
+        "LICENSE.k2-fsa.sherpa-onnx": {
+          "member": "LunaTranslator_x64_win7/LICENSES/LICENSE.k2-fsa.sherpa-onnx",
+          "size": 11560,
+          "sha256": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5"
+        },
+        "LICENSE.LunaTranslator": {
+          "member": "LunaTranslator_x64_win7/LICENSES/LICENSE.LunaTranslator",
+          "size": 35823,
+          "sha256": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809"
+        },
+        "LICENSE.microsoft.PowerToys": {
+          "member": "LunaTranslator_x64_win7/LICENSES/LICENSE.microsoft.PowerToys",
+          "size": 1141,
+          "sha256": "38c9aa5af51198a6294d164fb1a88bc5e78ba7a19359b50e258da6ea5fff6b4a"
+        },
+        "LICENSE.TsudaKageyu.minhook": {
+          "member": "LunaTranslator_x64_win7/LICENSES/LICENSE.TsudaKageyu.minhook",
+          "size": 4446,
+          "sha256": "4f21f857550d7be854da6ea5f2da4e6775ca4e3fbb535e4f3d961c47d0bf3335"
+        },
+        "AUTHORS.uchardet": {
+          "notice": "AUTHORS.uchardet",
+          "size": 449,
+          "sha256": "36c52690fb39c9c4d2929577577050f486b5be36acb5c0038339b7b83c892536"
+        },
+        "COPYING.uchardet": {
+          "notice": "COPYING.uchardet",
+          "size": 70517,
+          "sha256": "107a29ccdd2d778aa2df5462f85dddfa099059abd22e064e07ec2cc9bafc37cd"
+        },
+        "LICENSE.cpp-base64": {
+          "notice": "LICENSE.cpp-base64",
+          "size": 1191,
+          "sha256": "aa85a4b425bd0ffe295c08efddc253296c50afdabb39b8fe3f1ece0325266b2a"
+        }
+      }
+    },
+    "12.1.4.1+1": {
+      "source": "https://github.com/HIllya51/LunaTranslator/tree/e8ba0dc40e017882c78196abe7b4129356b6ff9c",
+      "url": "https://github.com/HIllya51/LunaTranslator/releases/download/v12.1.4.1/LunaTranslator_x64_win7.zip",
+      "size": 53339059,
+      "sha256": "fab29c0282e8486805d7b8b401a040188e73b780a01b1f108afa5051161286e8",
+      "files": {
+        "BakinClrHelper.dll": {
+          "member": "LunaTranslator_x64_win7/files/LunaHook/BakinClrHelper.dll",
+          "size": 4096,
+          "sha256": "9d5fbaa95303b894f34cc0b67b34b66221feeb53ff334d0d0b348f222933dece"
+        },
+        "LunaHook32.dll": {
+          "member": "LunaTranslator_x64_win7/files/LunaHook/LunaHook32.dll",
+          "size": 2183480,
+          "sha256": "bfc7d42284e5fa09d7119996616c44c30ea2c0e1b7458de72e213bd9dd87214b"
+        },
+        "LunaHook64.dll": {
+          "member": "LunaTranslator_x64_win7/files/LunaHook/LunaHook64.dll",
+          "size": 2667832,
+          "sha256": "f9ed9c16e84b5450d006d2c6f8328e30e394ea0fd63451f051c15a00705ab82d"
+        },
+        "LunaHost64.dll": {
+          "member": "LunaTranslator_x64_win7/files/LunaHook/LunaHost64.dll",
+          "size": 337208,
+          "sha256": "3d70154f39ceacddc2d335f23a03217ef0951ecf5b5cfac6c6464e63d6c0f75a"
+        },
+        "LunaTmpFontLoader.dll": {
+          "member": "LunaTranslator_x64_win7/files/LunaHook/LunaTmpFontLoader.dll",
+          "size": 15872,
+          "sha256": "7f5455345c53fd12dfaaf783654ff9f37cc9a5ee4ea28604ab9bd68a3efe44c6"
+        },
+        "LICENSE.Artikash.Textractor": {
+          "member": "LunaTranslator_x64_win7/LICENSES/LICENSE.Artikash.Textractor",
+          "size": 35821,
+          "sha256": "0b383d5a63da644f628d99c33976ea6487ed89aaa59f0b3257992deac1171e6b"
+        },
+        "LICENSE.Chuyu-Team.VC-LTL5": {
+          "member": "LunaTranslator_x64_win7/LICENSES/LICENSE.Chuyu-Team.VC-LTL5",
+          "size": 14066,
+          "sha256": "bd598a2270a8eb86edb250ebe7524149175098e1efae4bdf5bd402ce148ea8ab"
+        },
+        "LICENSE.Chuyu-Team.YY-Thunks": {
+          "member": "LunaTranslator_x64_win7/LICENSES/LICENSE.Chuyu-Team.YY-Thunks",
+          "size": 1088,
+          "sha256": "8b0d79abcb6a198d472eac3e756a136ab51a0b3ad72784847a81395763eb7889"
+        },
+        "LICENSE.k2-fsa.sherpa-onnx": {
+          "member": "LunaTranslator_x64_win7/LICENSES/LICENSE.k2-fsa.sherpa-onnx",
+          "size": 11560,
+          "sha256": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5"
+        },
+        "LICENSE.LunaTranslator": {
+          "member": "LunaTranslator_x64_win7/LICENSES/LICENSE.LunaTranslator",
+          "size": 35823,
+          "sha256": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809"
+        },
+        "LICENSE.microsoft.PowerToys": {
+          "member": "LunaTranslator_x64_win7/LICENSES/LICENSE.microsoft.PowerToys",
+          "size": 1141,
+          "sha256": "38c9aa5af51198a6294d164fb1a88bc5e78ba7a19359b50e258da6ea5fff6b4a"
+        },
+        "LICENSE.TsudaKageyu.minhook": {
+          "member": "LunaTranslator_x64_win7/LICENSES/LICENSE.TsudaKageyu.minhook",
+          "size": 4446,
+          "sha256": "4f21f857550d7be854da6ea5f2da4e6775ca4e3fbb535e4f3d961c47d0bf3335"
+        },
+        "AUTHORS.uchardet": {
+          "notice": "AUTHORS.uchardet",
+          "size": 449,
+          "sha256": "36c52690fb39c9c4d2929577577050f486b5be36acb5c0038339b7b83c892536"
+        },
+        "COPYING.uchardet": {
+          "notice": "COPYING.uchardet",
+          "size": 70517,
+          "sha256": "107a29ccdd2d778aa2df5462f85dddfa099059abd22e064e07ec2cc9bafc37cd"
+        },
+        "LICENSE.cpp-base64": {
+          "notice": "LICENSE.cpp-base64",
+          "size": 1191,
+          "sha256": "aa85a4b425bd0ffe295c08efddc253296c50afdabb39b8fe3f1ece0325266b2a"
+        },
+        "kimochi-hookd-x64.exe": {
+          "deb": "usr/lib/Kimochi/hookd/kimochi-hookd-x64.exe",
+          "size": 446464,
+          "sha256": "71c970aa9ecf979831cc6d55b75203fa6e7323f5da0103195eb8e86f04fea477"
+        },
+        "kimochi-hookd-x86.exe": {
+          "deb": "usr/lib/Kimochi/hookd/x86/kimochi-hookd-x86.exe",
+          "size": 481792,
+          "sha256": "80f65763ab0a2b78a3379dcd95d3d23c21c972928c74deee6544721facff3448"
+        },
+        "LICENSE.kimochi": {
+          "deb": "usr/lib/Kimochi/licenses/LICENSE",
+          "size": 35149,
+          "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        },
+        "NOTICE.kimochi": {
+          "deb": "usr/lib/Kimochi/licenses/NOTICE",
+          "size": 16388,
+          "sha256": "5b704cf626f7f44c6b5ff65f313e09202dddbac93efda2faa1ffb24af231bd71"
+        }
+      },
+      "provider": {
+        "url": "https://github.com/hamstu/kimochi/releases/download/v1.2.0/Kimochi_1.2.0_amd64.deb",
+        "source": "https://github.com/hamstu/kimochi/tree/c25d7b1492c335ebc9c1ca38b12c1700ebeba4a3/hookd",
+        "size": 59851830,
+        "sha256": "80642064f42bb070b18474386282659537a5e5f2adbe62dd4d375e8904f80e04"
+      }
+    }
+  }
+}

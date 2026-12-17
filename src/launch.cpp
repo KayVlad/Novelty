@@ -4,6 +4,7 @@
 #include "setup.h"
 #include "recipes.h"
 #include "runtime.h"
+#include "hook_session.h"
 #include "saves.h"
 #include "save_server_config.h"
 #include "save_server_sync.h"
@@ -204,7 +205,7 @@ QStringList activeExtraPaths(const Library &lib, const Game &g) {
     return {};
 }
 int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &tool, const std::optional<ExtraLaunch> &request,
-              bool installing, bool debugWine, const QString &winetricksApprovalToken) {
+              bool installing, bool debugWine, const QString &winetricksApprovalToken, const QString &hookSession) {
     auto extra = request;
     if (!lib.recoveryIssue(id).isEmpty()) return 2;
     QDir().mkpath(QFileInfo(lib.gamePath(id, "launch.lock")).absolutePath());
@@ -223,6 +224,9 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
         }
         if (g.backend == "umu" && !g.umuLauncher.isEmpty() && g.umuResolved.isEmpty())
             g.umuResolved = resolveUmuSelector(lib.root(), g.umuLauncher);
+        if (!hookSession.isEmpty() && (!validHookId(hookSession) || !hookGameEligible(g) || installing || prepareOnly || !tool.isEmpty() || extra || debugWine))
+            fail("Play with hook is available for an ordinary local Windows game launch only.");
+        if (!hookSession.isEmpty()) claimHookRequest(lib, g, hookSession);
         const auto requiredApproval = winetricksApproval(lib, g);
         if (!requiredApproval.isEmpty() && requiredApproval != winetricksApprovalToken)
             fail("Winetricks components need approval before preparation: " + pendingWinetricks(lib, g).join(", ") +
@@ -357,7 +361,7 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
             catch (const std::exception &e) { snapshotIssue = QString::fromUtf8(e.what()); log.write(("Save snapshot pending: " + snapshotIssue + "\n").toUtf8()); }
         };
         int result = 0;
-        try { result = executeTracked(lib, id, cmd, log, ordinaryPlay); }
+        try { result = executeTracked(lib, id, cmd, log, ordinaryPlay, hookSession); }
         catch (...) {
             finishSaves();
             throw;

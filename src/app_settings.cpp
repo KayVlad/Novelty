@@ -64,6 +64,15 @@ QJsonObject validated(const QJsonObject &input, const QJsonObject &defaults, con
             if (!path.isString() || !QDir::isAbsolutePath(path.toString()) || path.toString().contains(QChar::Null))
                 fail("Invalid external Proton registration.");
     }
+    const auto checkedInt = [&](const char *key, int minValue, int maxValue, const char *error) {
+        if (!result.contains(key)) return;
+        const double raw = result[key].toDouble(-1);
+        const int value = result[key].toInt(-1);
+        if (double(value) != raw || value < minValue || value > maxValue) fail(error);
+    };
+    checkedInt("hookWebSocketPort", 1024, 65535, "hookWebSocketPort must be between 1024 and 65535.");
+    checkedInt("hookFlushMs", 0, 1500, "hookFlushMs must be between 0 and 1500.");
+    checkedInt("hookFontSize", 10, 36, "hookFontSize must be between 10 and 36.");
     return result;
 }
 QJsonObject loadConfig(const QString &path, const QJsonObject &defaults) {

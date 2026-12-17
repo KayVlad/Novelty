@@ -1,5 +1,6 @@
 #include "provisioning.h"
 #include "download_progress.h"
+#include "app_settings.h"
 #include <QtCore/qpointer.h>
 #include "game_environment_bundle.h"
 #include "recipes.h"
@@ -26,6 +27,8 @@
 #include <stdexcept>
 #ifdef __linux__
 #include <csignal>
+#include <sys/prctl.h>
+#include <unistd.h>
 #endif
 
 namespace novelty {
@@ -80,6 +83,20 @@ QString installerPython() {
     const auto portable = resolveProgram(bundled);
     return portable.isEmpty() ? resolveProgram("python3") : portable;
 }
+}
+void configureLunaHookManager(QProcess &process, const QString &action) {
+    const auto python = installerPython();
+    if (python.isEmpty()) throw std::runtime_error("Python 3 is required to manage LunaHook.");
+    process.setProcessEnvironment(externalToolEnvironment());
+    process.setProgram(python);
+    process.setArguments({installerHelper("install-lunahook.py", {}), appDataDirectory(), action});
+#ifdef __linux__
+    const auto owner = getpid();
+    process.setChildProcessModifier([owner] {
+        // A terminated GUI or CLI must not leave an installer publishing in the background.
+        if (prctl(PR_SET_PDEATHSIG, SIGTERM) != 0 || getppid() != owner) _exit(1);
+    });
+#endif
 }
 QDialog *beginUmuDownload(QWidget *parent, const QString &libraryRoot, QVBoxLayout *footer, const QString &helper, bool startImmediately) {
     try {

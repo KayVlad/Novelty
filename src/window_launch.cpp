@@ -1,3 +1,5 @@
+#include "hook_inspector.h"
+#include "hook_session.h"
 #include "window_internal.h"
 
 namespace novelty {
@@ -183,11 +185,12 @@ void Window::launch(bool prepareOnly, const QString &tool, const std::optional<E
     }
     launchGame(id, prepareOnly, tool, extra, installing, debugWine);
 }
-void Window::launchGame(const QString &id, bool prepareOnly, const QString &tool, const std::optional<ExtraLaunch> &extra, bool installing, bool debugWine) {
+void Window::launchGame(const QString &id, bool prepareOnly, const QString &tool, const std::optional<ExtraLaunch> &extra, bool installing, bool debugWine, bool withHook) {
     if (!library_ || id.isEmpty() || !pendingLaunch_.isEmpty() || importing_ || id == model_->preparingGame || id == model_->peerDownload) return;
     try {
         if (!rootAvailable()) throw std::runtime_error("Games library unavailable. Reconnect it and press Rescan.");
         auto g = library_->game(id);
+        if (withHook && !hookGameEligible(g)) throw std::runtime_error("Choose a locally installed Windows game.");
         if (!library_->recoveryIssue(g.id).isEmpty()) throw std::runtime_error(library_->recoveryIssue(g.id).toStdString());
         if (library_->busy(g.id)) throw std::runtime_error("This game is already running or preparing.");
         if (!installing && g.installPending) throw std::runtime_error("Finish or detect the installation before playing.");
@@ -196,7 +199,7 @@ void Window::launchGame(const QString &id, bool prepareOnly, const QString &tool
             if (!chooseExecutable(g.id)) return;
             g = library_->game(g.id);
         }
-        if (!prepareLaunchRuntime(g, [=, this] { launchGame(id, prepareOnly, tool, extra, installing, debugWine); })) return;
+        if (!prepareLaunchRuntime(g, [=, this] { launchGame(id, prepareOnly, tool, extra, installing, debugWine, withHook); })) return;
         QString approvedWinetricks;
         const auto pendingComponents = pendingWinetricks(*library_, g);
         if (!pendingComponents.isEmpty()) {
@@ -222,10 +225,19 @@ void Window::launchGame(const QString &id, bool prepareOnly, const QString &tool
             for (const auto &argument : extra->arguments) arguments.append("--extra-arg=" + argument);
             if (extra->locale) arguments.append("--extra-locale=" + *extra->locale);
         }
+        if (withHook) {
+            hookInspector_ = new HookInspector(library_->root(), g.id, g.name, this);
+            arguments.append({"--hook", hookInspector_->session()});
+            hookInspector_->show();
+        }
         library_->recordStatus(g.id, "Starting");
         p.setArguments(arguments);
         p.setWorkingDirectory(g.workingDirectory);
-        if (!p.startDetached()) throw std::runtime_error("Could not start the launch supervisor.");
+        if (!p.startDetached()) {
+            if (withHook && hookInspector_) hookInspector_->finish();
+            throw std::runtime_error("Could not start the launch supervisor.");
+        }
+        hookRunning_ = withHook;
         pendingLaunch_ = g.id; pendingInstaller_ = installing; pendingPrepare_ = prepareOnly; launchStarted_ = QDateTime::currentMSecsSinceEpoch();
         launchPoll_.start(); selectGame(); message(debugWine ? "Launching once with Wine debug…" : installing ? "Opening installer… Choose C:\\NoveltyGames\\" + QFileInfo(g.folder).fileName() + " as the destination." : extra ? "Starting executable…" : !tool.isEmpty() ? "Opening " + tool + "…" : prepareOnly ? "Preparing game…" : "Starting game…");
     } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }

@@ -177,7 +177,9 @@ void writeGameEnvironment(const Library &lib, const Game &original, const QStrin
         if (info.isSymLink()) {
             const auto target = info.symLinkTarget();
             // Host user folders must become private local folders, never copies of the host's personal files.
-            static const QRegularExpression userFolder("^prefix/drive_c/users/[^/]+/(?:Desktop|Documents|Downloads|Music|Pictures|Videos|My Documents)$");
+            static const QRegularExpression userFolder(
+                "^prefix/drive_c/users/[^/]+/(?:Desktop|Documents|Downloads|Music|Pictures|Videos|"
+                "My Documents|My Music|My Pictures|My Videos|Saved Games|Templates|Contacts|Favorites|Links|Searches)$");
             if (userFolder.match(path).hasMatch() && !target.startsWith(prefix + '/')) {
                 add({{"path", path}, {"type", "directory"}}); return;
             }
@@ -188,6 +190,12 @@ void writeGameEnvironment(const Library &lib, const Game &original, const QStrin
             if (path == "prefix/dosdevices/z:" && target == "/") {
                 add({{"path", path}, {"type", "link"}, {"target", "@host-root"}}); return;
             }
+            // Host-specific Wine device/mount symlinks (e.g. d:, e:, com1, lpt1) are machine-local
+            // and cannot be reproduced on another device; skip them rather than aborting transfer.
+            static const QRegularExpression hostDosDevice("^prefix/dosdevices/(?:[a-z]:|com[1-9]|lpt[1-9]|unc)$",
+                                                          QRegularExpression::CaseInsensitiveOption);
+            if (hostDosDevice.match(path).hasMatch() && path != "prefix/dosdevices/c:" && path != "prefix/dosdevices/z:")
+                return;
             if (!supportedSystemFont(info))
                 fail("Cannot transfer an external host-file or directory link: " + absolute + " -> " + target);
         }
@@ -321,9 +329,25 @@ Game restoreGameEnvironment(const Library &lib, const Game &local, const QString
     if (!QDir().mkpath(QFileInfo(destination).absolutePath())) fail("Cannot create received environment storage.");
     const QJsonObject ownership{{"schema", 1}, {"sha256", sha256}, {"game_id", local.id}};
     if (exists(destination)) {
-        auto saved = readJson(destination + "/ownership.json"); saved.remove("prefix_identity");
-        if (saved != ownership) fail("A different local environment already exists.");
-    } else {
+        auto saved = readJson(destination + "/ownership.json");
+        const auto savedPrefixId = saved.take("prefix_identity").toString();
+        if (saved != ownership) {
+            // If a prior LAN transfer failed mid-finalization and the source regenerated the
+            // environment bundle on retry, replace only our own unfinished transfer state.
+            const bool unfinishedTransfer = QFileInfo::exists(local.folder + "/.novelty-transfer.json") &&
+                saved["schema"].toInt() == 1 && saved["game_id"].toString() == local.id;
+            const bool ownedPrefix = !exists(lib.prefix(local.id)) ||
+                (!savedPrefixId.isEmpty() && folderIdentity(lib.prefix(local.id)) == savedPrefixId);
+            if (!unfinishedTransfer || !ownedPrefix)
+                fail("A different local environment already exists.");
+            if (exists(lib.prefix(local.id)) && !QDir(lib.prefix(local.id)).removeRecursively())
+                fail("Cannot replace unfinished transferred prefix.");
+            if (!QDir(destination).removeRecursively())
+                fail("Cannot replace unfinished transferred environment.");
+            persistParent(destination);
+        }
+    }
+    if (!exists(destination)) {
         if (exists(lib.prefix(local.id))) fail("A local prefix already exists; refusing to replace it with peer state.");
         requireAvailableSpace(lib.root(), total);
         QTemporaryDir temporary(lib.gamePath(local.id, "environment-stage-XXXXXX"));

@@ -95,8 +95,11 @@ int main(int argc, char **argv) {
         QDir().mkpath(prefix + "/dosdevices");
         require(QFile::link(prefix + "/drive_c", prefix + "/dosdevices/c:"), "C drive");
         require(QFile::link("/", prefix + "/dosdevices/z:"), "Z drive");
+        require(QFile::link(temporary.path(), prefix + "/dosdevices/d:"), "host removable drive link");
+        require(QFile::link("/dev/null", prefix + "/dosdevices/com1"), "host serial device link");
         QDir().mkpath(prefix + "/drive_c/users/steamuser");
         require(QFile::link(temporary.path(), prefix + "/drive_c/users/steamuser/Documents"), "host user directory");
+        require(QFile::link(temporary.path(), prefix + "/drive_c/users/steamuser/Saved Games"), "host saved games directory");
         preparePrefix(source, game, [] { return 0; }); ensureGameMappings(source, game);
         auto receipt = readJson(source.gamePath(game.id, "recipe.lock.json")); receipt["winetricks_applied"] = QJsonArray{"corefonts"}; writeJson(source.gamePath(game.id, "recipe.lock.json"), receipt);
         write(source.dataRoot() + "/runtime/umu/steamrt3/.installed.ok", "ready");
@@ -121,6 +124,10 @@ int main(int argc, char **argv) {
         require(read(target.prefix(local.id) + "/drive_c/windows/system32/component.dll") == "installed component", "installed prefix component retained");
         require(!QFileInfo::exists(target.prefix(local.id) + "/drive_c/users/steamuser/AppData/Roaming/GameSaves/slot.sav"), "mapped prefix saves excluded");
         require(QFileInfo(target.prefix(local.id) + "/drive_c/users/steamuser/Documents").isDir() && !QFileInfo(target.prefix(local.id) + "/drive_c/users/steamuser/Documents").isSymLink(), "personal directory links become private directories");
+        require(QFileInfo(target.prefix(local.id) + "/drive_c/users/steamuser/Saved Games").isDir() && !QFileInfo(target.prefix(local.id) + "/drive_c/users/steamuser/Saved Games").isSymLink(), "extra Wine user folder links become private directories");
+        require(!QFileInfo::exists(target.prefix(local.id) + "/dosdevices/d:") && !QFileInfo(target.prefix(local.id) + "/dosdevices/d:").isSymLink() &&
+                !QFileInfo::exists(target.prefix(local.id) + "/dosdevices/com1") && !QFileInfo(target.prefix(local.id) + "/dosdevices/com1").isSymLink(),
+                "machine-local Wine dosdevices links are omitted on transfer");
         auto targetWindows = local.folder; targetWindows.replace('/', "\\\\");
         require(read(target.prefix(local.id) + "/system.reg").contains(targetWindows.toUtf8()) && !read(target.prefix(local.id) + "/system.reg").contains(windowsPath.toUtf8()), "registry install paths rebound");
         require(read(target.prefix(local.id) + "/user.reg").contains(target.prefix(local.id).toUtf8()), "registry prefix path rebound");
