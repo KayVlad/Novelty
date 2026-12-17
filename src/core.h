@@ -18,7 +18,7 @@ struct Game {
     QString installer;
     bool installPending = false;
     QString folderIdentity, source = "manual";
-    QString engine = "Generic", category = "game", evidence;
+    QString engine = "Generic", category = "game";
     QString recipeId, recipeRevision, runnerSelector, umuLauncher, umuResolved, umuGameId, store;
     QStringList winetricks;
     QJsonArray recipeSaves;
@@ -32,7 +32,7 @@ struct Game {
 };
 
 struct Candidate {
-    QString folder, name, engine = "Generic", evidence;
+    QString folder, name, engine = "Generic";
     QStringList executables;
     bool native = false;
     QStringList watchDirectories;

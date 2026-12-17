@@ -1,53 +1,60 @@
-#include "playtime.h"
-#include "playtime_chart.h"
 #include "game_environment.h"
-#include <QtCore/qlocale.h>
 #include "window_internal.h"
+#include <QtCore/qlocale.h>
 #include <QtCore/qregularexpression.h>
-#include <QtGui/qpixmap.h>
 #include <QtGui/qfontdatabase.h>
-#include <QtWidgets/qscrollbar.h>
+#include <QtGui/qpixmap.h>
 #include <QtGui/qtextcursor.h>
+#include <QtWidgets/qscrollbar.h>
 #include <initializer_list>
 
 namespace novelty {
 namespace {
 QFormLayout *manageForm(QWidget *parent = nullptr) {
-    auto form = new QFormLayout(parent);
+    auto *form = new QFormLayout(parent);
     form->setFormAlignment(Qt::AlignTop);
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->setRowWrapPolicy(QFormLayout::WrapLongRows);
-    form->setHorizontalSpacing(16); form->setVerticalSpacing(10);
+    form->setHorizontalSpacing(16);
+    form->setVerticalSpacing(10);
     return form;
 }
 QScrollArea *manageScroll(QWidget *content, QWidget *parent) {
-    auto scroll = new QScrollArea(parent);
-    scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame);
+    auto *scroll = new QScrollArea(parent);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scroll->setWidget(content); return scroll;
+    scroll->setWidget(content);
+    return scroll;
 }
 QWidget *manageActions(QWidget *parent, std::initializer_list<QPushButton *> actions) {
-    auto box = new QWidget(parent); auto row = new QHBoxLayout(box);
+    auto *box = new QWidget(parent);
+    auto *row = new QHBoxLayout(box);
     row->setContentsMargins(0, 0, 0, 0);
-    for (auto action : actions) row->addWidget(action);
-    row->addStretch(); return box;
+    for (auto *action : actions) row->addWidget(action);
+    row->addStretch();
+    return box;
 }
 QLabel *manageDetail(QFormLayout *form, const QString &caption, const QString &text) {
-    auto value = new QLabel(text.isEmpty() ? QStringLiteral("—") : text);
-    value->setWordWrap(true); value->setTextFormat(Qt::PlainText);
+    auto *value = new QLabel(text.isEmpty() ? QStringLiteral("—") : text);
+    value->setWordWrap(true);
+    value->setTextFormat(Qt::PlainText);
     value->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    form->addRow(caption, value); return value;
+    form->addRow(caption, value);
+    return value;
 }
 void managePath(QLineEdit *field, const QString &name) {
-    field->setObjectName(name); field->setMinimumWidth(0);
+    field->setObjectName(name);
+    field->setMinimumWidth(0);
     field->setToolTip(field->text());
     QObject::connect(field, &QLineEdit::textChanged, field, [field](const QString &text) { field->setToolTip(text); });
 }
 QLabel *manageHeading(const QString &text, QWidget *parent) {
-    auto label = new QLabel(text.toUpper(), parent);
-    label->setProperty("sectionHeading", true); return label;
+    auto *label = new QLabel(text.toUpper(), parent);
+    label->setProperty("sectionHeading", true);
+    return label;
 }
 QString shortDescription(const QString &description) {
     const auto text = description.simplified();
@@ -57,627 +64,876 @@ QString shortDescription(const QString &description) {
     return text.left(end).trimmed() + "…";
 }
 QString overviewStatusText(const QString &status) {
-    if (QStringList{"umu missing", "Choose runner", "Runner unavailable", "Runner changed"}.contains(status)) return "Needs setup";
+    if (QStringList{"umu missing", "Choose runner", "Runner unavailable", "Runner changed"}.contains(status))
+        return "Needs setup";
     return status;
 }
+QJsonArray mappingArray(const QList<SaveMapping> &mappings) {
+    QJsonArray values;
+    for (const auto &mapping : mappings)
+        values.append(QJsonObject{{"scope", mapping.scope}, {"path", mapping.path}});
+    return values;
+}
 } // namespace
-void Window::manage() {
-    auto g = selected(); if (!library_ || g.id.isEmpty() || g.id == model_->preparingGame || g.id == model_->peerDownload || model_->remoteGames.contains(g.id)) return;
-    QJsonObject librarySettings;
-    try { librarySettings = library_->settings(); }
-    catch (const std::exception &error) { message(QString::fromUtf8(error.what())); return; }
-    std::function<bool()> ensureSaved = [] { return true; };
-    std::function<bool(bool)> saveChanges;
-    std::function<bool()> hasPending;
-    std::function<void()> checkpointForm = [] {};
-    QSet<QString> explicitEdits, resetKeys;
-    QDialog d(this); d.setObjectName("manageDialog"); d.setWindowTitle("Manage — " + g.name); d.resize(860, 650); d.setMinimumSize(760, 560);
-    auto layout = new QVBoxLayout(&d); layout->setContentsMargins(18, 14, 18, 16); layout->setSpacing(12);
-    auto tabs = new QTabWidget(&d); layout->addWidget(tabs, 1);
-    tabs->setObjectName("manageTabs");
-    auto editingStatus = new QLabel(&d); editingStatus->setObjectName("manageEditingStatus");
-    editingStatus->setWordWrap(true); editingStatus->setTextFormat(Qt::PlainText); layout->insertWidget(0, editingStatus);
 
-    auto overview = new QWidget(&d); auto overviewLayout = new QVBoxLayout(overview);
-    overviewLayout->setContentsMargins(14, 14, 14, 14); overviewLayout->setAlignment(Qt::AlignTop); overviewLayout->setSpacing(12);
-    QVBoxLayout *heroCardBody = nullptr;
-    overviewLayout->addWidget(sectionCard({}, overview, &heroCardBody));
-    auto identity = new QHBoxLayout; identity->setSpacing(18);
-    auto overviewCover = new QLabel(overview); overviewCover->setObjectName("manageCover");
-    overviewCover->setFixedSize(132, 186); overviewCover->setAlignment(Qt::AlignCenter); identity->addWidget(overviewCover, 0, Qt::AlignTop);
-    auto identityDetails = new QVBoxLayout; identityDetails->setSpacing(10);
-    auto overviewTitle = new QLabel(g.name, overview); overviewTitle->setObjectName("manageTitle");
-    overviewTitle->setWordWrap(true); overviewTitle->setTextFormat(Qt::PlainText);
-    identityDetails->addWidget(overviewTitle, 0, Qt::AlignTop);
-    auto overviewForm = manageForm(); overviewForm->setVerticalSpacing(7); identityDetails->addLayout(overviewForm); identityDetails->addStretch();
-    identity->addLayout(identityDetails, 1); heroCardBody->addLayout(identity);
-    const auto overviewRow = [&](const QString &label, const QString &value) { return manageDetail(overviewForm, label, value); };
-    auto overviewStatus = overviewRow("Status", overviewStatusText(library_->status(g))); overviewStatus->setObjectName("manageStatus");
-    QString recipeName = g.recipeId.isEmpty() ? "Legacy/manual" : g.recipeId;
-    try { for (const auto &recipe : loadRecipes(library_->root())) if (recipe.id == g.recipeId) recipeName = recipe.name; }
-    catch (const std::exception &) { /* Keep the saved identity visible if recipes need repair. */ }
-    auto overviewRecipe = overviewRow("Recipe", recipeName);
-    auto overviewExecutable = overviewRow("Executable", QFileInfo(g.executable).fileName()); overviewExecutable->setToolTip(g.executable);
-    auto overviewOriginal = overviewRow("Original title", {});
-    auto overviewDeveloper = overviewRow("Developer", {});
-    auto overviewDescription = new QLabel(overview); overviewDescription->setObjectName("manageDescription");
-    overviewDescription->setWordWrap(true); overviewDescription->setTextFormat(Qt::PlainText); overviewLayout->addWidget(overviewDescription);
-    auto overviewTags = new QLabel(overview); overviewTags->setObjectName("manageTags");
-    overviewTags->setWordWrap(true); overviewTags->setTextFormat(Qt::PlainText); overviewTags->setProperty("muted", true); overviewLayout->addWidget(overviewTags);
-    auto allTags = new QToolButton(overview); allTags->setObjectName("manageAllTags"); allTags->setCheckable(true);
-    allTags->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); allTags->setArrowType(Qt::RightArrow);
-    overviewLayout->addWidget(allTags, 0, Qt::AlignLeft);
-    const auto renderTags = [&] {
-        const auto tags = metadataStrings(g.metadata["tags"]);
-        overviewTags->setText((allTags->isChecked() ? tags : tags.mid(0, 6)).join(" · "));
-        overviewTags->setVisible(!tags.isEmpty()); allTags->setVisible(tags.size() > 6);
-        allTags->setText(allTags->isChecked() ? "Fewer tags" : QString("All tags (%1)").arg(tags.size()));
-        allTags->setArrowType(allTags->isChecked() ? Qt::DownArrow : Qt::RightArrow);
-    };
-    connect(allTags, &QToolButton::toggled, &d, renderTags);
-    auto overviewActions = new QHBoxLayout; overviewActions->setSpacing(8);
-    auto editMetadata = new QPushButton("Edit metadata…", overview); editMetadata->setObjectName("editMetadataButton");
-    auto openStats = new QPushButton(uiIcon("stats"), "View stats…", overview); openStats->setObjectName("openStatsButton");
-    openStats->setIconSize(QSize(15, 15));
-    connect(openStats, &QPushButton::clicked, &d, [this, id = g.id] { stats(id, false); });
-    overviewActions->addWidget(editMetadata); overviewActions->addWidget(openStats); overviewActions->addStretch();
-    overviewLayout->addLayout(overviewActions);
-    overviewLayout->addStretch();
+class ManageDialog : public QDialog {
+public:
+    ManageDialog(Window &window, Game game, QJsonObject librarySettings)
+        : QDialog(&window), window_(window), g_(std::move(game)), librarySettings_(std::move(librarySettings)) {
+        setObjectName("manageDialog");
+        setWindowTitle("Manage — " + g_.name);
+        resize(860, 650);
+        setMinimumSize(760, 560);
 
-    auto setupTab = new QWidget(&d);
-    auto setupOuter = new QVBoxLayout(setupTab); setupOuter->setContentsMargins(14, 14, 14, 14); setupOuter->setSpacing(12); setupOuter->setAlignment(Qt::AlignTop);
-    QVBoxLayout *setupCardBody = nullptr;
-    setupOuter->addWidget(sectionCard("Game setup & recipe", setupTab, &setupCardBody));
-    auto setupForm = manageForm(); setupCardBody->addLayout(setupForm);
+        recipeName_ = g_.recipeId.isEmpty() ? "Legacy/manual" : g_.recipeId;
+        try {
+            for (const auto &recipe : loadRecipes(lib().root()))
+                if (recipe.id == g_.recipeId) recipeName_ = recipe.name;
+        } catch (const std::exception &) { /* Keep saved identity if recipes need repair. */ }
 
-    auto compatibilityTab = new QWidget(&d);
-    auto compatOuter = new QVBoxLayout(compatibilityTab); compatOuter->setContentsMargins(14, 14, 14, 14); compatOuter->setSpacing(12); compatOuter->setAlignment(Qt::AlignTop);
-    QVBoxLayout *compatCardBody = nullptr;
-    compatOuter->addWidget(sectionCard("Runtime & overrides", compatibilityTab, &compatCardBody));
-    auto compatibilityForm = manageForm(); compatCardBody->addLayout(compatibilityForm);
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(18, 14, 18, 16);
+        layout->setSpacing(12);
 
-    auto advancedTab = new QWidget(&d); auto advancedLayout = new QVBoxLayout(advancedTab);
-    advancedLayout->setContentsMargins(14, 14, 14, 14); advancedLayout->setAlignment(Qt::AlignTop); advancedLayout->setSpacing(12);
-    QVBoxLayout *advCardBody = nullptr;
-    advancedLayout->addWidget(sectionCard("Launch parameters", advancedTab, &advCardBody));
-    auto advancedForm = manageForm(); advCardBody->addLayout(advancedForm);
-    QMap<QString, QLabel *> originLabels;
-    QMap<QString, QToolButton *> resetButtons;
-    std::function<void(const QString &)> resetField;
-    std::function<void()> updateOrigins;
-    bool resettingField = false;
-    const auto inheritedRow = [&](const QString &key, QWidget *editor) {
-        auto row = new QWidget(compatibilityTab); auto line = new QHBoxLayout(row); line->setContentsMargins(0, 0, 0, 0); line->setSpacing(8);
-        row->setFocusProxy(editor);
-        line->addWidget(editor, 1);
-        auto origin = new QLabel(row); origin->setObjectName(key + "Origin"); origin->setProperty("originBadge", true);
-        origin->setAlignment(Qt::AlignCenter); origin->setMinimumWidth(62);
-        originLabels[key] = origin; line->addWidget(origin);
-        auto reset = new QToolButton(row); reset->setText("Reset"); reset->setObjectName("reset_" + key);
-        reset->setToolTip("Reset to inherited settings"); resetButtons[key] = reset; line->addWidget(reset);
-        connect(reset, &QToolButton::clicked, &d, [&, key] { resetField(key); });
-        return row;
-    };
-    auto diagnosticsTab = new QWidget(&d); auto diagnosticsLayout = new QVBoxLayout(diagnosticsTab);
-    diagnosticsLayout->setContentsMargins(14, 14, 14, 14); diagnosticsLayout->setAlignment(Qt::AlignTop); diagnosticsLayout->setSpacing(10);
-    auto technicalToggle = new QToolButton(diagnosticsTab); technicalToggle->setObjectName("diagnosticDetailsToggle");
-    technicalToggle->setText("Technical details"); technicalToggle->setCheckable(true);
-    technicalToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); technicalToggle->setArrowType(Qt::RightArrow);
-    diagnosticsLayout->addWidget(technicalToggle, 0, Qt::AlignLeft);
-    auto technicalDetails = new QFrame(diagnosticsTab); technicalDetails->setProperty("sectionCard", true);
-    auto diagnosticsForm = manageForm(technicalDetails);
-    diagnosticsForm->setContentsMargins(14, 12, 14, 12); diagnosticsLayout->addWidget(technicalDetails); technicalDetails->hide();
-    connect(technicalToggle, &QToolButton::toggled, technicalDetails, [=](bool open) {
-        technicalDetails->setVisible(open); technicalToggle->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
-    });
-    QMap<QString, QLabel *> diagnosticValues;
-    const auto diagnostic = [&](const QString &caption, const QString &value) {
-        auto label = manageDetail(diagnosticsForm, caption, value); diagnosticValues[caption] = label; return label;
-    };
-    auto diagnosticsFolder = diagnostic("Game folder", g.folder);
-    diagnostic("Status", library_->status(g));
-    auto diagnosticsCwd = diagnostic("Working directory", g.workingDirectory);
-    auto diagnosticsExecutable = diagnostic("Executable", g.executable);
-    diagnostic("Backend", g.backend);
-    diagnostic("Recipe", g.recipeId);
-    diagnostic("Actual runner", g.runner);
-    diagnostic("Accepted revision", g.runnerRevision)->setToolTip("Saving settings accepts the selected runner's current version.");
-    diagnostic("Locale", g.locale.isEmpty() ? "System default" : g.locale);
-    diagnostic("Steam launch ID", g.steamId);
-    diagnostic("Arguments", g.arguments.join('\n'));
-    QStringList diagnosticsEnvironment; for (auto it = g.environment.begin(); it != g.environment.end(); ++it) diagnosticsEnvironment.append(it.key() + '=' + it.value());
-    diagnostic("Environment", diagnosticsEnvironment.join('\n'));
-    if (g.installPending) {
-        auto hint = new QLabel("Installation pending. Choose C:\\NoveltyGames\\" + QFileInfo(g.folder).fileName() + " inside the installer, then detect the installed files.", &d); hint->setWordWrap(true); setupForm->addRow(hint);
-        auto installer = new QLineEdit(g.installer, &d); installer->setObjectName("pendingInstaller");
-        setupForm->addRow("Installer", pathField(installer, &d, false, "Select Windows installer"));
-        auto retry = new QPushButton("Run / retry installer", &d); retry->setObjectName("retryInstaller");
-        auto detect = new QPushButton("Detect installed files", &d); detect->setObjectName("detectInstallation");
-        setupForm->addRow(manageActions(setupTab, {retry, detect}));
-        connect(retry, &QPushButton::clicked, &d, [&, installer] {
-            if (!ensureSaved()) return;
-            try {
-                auto saved = library_->game(g.id); saved.installer = installer->text();
-                validateWindowsExecutable(*library_, saved, saved.installer, QFileInfo(saved.installer).absolutePath());
-                library_->save(saved);
-                d.reject(); refresh(); launch(false, {}, {}, true);
-            } catch (const std::exception &e) { QMessageBox::warning(&d, "Cannot run installer", QString::fromUtf8(e.what())); }
-        });
-        connect(detect, &QPushButton::clicked, &d, [&] {
-            if (!ensureSaved()) return;
-            try {
-                const auto result = library_->detectInstallation(g.id);
-                d.reject(); refresh(); message(result);
-                if (library_->game(g.id).executable.isEmpty()) chooseExecutable(g.id);
-            }
-            catch (const std::exception &e) { QMessageBox::warning(&d, "Cannot detect files", QString::fromUtf8(e.what())); }
-        });
+        editingStatus_ = new QLabel(this);
+        editingStatus_->setObjectName("manageEditingStatus");
+        editingStatus_->setWordWrap(true);
+        editingStatus_->setTextFormat(Qt::PlainText);
+        layout->addWidget(editingStatus_);
+
+        tabs_ = new QTabWidget(this);
+        tabs_->setObjectName("manageTabs");
+        layout->addWidget(tabs_, 1);
+
+        // Shared editors referenced across Setup, Compatibility, Advanced, and Diagnostics.
+        createSharedEditors();
+
+        auto *overviewWidget = buildOverviewTab();
+        buildMetadataDialog();
+        auto *setupWidget = buildSetupTab();
+        auto *savesWidget = buildSavesTab();
+        auto *compatWidget = buildCompatibilityTab();
+        auto *advancedWidget = buildAdvancedTab();
+        auto *diagnosticsWidget = buildDiagnosticsTab();
+
+        // Cross-tab actions placed in Setup once both Advanced/Compatibility buttons exist.
+        addToSteam_ = new QPushButton("Add to Steam", this);
+        addToSteam_->setObjectName("addToSteamButton");
+        addToSteam_->setEnabled(g_.backend == "umu" && !g_.executable.isEmpty() && !g_.installPending);
+        addToSteam_->setToolTip("Add a non-Steam shortcut that launches this saved game through Novelty.");
+        connect(addToSteam_, &QPushButton::clicked, this, [this] { addToSteamAction(); });
+        setupForm_->addRow("", manageActions(setupWidget, {runExtra_, addToSteam_}));
+
+        tabs_->addTab(manageScroll(overviewWidget, this), "Overview");
+        tabs_->addTab(manageScroll(setupWidget, this), "Setup");
+        tabs_->addTab(manageScroll(savesWidget, this), "Saves");
+        tabs_->addTab(manageScroll(compatWidget, this), "Compatibility");
+        tabs_->addTab(manageScroll(advancedWidget, this), "Advanced");
+        tabs_->addTab(manageScroll(diagnosticsWidget, this), "Diagnostics");
+
+        buildFooter(layout);
+        applyDialogStyles();
+        wireValidationAndPolling();
     }
-    QTimer managePoll(&d); managePoll.setInterval(1000); managePoll.start();
-    auto overviewScroll = manageScroll(overview, &d);
-    QDialog metadataDialog(&d); metadataDialog.setObjectName("metadataDialog"); metadataDialog.setWindowTitle("Edit metadata — " + g.name);
-    metadataDialog.resize(740, 580); metadataDialog.setMinimumSize(620, 480);
-    auto metadataDialogLayout = new QVBoxLayout(&metadataDialog); metadataDialogLayout->setContentsMargins(18, 16, 18, 16); metadataDialogLayout->setSpacing(12);
-    auto metadataScroll = new QScrollArea(&metadataDialog); metadataScroll->setWidgetResizable(true); metadataScroll->setFrameShape(QFrame::NoFrame);
-    metadataScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    auto metadataTab = new QWidget(metadataScroll); auto metadataLayout = new QVBoxLayout(metadataTab);
-    metadataLayout->setContentsMargins(0, 0, 4, 0); metadataLayout->setAlignment(Qt::AlignTop); metadataLayout->setSpacing(12);
-    QVBoxLayout *metaSearchCardBody = nullptr;
-    metadataLayout->addWidget(sectionCard("Search VNDB", metadataTab, &metaSearchCardBody));
-    auto metadataSearchRow = new QHBoxLayout; metadataSearchRow->setSpacing(8);
-    auto metadataQuery = new QLineEdit(g.name, metadataTab); metadataQuery->setObjectName("metadataQuery");
-    metadataQuery->setPlaceholderText("Search VNDB by title"); metadataSearchRow->addWidget(metadataQuery, 1);
-    auto metadataSearch = new QPushButton("Search", metadataTab); metadataSearch->setObjectName("metadataSearch");
-    markPrimary(metadataSearch); metadataSearchRow->addWidget(metadataSearch);
-    metaSearchCardBody->addLayout(metadataSearchRow);
-    auto metadataResults = new QListWidget(metadataTab); metadataResults->setObjectName("metadataResults");
-    metadataResults->setMaximumHeight(140); metadataResults->hide(); metaSearchCardBody->addWidget(metadataResults);
-    auto linkMetadata = new QPushButton("Link selected title", metadataTab); linkMetadata->setObjectName("metadataLink");
-    markPrimary(linkMetadata); linkMetadata->hide(); metaSearchCardBody->addWidget(linkMetadata, 0, Qt::AlignLeft);
-    auto metadataStatus = new QLabel(metadataTab); metadataStatus->setObjectName("metadataStatus"); metadataStatus->setProperty("muted", true);
-    metadataStatus->setWordWrap(true); metadataStatus->setTextFormat(Qt::PlainText); metaSearchCardBody->addWidget(metadataStatus);
 
-    QVBoxLayout *metaDetailCardBody = nullptr;
-    metadataLayout->addWidget(sectionCard("Linked VNDB entry", metadataTab, &metaDetailCardBody));
-    auto metadataForm = manageForm();
-    auto metadataField = [&](const QString &label, const QString &objectName) {
-        auto value = new QLabel(metadataTab); value->setObjectName(objectName); value->setWordWrap(true);
-        value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        value->setTextFormat(Qt::PlainText); value->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        metadataForm->addRow(label, value); return value;
-    };
-    auto vndbLink = new QLabel(metadataTab); vndbLink->setObjectName("metadataVndbId");
-    vndbLink->setTextFormat(Qt::RichText); vndbLink->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
-    vndbLink->setCursor(Qt::PointingHandCursor); metadataForm->addRow("VNDB", vndbLink);
-    auto matchedTitle = metadataField("Title", "metadataMatchedTitle");
-    auto original = metadataField("Original title", "metadataOriginalTitle");
-    auto expected = metadataField("Play length", "metadataExpectedTime");
-    auto developers = metadataField("Developer", "metadataDevelopers");
-    auto publishers = metadataField("Publishers", "metadataPublishers");
-    auto contentTags = metadataField("Tags", "metadataContentTags");
-    auto description = new QPlainTextEdit(metadataTab); description->setObjectName("metadataDescription");
-    description->setReadOnly(true); description->setMinimumHeight(100); description->setMaximumHeight(160); metadataForm->addRow("Description", description);
-    metaDetailCardBody->addLayout(metadataForm);
-    auto metadataActions = new QHBoxLayout; metadataActions->setSpacing(8);
-    auto refreshMetadata = new QPushButton("Refresh", metadataTab); refreshMetadata->setObjectName("metadataRefresh");
-    auto unlinkMetadata = new QPushButton("Unlink", metadataTab); unlinkMetadata->setObjectName("metadataUnlink");
-    markDanger(unlinkMetadata);
-    metadataActions->addWidget(refreshMetadata); metadataActions->addWidget(unlinkMetadata); metadataActions->addStretch();
-    auto attribution = new QLabel("Metadata from VNDB · Saved immediately · Available offline", &metadataDialog);
-    attribution->setWordWrap(true); attribution->setProperty("muted", true);
-    metadataLayout->addStretch(); metadataScroll->setWidget(metadataTab); metadataDialogLayout->addWidget(metadataScroll, 1);
-    metadataDialogLayout->addWidget(attribution); metadataDialogLayout->addLayout(metadataActions);
-    auto closeMetadata = new QPushButton("Close", &metadataDialog); closeMetadata->setObjectName("closeMetadataButton");
-    metadataActions->addWidget(closeMetadata);
-    connect(closeMetadata, &QPushButton::clicked, &metadataDialog, &QDialog::reject);
-    connect(editMetadata, &QPushButton::clicked, &metadataDialog, [&] { metadataDialog.open(); });
-    auto client = new VndbClient(&d, metadataApiBase_);
-    auto updateMetadata = [&] {
-        const auto data = g.metadata;
-        const auto id = data["id"].toString();
-        vndbLink->setText(validVndbId(id) ? "<a style='color:#77bbdd' href='https://vndb.org/" + id + "'>" + id + "</a>" : "—");
-        matchedTitle->setText(data["title"].toString("—")); original->setText(data["original_title"].toString("—"));
-        expected->setText(data["expected_play_time"].toString("—"));
-        developers->setText(metadataStrings(data["developers"]).join(" · ").isEmpty() ? "—" : metadataStrings(data["developers"]).join(" · "));
-        publishers->setText(metadataStrings(data["publishers"]).join(" · ").isEmpty() ? "—" : metadataStrings(data["publishers"]).join(" · "));
-        contentTags->setText(metadataStrings(data["tags"]).join(" · ").isEmpty() ? "—" : metadataStrings(data["tags"]).join(" · "));
-        description->setPlainText(data["description"].toString());
-        refreshMetadata->setEnabled(validVndbId(id)); unlinkMetadata->setEnabled(validVndbId(id));
-        overviewOriginal->setText(original->text()); overviewDeveloper->setText(developers->text());
-        const auto summary = data["description"].toString();
-        overviewDescription->setText(shortDescription(summary));
-        overviewDescription->setVisible(!summary.isEmpty());
-        renderTags();
-        const auto cover = cachedCover(metadataCoverPath(library_->dataRoot(), g.id));
-        overviewCover->setPixmap(QPixmap::fromImage(cover).scaled(overviewCover->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        overviewCover->setVisible(!cover.isNull());
-    };
-    connect(vndbLink, &QLabel::linkActivated, &d, [this](const QString &link) {
-        const QUrl url(link);
-        if (url.scheme() == "https" && url.host() == "vndb.org" && validVndbId(url.path().mid(1))) QDesktopServices::openUrl(url);
-    });
-    auto fetchMetadata = [&](const QString &id) {
-        metadataStatus->setText("Fetching VNDB metadata…");
-        linkMetadata->setEnabled(false); refreshMetadata->setEnabled(false); unlinkMetadata->setEnabled(false); metadataSearch->setEnabled(false);
-        client->fetch(id, [&, id](const QJsonObject &data, const QByteArray &coverBytes, const QString &warning) {
-            linkMetadata->setEnabled(true); metadataSearch->setEnabled(true);
-            if (data.isEmpty()) { metadataStatus->setText(warning); updateMetadata(); return; }
-            try {
-                const auto oldId = g.metadata["id"].toString();
-                autoMetadataQueued_.remove(g.id);
-                library_->setMetadata(g.id, data); g.metadata = data;
-                const auto path = metadataCoverPath(library_->dataRoot(), g.id);
-                if (!coverBytes.isEmpty()) {
-                    if (!saveMetadataCover(path, coverBytes)) metadataStatus->setText("Linked, but the cover could not be saved.");
-                } else if (oldId != id) QFile::remove(path);
-                metadataResults->clear(); metadataResults->hide(); linkMetadata->hide();
-                invalidateCover(path); updateMetadata(); refresh();
-                if (metadataStatus->text().isEmpty() || metadataStatus->text() == "Fetching VNDB metadata…")
-                    metadataStatus->setText(warning.isEmpty() ? "VNDB metadata saved for offline use." : "Metadata saved. " + warning);
-                else if (!warning.isEmpty()) metadataStatus->setText(metadataStatus->text() + '\n' + warning);
-            } catch (const std::exception &e) { metadataStatus->setText(QString::fromUtf8(e.what())); updateMetadata(); }
+private:
+    Library &lib() const { return *window_.library_; }
+
+    void createSharedEditors() {
+        name_ = new QLineEdit(g_.name, this);
+        name_->setObjectName("gameName");
+        exe_ = new QLineEdit(g_.executable, this);
+        managePath(exe_, "gameExecutable");
+        cwd_ = new QLineEdit(g_.workingDirectory, this);
+        managePath(cwd_, "gameWorkingDirectory");
+        backend_ = backendBox(this, g_.backend);
+        backend_->setObjectName("gameBackend");
+        steamId_ = new QLineEdit(g_.steamId, this);
+        steamId_->setObjectName("gameSteamId");
+        args_ = new QPlainTextEdit(g_.arguments.join('\n'), this);
+        args_->setPlaceholderText("One argument per line; spaces within a line are preserved.");
+        args_->setFixedHeight(80);
+        args_->setObjectName("gameArguments");
+        args_->setToolTip("Extra command-line options passed to the game, one argument per line.");
+    }
+
+    QWidget *buildOverviewTab() {
+        auto *overview = new QWidget(this);
+        auto *overviewLayout = new QVBoxLayout(overview);
+        overviewLayout->setContentsMargins(14, 14, 14, 14);
+        overviewLayout->setAlignment(Qt::AlignTop);
+        overviewLayout->setSpacing(12);
+
+        QVBoxLayout *heroCardBody = nullptr;
+        overviewLayout->addWidget(sectionCard({}, overview, &heroCardBody));
+        auto *identity = new QHBoxLayout;
+        identity->setSpacing(18);
+        overviewCover_ = new QLabel(overview);
+        overviewCover_->setObjectName("manageCover");
+        overviewCover_->setFixedSize(132, 186);
+        overviewCover_->setAlignment(Qt::AlignCenter);
+        identity->addWidget(overviewCover_, 0, Qt::AlignTop);
+
+        auto *identityDetails = new QVBoxLayout;
+        identityDetails->setSpacing(10);
+        overviewTitle_ = new QLabel(g_.name, overview);
+        overviewTitle_->setObjectName("manageTitle");
+        overviewTitle_->setWordWrap(true);
+        overviewTitle_->setTextFormat(Qt::PlainText);
+        identityDetails->addWidget(overviewTitle_, 0, Qt::AlignTop);
+
+        auto *overviewForm = manageForm();
+        overviewForm->setVerticalSpacing(7);
+        identityDetails->addLayout(overviewForm);
+        identityDetails->addStretch();
+        identity->addLayout(identityDetails, 1);
+        heroCardBody->addLayout(identity);
+
+        overviewStatus_ = manageDetail(overviewForm, "Status", overviewStatusText(lib().status(g_)));
+        overviewStatus_->setObjectName("manageStatus");
+        overviewRecipe_ = manageDetail(overviewForm, "Recipe", recipeName_);
+        overviewExecutable_ = manageDetail(overviewForm, "Executable", QFileInfo(g_.executable).fileName());
+        overviewExecutable_->setToolTip(g_.executable);
+        overviewOriginal_ = manageDetail(overviewForm, "Original title", {});
+        overviewDeveloper_ = manageDetail(overviewForm, "Developer", {});
+
+        overviewDescription_ = new QLabel(overview);
+        overviewDescription_->setObjectName("manageDescription");
+        overviewDescription_->setWordWrap(true);
+        overviewDescription_->setTextFormat(Qt::PlainText);
+        overviewLayout->addWidget(overviewDescription_);
+
+        overviewTags_ = new QLabel(overview);
+        overviewTags_->setObjectName("manageTags");
+        overviewTags_->setWordWrap(true);
+        overviewTags_->setTextFormat(Qt::PlainText);
+        overviewTags_->setProperty("muted", true);
+        overviewLayout->addWidget(overviewTags_);
+
+        allTags_ = new QToolButton(overview);
+        allTags_->setObjectName("manageAllTags");
+        allTags_->setCheckable(true);
+        allTags_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        allTags_->setArrowType(Qt::RightArrow);
+        overviewLayout->addWidget(allTags_, 0, Qt::AlignLeft);
+        connect(allTags_, &QToolButton::toggled, this, [this] { renderTags(); });
+
+        auto *overviewActions = new QHBoxLayout;
+        overviewActions->setSpacing(8);
+        editMetadata_ = new QPushButton("Edit metadata…", overview);
+        editMetadata_->setObjectName("editMetadataButton");
+        auto *openStats = new QPushButton(uiIcon("stats"), "View stats…", overview);
+        openStats->setObjectName("openStatsButton");
+        openStats->setIconSize(QSize(15, 15));
+        connect(openStats, &QPushButton::clicked, this, [this] { window_.stats(g_.id, false); });
+        overviewActions->addWidget(editMetadata_);
+        overviewActions->addWidget(openStats);
+        overviewActions->addStretch();
+        overviewLayout->addLayout(overviewActions);
+        overviewLayout->addStretch();
+        return overview;
+    }
+
+    void renderTags() {
+        const auto tags = metadataStrings(g_.metadata["tags"]);
+        overviewTags_->setText((allTags_->isChecked() ? tags : tags.mid(0, 6)).join(" · "));
+        overviewTags_->setVisible(!tags.isEmpty());
+        allTags_->setVisible(tags.size() > 6);
+        allTags_->setText(allTags_->isChecked() ? "Fewer tags" : QString("All tags (%1)").arg(tags.size()));
+        allTags_->setArrowType(allTags_->isChecked() ? Qt::DownArrow : Qt::RightArrow);
+    }
+
+    void buildMetadataDialog() {
+        metadataDialog_ = new QDialog(this);
+        metadataDialog_->setObjectName("metadataDialog");
+        metadataDialog_->setWindowTitle("Edit metadata — " + g_.name);
+        metadataDialog_->resize(740, 580);
+        metadataDialog_->setMinimumSize(620, 480);
+
+        auto *dialogLayout = new QVBoxLayout(metadataDialog_);
+        dialogLayout->setContentsMargins(18, 16, 18, 16);
+        dialogLayout->setSpacing(12);
+
+        auto *scroll = new QScrollArea(metadataDialog_);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+        auto *tab = new QWidget(scroll);
+        auto *layout = new QVBoxLayout(tab);
+        layout->setContentsMargins(0, 0, 4, 0);
+        layout->setAlignment(Qt::AlignTop);
+        layout->setSpacing(12);
+
+        QVBoxLayout *searchCardBody = nullptr;
+        layout->addWidget(sectionCard("Search VNDB", tab, &searchCardBody));
+        auto *searchRow = new QHBoxLayout;
+        searchRow->setSpacing(8);
+        metadataQuery_ = new QLineEdit(g_.name, tab);
+        metadataQuery_->setObjectName("metadataQuery");
+        metadataQuery_->setPlaceholderText("Search VNDB by title");
+        searchRow->addWidget(metadataQuery_, 1);
+        metadataSearch_ = new QPushButton("Search", tab);
+        metadataSearch_->setObjectName("metadataSearch");
+        markPrimary(metadataSearch_);
+        searchRow->addWidget(metadataSearch_);
+        searchCardBody->addLayout(searchRow);
+
+        metadataResults_ = new QListWidget(tab);
+        metadataResults_->setObjectName("metadataResults");
+        metadataResults_->setMaximumHeight(140);
+        metadataResults_->hide();
+        searchCardBody->addWidget(metadataResults_);
+
+        linkMetadata_ = new QPushButton("Link selected title", tab);
+        linkMetadata_->setObjectName("metadataLink");
+        markPrimary(linkMetadata_);
+        linkMetadata_->hide();
+        searchCardBody->addWidget(linkMetadata_, 0, Qt::AlignLeft);
+
+        metadataStatus_ = new QLabel(tab);
+        metadataStatus_->setObjectName("metadataStatus");
+        metadataStatus_->setProperty("muted", true);
+        metadataStatus_->setWordWrap(true);
+        metadataStatus_->setTextFormat(Qt::PlainText);
+        searchCardBody->addWidget(metadataStatus_);
+
+        QVBoxLayout *detailCardBody = nullptr;
+        layout->addWidget(sectionCard("Linked VNDB entry", tab, &detailCardBody));
+        auto *form = manageForm();
+        auto makeField = [&](const QString &label, const QString &objectName) {
+            auto *value = new QLabel(tab);
+            value->setObjectName(objectName);
+            value->setWordWrap(true);
+            value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            value->setTextFormat(Qt::PlainText);
+            value->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            form->addRow(label, value);
+            return value;
+        };
+        vndbLink_ = new QLabel(tab);
+        vndbLink_->setObjectName("metadataVndbId");
+        vndbLink_->setTextFormat(Qt::RichText);
+        vndbLink_->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+        vndbLink_->setCursor(Qt::PointingHandCursor);
+        form->addRow("VNDB", vndbLink_);
+        matchedTitle_ = makeField("Title", "metadataMatchedTitle");
+        original_ = makeField("Original title", "metadataOriginalTitle");
+        expected_ = makeField("Play length", "metadataExpectedTime");
+        developers_ = makeField("Developer", "metadataDevelopers");
+        publishers_ = makeField("Publishers", "metadataPublishers");
+        contentTags_ = makeField("Tags", "metadataContentTags");
+        description_ = new QPlainTextEdit(tab);
+        description_->setObjectName("metadataDescription");
+        description_->setReadOnly(true);
+        description_->setMinimumHeight(100);
+        description_->setMaximumHeight(160);
+        form->addRow("Description", description_);
+        detailCardBody->addLayout(form);
+
+        auto *actions = new QHBoxLayout;
+        actions->setSpacing(8);
+        refreshMetadata_ = new QPushButton("Refresh", tab);
+        refreshMetadata_->setObjectName("metadataRefresh");
+        unlinkMetadata_ = new QPushButton("Unlink", tab);
+        unlinkMetadata_->setObjectName("metadataUnlink");
+        markDanger(unlinkMetadata_);
+        actions->addWidget(refreshMetadata_);
+        actions->addWidget(unlinkMetadata_);
+        actions->addStretch();
+
+        auto *attribution = new QLabel("Metadata from VNDB · Saved immediately · Available offline", metadataDialog_);
+        attribution->setWordWrap(true);
+        attribution->setProperty("muted", true);
+        layout->addStretch();
+        scroll->setWidget(tab);
+        dialogLayout->addWidget(scroll, 1);
+        dialogLayout->addWidget(attribution);
+        dialogLayout->addLayout(actions);
+
+        auto *closeMetadata = new QPushButton("Close", metadataDialog_);
+        closeMetadata->setObjectName("closeMetadataButton");
+        actions->addWidget(closeMetadata);
+        connect(closeMetadata, &QPushButton::clicked, metadataDialog_, &QDialog::reject);
+        connect(editMetadata_, &QPushButton::clicked, metadataDialog_, [this] { metadataDialog_->open(); });
+
+        vndbClient_ = new VndbClient(this, window_.metadataApiBase_);
+        connect(vndbLink_, &QLabel::linkActivated, this, [](const QString &link) {
+            const QUrl url(link);
+            if (url.scheme() == "https" && url.host() == "vndb.org" && validVndbId(url.path().mid(1)))
+                QDesktopServices::openUrl(url);
         });
-    };
-    connect(metadataSearch, &QPushButton::clicked, &d, [&, client] {
-        metadataSearch->setEnabled(false); metadataStatus->setText("Searching VNDB…");
-        metadataResults->clear(); metadataResults->hide(); linkMetadata->hide();
-        client->search(metadataQuery->text(), [&, client](const QJsonArray &hits, const QString &error) {
-            metadataSearch->setEnabled(true);
-            if (!error.isEmpty()) { metadataStatus->setText(error); return; }
+        connect(metadataSearch_, &QPushButton::clicked, this, [this] { searchVndb(); });
+        connect(metadataQuery_, &QLineEdit::returnPressed, metadataSearch_, &QPushButton::click);
+        connect(linkMetadata_, &QPushButton::clicked, this, [this] {
+            if (auto *item = metadataResults_->currentItem()) fetchMetadata(item->data(Qt::UserRole).toString());
+        });
+        connect(metadataResults_, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
+            if (item) fetchMetadata(item->data(Qt::UserRole).toString());
+        });
+        connect(refreshMetadata_, &QPushButton::clicked, this, [this] { fetchMetadata(g_.metadata["id"].toString()); });
+        connect(unlinkMetadata_, &QPushButton::clicked, this, [this] { unlinkVndb(); });
+        updateMetadata();
+    }
+
+    void updateMetadata() {
+        const auto data = g_.metadata;
+        const auto id = data["id"].toString();
+        vndbLink_->setText(validVndbId(id) ? "<a style='color:#77bbdd' href='https://vndb.org/" + id + "'>" + id + "</a>" : "—");
+        matchedTitle_->setText(data["title"].toString("—"));
+        original_->setText(data["original_title"].toString("—"));
+        expected_->setText(data["expected_play_time"].toString("—"));
+        const auto devs = metadataStrings(data["developers"]).join(" · ");
+        const auto pubs = metadataStrings(data["publishers"]).join(" · ");
+        const auto tags = metadataStrings(data["tags"]).join(" · ");
+        developers_->setText(devs.isEmpty() ? "—" : devs);
+        publishers_->setText(pubs.isEmpty() ? "—" : pubs);
+        contentTags_->setText(tags.isEmpty() ? "—" : tags);
+        description_->setPlainText(data["description"].toString());
+        refreshMetadata_->setEnabled(validVndbId(id));
+        unlinkMetadata_->setEnabled(validVndbId(id));
+        overviewOriginal_->setText(original_->text());
+        overviewDeveloper_->setText(developers_->text());
+        const auto summary = data["description"].toString();
+        overviewDescription_->setText(shortDescription(summary));
+        overviewDescription_->setVisible(!summary.isEmpty());
+        renderTags();
+        const auto cover = cachedCover(metadataCoverPath(lib().dataRoot(), g_.id));
+        overviewCover_->setPixmap(QPixmap::fromImage(cover).scaled(overviewCover_->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        overviewCover_->setVisible(!cover.isNull());
+    }
+
+    void searchVndb() {
+        metadataSearch_->setEnabled(false);
+        metadataStatus_->setText("Searching VNDB…");
+        metadataResults_->clear();
+        metadataResults_->hide();
+        linkMetadata_->hide();
+        vndbClient_->search(metadataQuery_->text(), [this](const QJsonArray &hits, const QString &error) {
+            metadataSearch_->setEnabled(true);
+            if (!error.isEmpty()) { metadataStatus_->setText(error); return; }
             for (const auto &value : hits) {
-                const auto hit = value.toObject(); auto label = hit["title"].toString();
+                const auto hit = value.toObject();
+                auto label = hit["title"].toString();
                 const auto alternate = hit["alttitle"].toString();
                 if (!alternate.isEmpty() && alternate != label) label += " · " + alternate;
                 label += " (" + hit["id"].toString() + ')';
-                auto item = new QListWidgetItem(label, metadataResults); item->setData(Qt::UserRole, hit["id"].toString());
+                auto *item = new QListWidgetItem(label, metadataResults_);
+                item->setData(Qt::UserRole, hit["id"].toString());
             }
-            metadataStatus->setText(hits.isEmpty() ? "No VNDB matches. Try another title." : "Select the matching title, then link it.");
+            metadataStatus_->setText(hits.isEmpty() ? "No VNDB matches. Try another title." : "Select the matching title, then link it.");
             if (!hits.isEmpty()) {
-                metadataResults->setFixedHeight(qMin(140, 8 + hits.size() * 27));
-                metadataResults->show(); metadataResults->setCurrentRow(0); linkMetadata->show();
+                metadataResults_->setFixedHeight(qMin(140, 8 + hits.size() * 27));
+                metadataResults_->show();
+                metadataResults_->setCurrentRow(0);
+                linkMetadata_->show();
             }
         });
-    });
-    connect(metadataQuery, &QLineEdit::returnPressed, metadataSearch, &QPushButton::click);
-    connect(linkMetadata, &QPushButton::clicked, &d, [&] {
-        if (auto item = metadataResults->currentItem()) fetchMetadata(item->data(Qt::UserRole).toString());
-    });
-    connect(metadataResults, &QListWidget::itemActivated, &d, [&](QListWidgetItem *item) {
-        if (item) fetchMetadata(item->data(Qt::UserRole).toString());
-    });
-    connect(refreshMetadata, &QPushButton::clicked, &d, [&] { fetchMetadata(g.metadata["id"].toString()); });
-    connect(unlinkMetadata, &QPushButton::clicked, &d, [&] {
-        try {
-            autoMetadataQueued_.remove(g.id);
-            library_->setMetadata(g.id, {}); g.metadata = {};
-            const auto path = metadataCoverPath(library_->dataRoot(), g.id); QFile::remove(path); invalidateCover(path);
-            updateMetadata(); refresh(); metadataStatus->setText("VNDB link removed. Local game settings are unchanged.");
-        } catch (const std::exception &e) { metadataStatus->setText(QString::fromUtf8(e.what())); }
-    });
-    updateMetadata();
-    auto name = new QLineEdit(g.name, &d); auto exe = new QLineEdit(g.executable, &d); auto cwd = new QLineEdit(g.workingDirectory, &d);
-    name->setObjectName("gameName");
-    managePath(exe, "gameExecutable"); managePath(cwd, "gameWorkingDirectory");
-    auto backend = backendBox(&d, g.backend); auto steamId = new QLineEdit(g.steamId, &d);
-    backend->setObjectName("gameBackend"); steamId->setObjectName("gameSteamId");
-    auto args = new QPlainTextEdit(g.arguments.join('\n'), &d); args->setPlaceholderText("One argument per line; spaces within a line are preserved."); args->setFixedHeight(80);
-    args->setObjectName("gameArguments");
-    args->setToolTip("Extra command-line options passed to the game, one argument per line.");
-    setupForm->addRow("Display name", name);
-    auto location = new QLabel(g.folder, &d); location->setWordWrap(true); location->setTextFormat(Qt::PlainText);
-    auto relink = new QPushButton("Relink folder…", &d); relink->setObjectName("relinkFolderButton");
-    relink->setEnabled(g.backend != "steam");
-    relink->setToolTip(g.backend != "steam" ? "Relink and save immediately, keeping this game's settings." : "Steam shortcut paths must currently be updated in Steam.");
-    connect(relink, &QPushButton::clicked, &d, [this, &g, exe, cwd, location, diagnosticsFolder, overviewExecutable, diagnosticsCwd, diagnosticsExecutable, &ensureSaved, &checkpointForm, &resettingField] {
-        if (!ensureSaved()) return;
-        relinkGame();
-        const auto updated = library_->game(g.id);
-        if (updated.folder != g.folder || updated.executable != g.executable || updated.workingDirectory != g.workingDirectory || updated.folderIdentity != g.folderIdentity) {
-            g = updated; resettingField = true; exe->setText(g.executable); cwd->setText(g.workingDirectory); resettingField = false; location->setText(QFileInfo(g.folder).fileName()); location->setToolTip(g.folder);
-            diagnosticsFolder->setText(g.folder); overviewExecutable->setText(QFileInfo(g.executable).fileName()); overviewExecutable->setToolTip(g.executable); diagnosticsCwd->setText(g.workingDirectory);
-            diagnosticsExecutable->setText(g.executable); checkpointForm();
-        }
-    });
-    auto recipeChoice = new QComboBox(&d); recipeChoice->setObjectName("matchingRecipes");
-    auto applyMatchedRecipe = new QPushButton("Apply recipe…", &d); applyMatchedRecipe->setObjectName("applyMatchedRecipe");
-    applyMatchedRecipe->setToolTip("Preview and apply immediately. Pending edits must be saved first.");
-    auto importGameRecipe = new QPushButton("Import…", &d); importGameRecipe->setObjectName("importGameRecipe");
-    importGameRecipe->setToolTip("Import a standalone recipe JSON file into this library so you can apply it to this game.");
-    auto recipeState = new QLabel("Current: " + recipeName +
-        (g.recipeOverrides.isEmpty() ? QString() : " (Modified)"), &d);
-    recipeState->setWordWrap(true); recipeState->setTextFormat(Qt::PlainText);
-    const auto loadRecipeChoices = [&, this](const QString &preferredId) {
-        recipeChoice->clear();
-        try {
-            const auto all = loadRecipes(library_->root());
-            bool addedGeneral = false;
-            for (const auto &recipe : all) if (recipe.tier == "general") { recipeChoice->addItem(recipe.name, recipe.id); addedGeneral = true; }
-            bool addedSeparator = false;
-            for (const auto &recipe : all) if (recipe.tier == "games") {
-                if (addedGeneral && !addedSeparator) { recipeChoice->insertSeparator(recipeChoice->count()); addedSeparator = true; }
-                recipeChoice->addItem(recipe.name, recipe.id);
+    }
+
+    void fetchMetadata(const QString &id) {
+        metadataStatus_->setText("Fetching VNDB metadata…");
+        linkMetadata_->setEnabled(false);
+        refreshMetadata_->setEnabled(false);
+        unlinkMetadata_->setEnabled(false);
+        metadataSearch_->setEnabled(false);
+        vndbClient_->fetch(id, [this, id](const QJsonObject &data, const QByteArray &coverBytes, const QString &warning) {
+            linkMetadata_->setEnabled(true);
+            metadataSearch_->setEnabled(true);
+            if (data.isEmpty()) { metadataStatus_->setText(warning); updateMetadata(); return; }
+            try {
+                const auto oldId = g_.metadata["id"].toString();
+                window_.autoMetadataQueued_.remove(g_.id);
+                lib().setMetadata(g_.id, data);
+                g_.metadata = data;
+                const auto path = metadataCoverPath(lib().dataRoot(), g_.id);
+                if (!coverBytes.isEmpty()) {
+                    if (!saveMetadataCover(path, coverBytes)) metadataStatus_->setText("Linked, but the cover could not be saved.");
+                } else if (oldId != id) {
+                    QFile::remove(path);
+                }
+                metadataResults_->clear();
+                metadataResults_->hide();
+                linkMetadata_->hide();
+                invalidateCover(path);
+                updateMetadata();
+                window_.refresh();
+                if (metadataStatus_->text().isEmpty() || metadataStatus_->text() == "Fetching VNDB metadata…")
+                    metadataStatus_->setText(warning.isEmpty() ? "VNDB metadata saved for offline use." : "Metadata saved. " + warning);
+                else if (!warning.isEmpty())
+                    metadataStatus_->setText(metadataStatus_->text() + '\n' + warning);
+            } catch (const std::exception &e) {
+                metadataStatus_->setText(QString::fromUtf8(e.what()));
+                updateMetadata();
             }
-            const int idx = recipeChoice->findData(preferredId);
-            if (idx >= 0) recipeChoice->setCurrentIndex(idx);
-            applyMatchedRecipe->setEnabled(recipeChoice->count() > 0);
-        } catch (const std::exception &e) { recipeChoice->addItem(QString::fromUtf8(e.what())); applyMatchedRecipe->setEnabled(false); }
-    };
-    loadRecipeChoices(g.recipeId);
-    recipeState->setObjectName("currentRecipe");
-    setupForm->addRow("Recipe", recipeChoice); setupForm->addRow("", recipeState);
-    connect(importGameRecipe, &QPushButton::clicked, &d, [&, loadRecipeChoices] {
+        });
+    }
+
+    void unlinkVndb() {
         try {
-            const auto path = QFileDialog::getOpenFileName(&d, "Import recipe", {}, "JSON files (*.json)");
+            window_.autoMetadataQueued_.remove(g_.id);
+            lib().setMetadata(g_.id, {});
+            g_.metadata = {};
+            const auto path = metadataCoverPath(lib().dataRoot(), g_.id);
+            QFile::remove(path);
+            invalidateCover(path);
+            updateMetadata();
+            window_.refresh();
+            metadataStatus_->setText("VNDB link removed. Local game settings are unchanged.");
+        } catch (const std::exception &e) {
+            metadataStatus_->setText(QString::fromUtf8(e.what()));
+        }
+    }
+
+    QWidget *buildSetupTab() {
+        auto *setupTab = new QWidget(this);
+        auto *setupOuter = new QVBoxLayout(setupTab);
+        setupOuter->setContentsMargins(14, 14, 14, 14);
+        setupOuter->setSpacing(12);
+        setupOuter->setAlignment(Qt::AlignTop);
+
+        QVBoxLayout *setupCardBody = nullptr;
+        setupOuter->addWidget(sectionCard("Game setup & recipe", setupTab, &setupCardBody));
+        setupForm_ = manageForm();
+        setupCardBody->addLayout(setupForm_);
+
+        if (g_.installPending) {
+            auto *hint = new QLabel("Installation pending. Choose C:\\NoveltyGames\\" + QFileInfo(g_.folder).fileName() +
+                                    " inside the installer, then detect the installed files.", this);
+            hint->setWordWrap(true);
+            setupForm_->addRow(hint);
+            auto *installer = new QLineEdit(g_.installer, this);
+            installer->setObjectName("pendingInstaller");
+            setupForm_->addRow("Installer", pathField(installer, this, false, "Select Windows installer"));
+            auto *retry = new QPushButton("Run / retry installer", this);
+            retry->setObjectName("retryInstaller");
+            auto *detect = new QPushButton("Detect installed files", this);
+            detect->setObjectName("detectInstallation");
+            setupForm_->addRow(manageActions(setupTab, {retry, detect}));
+            connect(retry, &QPushButton::clicked, this, [this, installer] {
+                if (!ensureSaved()) return;
+                try {
+                    auto saved = lib().game(g_.id);
+                    saved.installer = installer->text();
+                    validateWindowsExecutable(lib(), saved, saved.installer, QFileInfo(saved.installer).absolutePath());
+                    lib().save(saved);
+                    reject();
+                    window_.refresh();
+                    window_.launch(false, {}, {}, true);
+                } catch (const std::exception &e) {
+                    QMessageBox::warning(this, "Cannot run installer", QString::fromUtf8(e.what()));
+                }
+            });
+            connect(detect, &QPushButton::clicked, this, [this] {
+                if (!ensureSaved()) return;
+                try {
+                    const auto result = lib().detectInstallation(g_.id);
+                    reject();
+                    window_.refresh();
+                    window_.message(result);
+                    if (lib().game(g_.id).executable.isEmpty()) window_.chooseExecutable(g_.id);
+                } catch (const std::exception &e) {
+                    QMessageBox::warning(this, "Cannot detect files", QString::fromUtf8(e.what()));
+                }
+            });
+        }
+
+        setupForm_->addRow("Display name", name_);
+
+        recipeChoice_ = new QComboBox(this);
+        recipeChoice_->setObjectName("matchingRecipes");
+        applyMatchedRecipe_ = new QPushButton("Apply recipe…", this);
+        applyMatchedRecipe_->setObjectName("applyMatchedRecipe");
+        applyMatchedRecipe_->setToolTip("Preview and apply immediately. Pending edits must be saved first.");
+        auto *importGameRecipe = new QPushButton("Import…", this);
+        importGameRecipe->setObjectName("importGameRecipe");
+        importGameRecipe->setToolTip("Import a standalone recipe JSON file into this library so you can apply it to this game.");
+        recipeState_ = new QLabel("Current: " + recipeName_ + (g_.recipeOverrides.isEmpty() ? QString() : " (Modified)"), this);
+        recipeState_->setObjectName("currentRecipe");
+        recipeState_->setWordWrap(true);
+        recipeState_->setTextFormat(Qt::PlainText);
+
+        loadRecipeChoices(g_.recipeId);
+        setupForm_->addRow("Recipe", recipeChoice_);
+        setupForm_->addRow("", recipeState_);
+        setupForm_->addRow("", manageActions(setupTab, {applyMatchedRecipe_, importGameRecipe}));
+
+        connect(importGameRecipe, &QPushButton::clicked, this, [this] { importRecipeFile(); });
+        connect(applyMatchedRecipe_, &QPushButton::clicked, this, [this] { applySelectedRecipe(); });
+
+        setupForm_->addRow("Executable", pathField(exe_, this, false, "Select game executable"));
+        if (g_.executable.isEmpty()) {
+            auto *choose = new QPushButton("Choose executable…", this);
+            choose->setObjectName("chooseGameExecutable");
+            setupForm_->addRow("", manageActions(setupTab, {choose}));
+            connect(choose, &QPushButton::clicked, this, [this] {
+                if (!ensureSaved()) return;
+                reject();
+                window_.chooseExecutable(g_.id);
+            });
+        }
+
+        location_ = new QLabel(QFileInfo(g_.folder).fileName(), this);
+        location_->setWordWrap(true);
+        location_->setTextFormat(Qt::PlainText);
+        location_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        location_->setToolTip(g_.folder);
+        setupForm_->addRow("Game folder", location_);
+
+        auto *relink = new QPushButton("Relink folder…", this);
+        relink->setObjectName("relinkFolderButton");
+        relink->setEnabled(g_.backend != "steam");
+        relink->setToolTip(g_.backend != "steam" ? "Relink and save immediately, keeping this game's settings."
+                                                 : "Steam shortcut paths must currently be updated in Steam.");
+        connect(relink, &QPushButton::clicked, this, [this] { relinkFolderAction(); });
+
+        auto *options = new QToolButton(setupTab);
+        options->setObjectName("setupOptions");
+        options->setText("Additional options");
+        options->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        options->setArrowType(Qt::RightArrow);
+        options->setCheckable(true);
+        setupForm_->addRow("", options);
+
+        auto *workingOptions = new QWidget(setupTab);
+        auto *workingForm = manageForm(workingOptions);
+        workingForm->setContentsMargins(0, 0, 0, 0);
+        workingForm->addRow("Working directory", pathField(cwd_, this, true, "Select working directory"));
+        workingForm->addRow("", manageActions(workingOptions, {relink}));
+        workingOptions->hide();
+        setupForm_->addRow(workingOptions);
+        connect(options, &QToolButton::toggled, workingOptions, [workingOptions, options](bool expanded) {
+            workingOptions->setVisible(expanded);
+            options->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+        });
+
+        return setupTab;
+    }
+
+    void loadRecipeChoices(const QString &preferredId) {
+        recipeChoice_->clear();
+        try {
+            const auto all = loadRecipes(lib().root());
+            bool addedGeneral = false;
+            for (const auto &recipe : all)
+                if (recipe.tier == "general") { recipeChoice_->addItem(recipe.name, recipe.id); addedGeneral = true; }
+            bool addedSeparator = false;
+            for (const auto &recipe : all)
+                if (recipe.tier == "games") {
+                    if (addedGeneral && !addedSeparator) { recipeChoice_->insertSeparator(recipeChoice_->count()); addedSeparator = true; }
+                    recipeChoice_->addItem(recipe.name, recipe.id);
+                }
+            const int idx = recipeChoice_->findData(preferredId);
+            if (idx >= 0) recipeChoice_->setCurrentIndex(idx);
+            applyMatchedRecipe_->setEnabled(recipeChoice_->count() > 0);
+        } catch (const std::exception &e) {
+            recipeChoice_->addItem(QString::fromUtf8(e.what()));
+            applyMatchedRecipe_->setEnabled(false);
+        }
+    }
+
+    void importRecipeFile() {
+        try {
+            const auto path = QFileDialog::getOpenFileName(this, "Import recipe", {}, "JSON files (*.json)");
             if (path.isEmpty()) return;
             QFile file(path);
             if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("Could not read recipe.");
             const auto bytes = file.read(256 * 1024 + 1);
             const auto parsed = parseRecipe(bytes, path, "games");
-            if (QFileInfo::exists(recipePath(library_->root(), "games", parsed.id)) &&
-                QMessageBox::question(&d, "Replace recipe?", "Replace the existing " + parsed.id + " recipe?") != QMessageBox::Yes) return;
-            saveRecipe(library_->root(), "games", bytes);
+            if (QFileInfo::exists(recipePath(lib().root(), "games", parsed.id)) &&
+                QMessageBox::question(this, "Replace recipe?", "Replace the existing " + parsed.id + " recipe?") != QMessageBox::Yes)
+                return;
+            saveRecipe(lib().root(), "games", bytes);
             loadRecipeChoices(parsed.id);
-            message("Imported recipe “" + parsed.name + "”. Click Apply recipe… to preview and apply it.");
-        } catch (const std::exception &e) { QMessageBox::warning(&d, "Cannot import recipe", QString::fromUtf8(e.what())); }
-    });
-    connect(applyMatchedRecipe, &QPushButton::clicked, &d, [&, recipeChoice, id = g.id] {
+            window_.message("Imported recipe “" + parsed.name + "”. Click Apply recipe… to preview and apply it.");
+        } catch (const std::exception &e) {
+            QMessageBox::warning(this, "Cannot import recipe", QString::fromUtf8(e.what()));
+        }
+    }
+
+    void applySelectedRecipe() {
         if (!ensureSaved()) return;
         try {
-            const auto selectedId = recipeChoice->currentData().toString();
+            const auto selectedId = recipeChoice_->currentData().toString();
             if (selectedId.isEmpty()) throw std::runtime_error("Choose a recipe.");
-            const auto current = library_->game(id);
-            const auto proposed = library_->previewRecipe(id, selectedId);
+            const auto current = lib().game(g_.id);
+            const auto proposed = lib().previewRecipe(g_.id, selectedId);
             const auto before = recipeSettingsSnapshot(current), after = recipeSettingsSnapshot(proposed);
             QStringList changes;
             QSet<QString> keys;
             for (auto it = before.begin(); it != before.end(); ++it) keys.insert(it.key());
             for (auto it = after.begin(); it != after.end(); ++it) keys.insert(it.key());
-            for (const auto &key : keys) if (before[key] != after[key])
-                changes.append(key + ": " + QString::fromUtf8(QJsonDocument(QJsonArray{before[key], after[key]}).toJson(QJsonDocument::Compact)));
-            if (current.runner != proposed.runner) changes.append("installed runner: " + current.runner + " → " + proposed.runner);
+            for (const auto &key : keys)
+                if (before[key] != after[key])
+                    changes.append(key + ": " + QString::fromUtf8(QJsonDocument(QJsonArray{before[key], after[key]}).toJson(QJsonDocument::Compact)));
+            if (current.runner != proposed.runner)
+                changes.append("installed runner: " + current.runner + " → " + proposed.runner);
             const auto summary = (changes.isEmpty() ? "No effective settings change." : changes.join("\n")) +
                 "\n\nThe existing prefix, save mappings and server link stay in place. A changed runner or new Winetricks request may change the prefix during a later confirmed Setup Prefix.";
-            if (QMessageBox::question(&d, "Apply recipe?", summary, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
-            library_->applyRecipe(id, selectedId);
-            d.accept(); refresh(); message("Recipe applied. Review the game's executable, runner and save paths before Play.");
-        } catch (const std::exception &e) { QMessageBox::warning(&d, "Cannot apply recipe", QString::fromUtf8(e.what())); }
-    });
-    auto exportPreset = new QPushButton("Export recipe…", &d); exportPreset->setObjectName("exportGameRecipe");
-    exportPreset->setToolTip("Exports saved settings. Pending edits must be saved first.");
-    setupForm->addRow("", manageActions(setupTab, {applyMatchedRecipe, importGameRecipe}));
-    connect(exportPreset, &QPushButton::clicked, &d, [&, id = g.id] {
+            if (QMessageBox::question(this, "Apply recipe?", summary, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+                return;
+            lib().applyRecipe(g_.id, selectedId);
+            accept();
+            window_.refresh();
+            window_.message("Recipe applied. Review the game's executable, runner and save paths before Play.");
+        } catch (const std::exception &e) {
+            QMessageBox::warning(this, "Cannot apply recipe", QString::fromUtf8(e.what()));
+        }
+    }
+
+    void exportRecipeFile() {
         if (!ensureSaved()) return;
         try {
-            const auto saved = library_->game(id);
-            const auto proposedId = askPresetId(&d, "Export recipe", saved.name.toLower().replace(' ', '-') + "-custom", "Recipe ID");
+            const auto saved = lib().game(g_.id);
+            const auto proposedId = askPresetId(this, "Export recipe", saved.name.toLower().replace(' ', '-') + "-custom", "Recipe ID");
             if (proposedId.isEmpty()) return;
             QStringList omissions;
-            const auto document = gameRecipeDocument(saved, proposedId, library_->root(), &omissions);
-            const auto path = QFileDialog::getSaveFileName(&d, "Export recipe", proposedId + ".json", "JSON files (*.json)");
+            const auto document = gameRecipeDocument(saved, proposedId, lib().root(), &omissions);
+            const auto path = QFileDialog::getSaveFileName(this, "Export recipe", proposedId + ".json", "JSON files (*.json)");
             if (path.isEmpty()) return;
             const auto bytes = QJsonDocument(document).toJson(QJsonDocument::Indented);
             QString destinationTier;
             for (const auto &tier : {"general", "games"})
-                if (canonicalPath(QFileInfo(path).absolutePath()) == canonicalPath(recipeRoot(library_->root()) + '/' + tier))
+                if (canonicalPath(QFileInfo(path).absolutePath()) == canonicalPath(recipeRoot(lib().root()) + '/' + tier))
                     destinationTier = QString::fromLatin1(tier);
             if (!destinationTier.isEmpty()) {
                 if (QFileInfo(path).fileName() != proposedId + ".json")
                     throw std::runtime_error("A library recipe filename must match its recipe ID.");
-                saveRecipe(library_->root(), destinationTier, bytes);
+                saveRecipe(lib().root(), destinationTier, bytes);
             } else {
                 QSaveFile file(path);
                 if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
                     throw std::runtime_error("Could not write recipe.");
             }
-            QMessageBox::information(&d, "Recipe exported", "Saved a recipe for review.\n" + omissions.join("\n"));
-        } catch (const std::exception &e) { QMessageBox::warning(&d, "Cannot export recipe", QString::fromUtf8(e.what())); }
-    });
-    setupForm->addRow("Executable", pathField(exe, &d, false, "Select game executable"));
-    if (g.executable.isEmpty()) {
-        auto choose = new QPushButton("Choose executable…", &d); choose->setObjectName("chooseGameExecutable");
-        setupForm->addRow("", manageActions(setupTab, {choose}));
-        connect(choose, &QPushButton::clicked, &d, [this, &d, id = g.id, &ensureSaved] { if (!ensureSaved()) return; d.reject(); chooseExecutable(id); });
-    }
-    location->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    location->setText(QFileInfo(g.folder).fileName()); location->setToolTip(g.folder);
-    setupForm->addRow("Game folder", location);
-    auto options = new QToolButton(setupTab); options->setObjectName("setupOptions"); options->setText("Additional options");
-    options->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); options->setArrowType(Qt::RightArrow); options->setCheckable(true);
-    setupForm->addRow("", options);
-    auto workingOptions = new QWidget(setupTab); auto workingForm = manageForm(workingOptions); workingForm->setContentsMargins(0, 0, 0, 0);
-    workingForm->addRow("Working directory", pathField(cwd, &d, true, "Select working directory"));
-    workingForm->addRow("", manageActions(workingOptions, {relink}));
-    workingOptions->hide(); setupForm->addRow(workingOptions);
-    connect(options, &QToolButton::toggled, workingOptions, [=](bool expanded) {
-        workingOptions->setVisible(expanded); options->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
-    });
-    compatibilityForm->addRow("Backend", inheritedRow("backend", backend));
-    auto runner = runnerBox(&d, g.runnerSelector.isEmpty() ? g.runner : g.runnerSelector, library_->root());
-    runner->setObjectName("gameRunner"); runner->lineEdit()->setPlaceholderText("Global default");
-    bool runnerEdited = false;
-    connect(runner, &QComboBox::currentTextChanged, &d, [&] { runnerEdited = true; });
-    auto locale = new QComboBox(&d); locale->setEditable(true);
-    locale->setObjectName("gameLocale");
-    locale->addItems({"", "ja_JP.UTF-8", "en_US.UTF-8"}); locale->setCurrentText(g.locale);
-    auto requestedWinetricks = new QLineEdit(g.winetricks.join(", "), &d);
-    requestedWinetricks->setObjectName("requestedWinetricks");
-    requestedWinetricks->setPlaceholderText("None requested");
-    requestedWinetricks->setToolTip("Comma-separated approved components. Saving requests them; Setup Prefix asks before installing. Removing a request does not uninstall it from the prefix.");
-    auto effective = new QLabel(&d); effective->setObjectName("effectiveSetup");
-    effective->setWordWrap(true); effective->setTextFormat(Qt::PlainText);
-    auto updateEffective = [&, this] {
-        if (backend->currentData() != "umu") {
-            auto summary = backend->currentData() == "native" ? QString("Native Linux executable") : QString("Runner managed by Steam");
-            if (!requestedWinetricks->text().trimmed().isEmpty()) summary += "\nClear Winetricks components to use this backend.";
-            effective->setText(summary); return;
+            QMessageBox::information(this, "Recipe exported", "Saved a recipe for review.\n" + omissions.join("\n"));
+        } catch (const std::exception &e) {
+            QMessageBox::warning(this, "Cannot export recipe", QString::fromUtf8(e.what()));
         }
-        QString runnerSource, runnerValue = runnerChoice(runner).trimmed();
-        if (!runnerValue.isEmpty()) runnerSource = (runnerEdited || (!resetKeys.contains("runner") && g.recipeOverrides.contains("runner"))) ? "Custom Proton" :
-            g.recipeBase.value("runner").toString().isEmpty() ? "Global Proton" : "Recipe Proton";
-        else {
-            const auto libraryRunner = librarySettings["runner"].toString();
-            if (!libraryRunner.isEmpty()) {
-                runnerSource = "Library default Proton"; runnerValue = libraryRunner;
-            } else {
-                runnerValue = resolveRunnerSelector(library_->root(), "ge-proton-latest");
-                runnerSource = "Latest installed GE-Proton";
+    }
+
+    void relinkFolderAction() {
+        if (!ensureSaved()) return;
+        window_.relinkGame();
+        const auto updated = lib().game(g_.id);
+        if (updated.folder != g_.folder || updated.executable != g_.executable ||
+            updated.workingDirectory != g_.workingDirectory || updated.folderIdentity != g_.folderIdentity) {
+            g_ = updated;
+            resettingField_ = true;
+            exe_->setText(g_.executable);
+            cwd_->setText(g_.workingDirectory);
+            resettingField_ = false;
+            location_->setText(QFileInfo(g_.folder).fileName());
+            location_->setToolTip(g_.folder);
+            diagnosticsFolder_->setText(g_.folder);
+            overviewExecutable_->setText(QFileInfo(g_.executable).fileName());
+            overviewExecutable_->setToolTip(g_.executable);
+            diagnosticsCwd_->setText(g_.workingDirectory);
+            diagnosticsExecutable_->setText(g_.executable);
+            checkpointForm();
+        }
+    }
+
+    QWidget *buildSavesTab() {
+        auto *savesTab = new QWidget(this);
+        auto *savesLayout = new QVBoxLayout(savesTab);
+        savesLayout->setContentsMargins(14, 14, 14, 14);
+        savesLayout->setSpacing(12);
+        savesLayout->setAlignment(Qt::AlignTop);
+
+        QVBoxLayout *locCardBody = nullptr;
+        savesLayout->addWidget(sectionCard("Save locations", savesTab, &locCardBody));
+        confirmedLabel_ = new QLabel("Confirmed locations", savesTab);
+        locCardBody->addWidget(confirmedLabel_);
+        confirmedLocations_ = new QListWidget(savesTab);
+        confirmedLocations_->setObjectName("confirmedSaveLocations");
+        confirmedLocations_->setMaximumHeight(100);
+        locCardBody->addWidget(confirmedLocations_);
+
+        addLocation_ = new QPushButton("Add", savesTab); addLocation_->setObjectName("addSaveLocation");
+        editLocation_ = new QPushButton("Edit", savesTab); editLocation_->setObjectName("editSaveLocation");
+        removeLocation_ = new QPushButton("Remove…", savesTab); removeLocation_->setObjectName("removeSaveLocation");
+        markDanger(removeLocation_);
+        locCardBody->addWidget(manageActions(savesTab, {addLocation_, editLocation_, removeLocation_}));
+
+        discoveryStatus_ = new QLabel(savesTab);
+        discoveryStatus_->setObjectName("saveDiscoveryStatus");
+        discoveryStatus_->setProperty("muted", true);
+        discoveryStatus_->setWordWrap(true);
+        discoveryStatus_->setTextFormat(Qt::PlainText);
+        locCardBody->addWidget(discoveryStatus_);
+
+        auto *serverLinkLabel = new QLabel("Server game link", savesTab);
+        serverGameKey_ = new QLineEdit(savesTab);
+        serverGameKey_->setObjectName("serverGameKey");
+        serverGameKey_->setToolTip("Independent installations can use the same explicit key to share one server save state. P2P installations already share a stable default key.");
+        try {
+            const auto config = loadSaveConfig(lib(), g_.id);
+            serverGameKey_->setText(config.serverGameKey);
+            serverGameKey_->setPlaceholderText(config.profileGameId);
+            const bool serverMode = loadSaveServerConfig(lib()).enabled;
+            serverLinkLabel->setVisible(serverMode);
+            serverGameKey_->setVisible(serverMode);
+        } catch (const std::exception &) {
+            serverLinkLabel->hide();
+            serverGameKey_->hide();
+        }
+        locCardBody->addWidget(serverLinkLabel);
+        locCardBody->addWidget(serverGameKey_);
+        committedServerLink_ = serverGameKey_->text();
+
+        auto *mappingRow = new QHBoxLayout;
+        mappingRow->setSpacing(8);
+        mappingPath_ = new QLineEdit(savesTab);
+        mappingPath_->setObjectName("saveLocation");
+        mappingPath_->setPlaceholderText("Save folder or file, for example UserData");
+        mappingPath_->setToolTip("Type a path relative to this game, or Browse within its folder or Wine prefix. Save this change with the Manage dialog's Save button.");
+        browseSave_ = new QPushButton("Browse…", savesTab);
+        mappingRow->addWidget(mappingPath_, 1);
+        mappingRow->addWidget(browseSave_);
+        locCardBody->addLayout(mappingRow);
+
+        candidateLabel_ = new QLabel("Possible save folders", savesTab);
+        locCardBody->addWidget(candidateLabel_);
+        saveCandidates_ = new QListWidget(savesTab);
+        saveCandidates_->setObjectName("saveLocationCandidates");
+        saveCandidates_->setMaximumHeight(140);
+        locCardBody->addWidget(saveCandidates_);
+
+        QVBoxLayout *backupCardBody = nullptr;
+        savesLayout->addWidget(sectionCard("Backup history", savesTab, &backupCardBody));
+        snapshots_ = new QListWidget(savesTab);
+        snapshots_->setObjectName("saveSnapshots");
+        snapshots_->setMinimumHeight(96);
+        snapshots_->setMaximumHeight(160);
+        snapshots_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        backupCardBody->addWidget(snapshots_);
+        snapshotsEmpty_ = new QLabel("No backups.", savesTab);
+        snapshotsEmpty_->setProperty("muted", true);
+        backupCardBody->addWidget(snapshotsEmpty_);
+
+        auto *snapshotActions = new QHBoxLayout;
+        restoreSnapshot_ = new QPushButton("Restore selected…", savesTab);
+        restoreSnapshot_->setObjectName("restoreSaveSnapshot");
+        snapshotActions->addWidget(restoreSnapshot_);
+        snapshotActions->addStretch();
+        backupCardBody->addLayout(snapshotActions);
+
+        QVBoxLayout *transferCardBody = nullptr;
+        savesLayout->addWidget(sectionCard("Transfers", savesTab, &transferCardBody));
+        syncFromPeer_ = new QPushButton("Transfer saves…", savesTab); syncFromPeer_->setObjectName("syncSavesFromPeer");
+        undoPeerTransfer_ = new QPushButton("Undo last transfer…", savesTab); undoPeerTransfer_->setObjectName("undoPeerSaveTransfer");
+        resolveServer_ = new QPushButton("Resolve server saves…", savesTab); resolveServer_->setObjectName("resolveServerSaves");
+        auto *transferActions = new QWidget(savesTab);
+        auto *transferLayout = new QGridLayout(transferActions);
+        transferLayout->setContentsMargins(0, 0, 0, 0);
+        transferLayout->setHorizontalSpacing(8);
+        transferLayout->setVerticalSpacing(8);
+        transferLayout->addWidget(syncFromPeer_, 0, 0);
+        transferLayout->addWidget(undoPeerTransfer_, 0, 1);
+        transferLayout->addWidget(resolveServer_, 1, 0, 1, 2, Qt::AlignLeft);
+        transferLayout->setColumnStretch(2, 1);
+        transferCardBody->addWidget(transferActions);
+        syncFromPeer_->setEnabled(false);
+        undoPeerTransfer_->setEnabled(false);
+        resolveServer_->hide();
+
+        saveMessage_ = new QLabel(savesTab);
+        saveMessage_->setProperty("muted", true);
+        saveMessage_->setWordWrap(true);
+        saveMessage_->setTextFormat(Qt::PlainText);
+        savesLayout->addWidget(saveMessage_);
+
+        saveActions_ = {browseSave_, addLocation_, editLocation_, removeLocation_, restoreSnapshot_, syncFromPeer_, undoPeerTransfer_, resolveServer_};
+
+        connect(confirmedLocations_, &QListWidget::currentRowChanged, this, [this](int row) {
+            try { flushMappingEdit(); }
+            catch (const std::exception &e) {
+                confirmedLocations_->blockSignals(true);
+                confirmedLocations_->setCurrentRow(editingMapping_);
+                confirmedLocations_->blockSignals(false);
+                saveMessage_->setText(QString::fromUtf8(e.what()));
+                return;
             }
+            editingMapping_ = row;
+            mappingPath_->setText(row < 0 ? QString() : displaySaveLocation(draftMappings_[row]));
+            mappingPath_->setModified(false);
+            editLocation_->setEnabled(row >= 0);
+            removeLocation_->setEnabled(row >= 0);
+            renderSaveStatus();
+        });
+        connect(addLocation_, &QPushButton::clicked, this, [this] {
+            try { flushMappingEdit(); renderSaveStatus(); }
+            catch (const std::exception &e) { saveMessage_->setText(QString::fromUtf8(e.what())); return; }
+            confirmedLocations_->blockSignals(true);
+            confirmedLocations_->setCurrentRow(-1);
+            confirmedLocations_->blockSignals(false);
+            editingMapping_ = -1;
+            mappingPath_->clear();
+            mappingPath_->setModified(false);
+            mappingPath_->setFocus();
+            editLocation_->setEnabled(false);
+            removeLocation_->setEnabled(false);
+        });
+        connect(editLocation_, &QPushButton::clicked, mappingPath_, [this] { mappingPath_->setFocus(); mappingPath_->selectAll(); });
+        connect(removeLocation_, &QPushButton::clicked, this, [this] {
+            const int row = confirmedLocations_->currentRow();
+            if (row < 0) return;
+            if (QMessageBox::question(this, "Remove save location?",
+                "Stop including this location in future backups? Files and existing snapshots will be kept. The change takes effect when you Save.",
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+            draftMappings_.removeAt(row);
+            mappingsEdited_ = true;
+            editingMapping_ = -1;
+            mappingPath_->setModified(false);
+            renderSaveStatus();
+        });
+        connect(saveCandidates_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item) {
+            if (!item) return;
+            mappingPath_->setText(item->text());
+            mappingPath_->setModified(true);
+            saveMessage_->clear();
+        });
+        connect(browseSave_, &QPushButton::clicked, this, [this] { browseSaveLocationAction(); });
+        connect(syncFromPeer_, &QPushButton::clicked, this, [this] { syncSavesFromPeerAction(); });
+        connect(undoPeerTransfer_, &QPushButton::clicked, this, [this] { undoPeerTransferAction(); });
+        connect(resolveServer_, &QPushButton::clicked, this, [this] { resolveServerConflictAction(); });
+        connect(restoreSnapshot_, &QPushButton::clicked, this, [this] { restoreSelectedSnapshotAction(); });
+
+        try {
+            renderSnapshots();
+            renderSaveStatus();
+            const bool serverMode = loadSaveServerConfig(lib()).enabled;
+            syncFromPeer_->setEnabled(!serverMode);
+            undoPeerTransfer_->setEnabled(!serverMode && QFileInfo::exists(lib().gamePath(g_.id, "save-transfer-undo.json")));
+            resolveServer_->setVisible(serverMode && lib().status(g_) == "Save conflict");
+            if (serverMode)
+                saveMessage_->setText("Automatic server sync is enabled. Peer save transfer is available when it is turned off in Settings.");
+        } catch (const std::exception &e) {
+            saveMessage_->setText(QString::fromUtf8(e.what()));
         }
-        if (runnerValue.isEmpty()) { runnerSource = "Proton"; runnerValue = "choose at first Play"; }
-        effective->setToolTip(runnerValue);
-        if (QDir::isAbsolutePath(runnerValue)) runnerValue = QFileInfo(runnerValue).fileName();
-        effective->setText("Recipe: " + recipeName +
-                           "\n" + runnerSource + ": " + runnerValue +
-                           "\nLocale: " + (locale->currentText().isEmpty() ? "System default" : locale->currentText()));
-    };
-    updateOrigins = [&] {
-        const auto savedOverrides = g.json()["recipe_overrides"].toObject();
-        for (auto it = originLabels.begin(); it != originLabels.end(); ++it) {
-            const auto key = it.key();
-            const bool custom = explicitEdits.contains(key) || (!resetKeys.contains(key) && savedOverrides.contains(key)) || g.recipeBase.isEmpty();
-            const bool global = key == "runner" ? g.recipeBase.value(key).toString().isEmpty() : !g.recipeBase.contains(key);
-            it.value()->setText(custom ? "Custom" : global ? "Global" : "Recipe");
-            it.value()->setProperty("originKind", custom ? "custom" : global ? "global" : "recipe");
-            repolish(it.value());
-            it.value()->setToolTip(custom ? "Per-game override" : global ? "Library or system default" : "Applied recipe, including inherited parent values");
-            resetButtons[key]->setEnabled(custom && !g.recipeBase.isEmpty());
+        return savesTab;
+    }
+
+    bool mappingsDirty() const { return mappingsEdited_ || mappingPath_->isModified(); }
+
+    QString displaySaveLocation(const SaveMapping &mapping) const {
+        if (mapping.scope == "game") {
+            auto folder = QDir(lib().root()).relativeFilePath(g_.folder);
+            if (folder == "." || folder == ".." || folder.startsWith("../"))
+                folder = QFileInfo(g_.folder).fileName();
+            return '/' + QDir::cleanPath(folder + '/' + mapping.path);
         }
-    };
-    resetField = [&](const QString &key) {
-        resettingField = true;
-        const auto value = g.recipeBase.value(key);
-        if (key == "runner") { setRunnerChoice(runner, value.toString()); runnerEdited = false; }
-        else if (key == "locale") locale->setCurrentText(value.toString() == "system" ? QString() : value.toString());
-        else if (key == "backend") backend->setCurrentIndex(backend->findData(value.toString()));
-        else if (key == "winetricks") { QStringList verbs; for (const auto &verb : value.toArray()) verbs.append(verb.toString()); requestedWinetricks->setText(verbs.join(", ")); }
-        resettingField = false; explicitEdits.remove(key); resetKeys.insert(key); updateOrigins(); updateEffective();
-    };
-    const auto markCustom = [&](const QString &key) {
-        if (resettingField) return;
-        explicitEdits.insert(key); resetKeys.remove(key); updateOrigins(); updateEffective();
-    };
-    connect(runner, &QComboBox::currentTextChanged, &d, [&, markCustom] { markCustom("runner"); });
-    connect(locale, &QComboBox::currentTextChanged, &d, [&, markCustom] { markCustom("locale"); });
-    connect(backend, &QComboBox::currentIndexChanged, &d, [&, markCustom] { markCustom("backend"); });
-    connect(requestedWinetricks, &QLineEdit::textChanged, &d, [&, markCustom] { markCustom("winetricks"); });
-    auto prefix = new QLabel(library_->prefix(g.id), &d); prefix->setWordWrap(true); prefix->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    prefix->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    auto evidence = new QLabel(g.evidence, &d); evidence->setWordWrap(true); evidence->setTextFormat(Qt::PlainText);
-    compatibilityForm->addRow("Proton version", inheritedRow("runner", runner)); compatibilityForm->addRow("Locale", inheritedRow("locale", locale));
-    compatibilityForm->addRow("Winetricks components", inheritedRow("winetricks", requestedWinetricks));
-    compatibilityForm->addRow("Effective setup", effective);
-    updateOrigins(); updateEffective();
-    locale->lineEdit()->setPlaceholderText("System default");
-    locale->setToolTip("Used by the game and patches. ja_JP.UTF-8 can fix garbled text in older Japanese installers.");
-    diagnostic("Engine", g.engine);
-    diagnosticsForm->addRow("Prefix", prefix); diagnosticsForm->addRow("Engine evidence", evidence);
-    prefix->setTextFormat(Qt::PlainText);
-    auto prepare = new QPushButton("Setup Prefix", &d); prepare->setObjectName("prepareGameButton");
-    compatibilityForm->addRow("", manageActions(compatibilityTab, {prepare}));
-    prepare->setEnabled(g.backend == "umu");
-    prepare->setToolTip("Set up or repair the game's Windows environment without launching it. Play normally handles setup automatically. Uses saved settings and keeps saves.");
-    connect(prepare, &QPushButton::clicked, &d, [this, &d, &ensureSaved] { if (!ensureSaved()) return; d.reject(); launch(true); });
-    QVBoxLayout *toolsLayout = nullptr;
-    auto tools = sectionCard("One-time tools", advancedTab, &toolsLayout);
-    auto toolsRow = new QHBoxLayout; toolsRow->setSpacing(8);
-    for (const auto &tool : {QString("winecfg"), QString("regedit")}) {
-        auto action = new QPushButton(tool == "winecfg" ? "Wine configuration…" : "Registry editor…", &d);
-        action->setObjectName(tool + "Button"); action->setEnabled(g.backend == "umu");
-        action->setToolTip("Open with saved settings in this game's prefix. Other game operations wait until the tool closes.");
-        toolsRow->addWidget(action);
-        connect(action, &QPushButton::clicked, &d, [this, &d, tool, &ensureSaved] { if (!ensureSaved()) return; d.reject(); launch(false, tool); });
+        const auto scope = mapping.scope == "appdata" ? "AppData" :
+                           mapping.scope == "documents" ? "Documents" : "Prefix";
+        return QString(scope) + ":/" + mapping.path;
     }
-    toolsRow->addStretch(); toolsLayout->addLayout(toolsRow);
-    auto debug = new QPushButton("Launch with Wine debug", &d); debug->setObjectName("debugLaunchButton");
-    debug->setEnabled(g.backend == "umu" && !g.installPending && QFileInfo(g.executable).isFile());
-    debug->setToolTip("Capture Wine loader and exception traces in the next launch log (up to 1 MiB). Saved settings stay unchanged.");
-    connect(debug, &QPushButton::clicked, &d, [this, &d, &ensureSaved] { if (!ensureSaved()) return; d.reject(); launch(false, {}, {}, false, true); });
-    auto runExtra = new QPushButton("Apply patch…", &d); runExtra->setObjectName("runExtraButton");
-    runExtra->setEnabled(g.backend == "umu");
-    runExtra->setToolTip("Run a patch or installer using this game's saved Proton settings.");
-    toolsLayout->addWidget(manageActions(tools, {debug}));
-    connect(runExtra, &QPushButton::clicked, &d, [this, &d, &ensureSaved] { if (ensureSaved()) runExecutable(&d); });
 
-    auto savesTab = new QWidget(&d); auto savesLayout = new QVBoxLayout(savesTab);
-    savesLayout->setContentsMargins(14, 14, 14, 14); savesLayout->setSpacing(12); savesLayout->setAlignment(Qt::AlignTop);
-    QVBoxLayout *locCardBody = nullptr;
-    savesLayout->addWidget(sectionCard("Save locations", savesTab, &locCardBody));
-    auto confirmedLabel = new QLabel("Confirmed locations", savesTab); locCardBody->addWidget(confirmedLabel);
-    auto confirmedLocations = new QListWidget(savesTab); confirmedLocations->setObjectName("confirmedSaveLocations");
-    confirmedLocations->setMaximumHeight(100); locCardBody->addWidget(confirmedLocations);
-    auto addLocation = new QPushButton("Add", savesTab); addLocation->setObjectName("addSaveLocation");
-    auto editLocation = new QPushButton("Edit", savesTab); editLocation->setObjectName("editSaveLocation");
-    auto removeLocation = new QPushButton("Remove…", savesTab); removeLocation->setObjectName("removeSaveLocation");
-    markDanger(removeLocation);
-    locCardBody->addWidget(manageActions(savesTab, {addLocation, editLocation, removeLocation}));
-    auto discoveryStatus = new QLabel(savesTab); discoveryStatus->setObjectName("saveDiscoveryStatus");
-    discoveryStatus->setProperty("muted", true); discoveryStatus->setWordWrap(true); discoveryStatus->setTextFormat(Qt::PlainText);
-    locCardBody->addWidget(discoveryStatus);
-    auto serverLinkLabel = new QLabel("Server game link", savesTab);
-    auto serverGameKey = new QLineEdit(savesTab); serverGameKey->setObjectName("serverGameKey");
-    serverGameKey->setToolTip("Independent installations can use the same explicit key to share one server save state. P2P installations already share a stable default key.");
-    try {
-        const auto config = loadSaveConfig(*library_, g.id);
-        serverGameKey->setText(config.serverGameKey);
-        serverGameKey->setPlaceholderText(config.profileGameId);
-        const bool serverMode = loadSaveServerConfig(*library_).enabled;
-        serverLinkLabel->setVisible(serverMode); serverGameKey->setVisible(serverMode);
-    } catch (const std::exception &) {
-        serverLinkLabel->hide(); serverGameKey->hide();
-    }
-    locCardBody->addWidget(serverLinkLabel); locCardBody->addWidget(serverGameKey);
-    QString committedServerLink = serverGameKey->text();
-    auto mappingRow = new QHBoxLayout; mappingRow->setSpacing(8);
-    auto mappingPath = new QLineEdit(savesTab); mappingPath->setObjectName("saveLocation");
-    mappingPath->setPlaceholderText("Save folder or file, for example UserData");
-    mappingPath->setToolTip("Type a path relative to this game, or Browse within its folder or Wine prefix. Save this change with the Manage dialog's Save button.");
-    auto browseSave = new QPushButton("Browse…", savesTab);
-    mappingRow->addWidget(mappingPath, 1); mappingRow->addWidget(browseSave);
-    locCardBody->addLayout(mappingRow);
-    auto candidateLabel = new QLabel("Possible save folders", savesTab);
-    locCardBody->addWidget(candidateLabel);
-    auto saveCandidates = new QListWidget(savesTab); saveCandidates->setObjectName("saveLocationCandidates");
-    saveCandidates->setMaximumHeight(140);
-    locCardBody->addWidget(saveCandidates);
-    QList<SaveMapping> draftMappings;
-    bool mappingsEdited = false;
-    QJsonArray committedMappings;
-    int editingMapping = -1;
-    const auto mappingsDirty = [&] { return mappingsEdited || mappingPath->isModified(); };
-
-    QVBoxLayout *backupCardBody = nullptr;
-    savesLayout->addWidget(sectionCard("Backup history", savesTab, &backupCardBody));
-    auto snapshots = new QListWidget(savesTab); snapshots->setObjectName("saveSnapshots");
-    snapshots->setMinimumHeight(96); snapshots->setMaximumHeight(160); snapshots->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    backupCardBody->addWidget(snapshots);
-    auto snapshotsEmpty = new QLabel("No backups.", savesTab); snapshotsEmpty->setProperty("muted", true);
-    backupCardBody->addWidget(snapshotsEmpty);
-    auto snapshotActions = new QHBoxLayout;
-    auto restoreSnapshot = new QPushButton("Restore selected…", savesTab);
-    restoreSnapshot->setObjectName("restoreSaveSnapshot");
-    auto syncFromPeer = new QPushButton("Transfer saves…", savesTab); syncFromPeer->setObjectName("syncSavesFromPeer");
-    auto undoPeerTransfer = new QPushButton("Undo last transfer…", savesTab);
-    undoPeerTransfer->setObjectName("undoPeerSaveTransfer");
-    auto resolveServer = new QPushButton("Resolve server saves…", savesTab);
-    resolveServer->setObjectName("resolveServerSaves");
-    snapshotActions->addWidget(restoreSnapshot); snapshotActions->addStretch();
-    backupCardBody->addLayout(snapshotActions);
-
-    QVBoxLayout *transferCardBody = nullptr;
-    savesLayout->addWidget(sectionCard("Transfers", savesTab, &transferCardBody));
-    auto transferActions = new QWidget(savesTab); auto transferLayout = new QGridLayout(transferActions);
-    transferLayout->setContentsMargins(0, 0, 0, 0); transferLayout->setHorizontalSpacing(8); transferLayout->setVerticalSpacing(8);
-    transferLayout->addWidget(syncFromPeer, 0, 0); transferLayout->addWidget(undoPeerTransfer, 0, 1);
-    transferLayout->addWidget(resolveServer, 1, 0, 1, 2, Qt::AlignLeft); transferLayout->setColumnStretch(2, 1);
-    transferCardBody->addWidget(transferActions);
-    syncFromPeer->setEnabled(false); undoPeerTransfer->setEnabled(false); resolveServer->hide();
-    auto saveMessage = new QLabel(savesTab); saveMessage->setProperty("muted", true); saveMessage->setWordWrap(true); saveMessage->setTextFormat(Qt::PlainText);
-    savesLayout->addWidget(saveMessage);
-    auto renderSnapshots = [this, snapshots, snapshotsEmpty, restoreSnapshot, id = g.id] {
-        snapshots->clear();
-        const auto entries = listSaveSnapshots(*library_, id);
-        snapshots->setVisible(!entries.isEmpty()); snapshotsEmpty->setVisible(entries.isEmpty());
-        restoreSnapshot->setEnabled(!entries.isEmpty());
+    void renderSnapshots() {
+        snapshots_->clear();
+        const auto entries = listSaveSnapshots(lib(), g_.id);
+        snapshots_->setVisible(!entries.isEmpty());
+        snapshotsEmpty_->setVisible(entries.isEmpty());
+        restoreSnapshot_->setEnabled(!entries.isEmpty());
         for (const auto &snapshot : entries) {
             const auto date = QDateTime::fromString(snapshot.created, Qt::ISODateWithMs);
             const auto localDate = date.isValid() ? QLocale().toString(date.toLocalTime(), QLocale::ShortFormat) : snapshot.created;
@@ -688,350 +944,676 @@ void Window::manage() {
             else if (reason == "before peer transfer") reason = "Before transfer";
             else if (reason == "before peer transfer undo") reason = "Before transfer undo";
             const auto size = QLocale().formattedDataSize(snapshot.bytes);
-            auto item = new QListWidgetItem(localDate + " · " + QString::number(snapshot.files) +
-                (snapshot.files == 1 ? " file · " : " files · ") + size + '\n' + reason, snapshots);
+            auto *item = new QListWidgetItem(localDate + " · " + QString::number(snapshot.files) +
+                (snapshot.files == 1 ? " file · " : " files · ") + size + '\n' + reason, snapshots_);
             item->setToolTip(snapshot.created + '\n' + snapshot.reason + '\n' + snapshot.id);
             item->setData(Qt::UserRole, snapshot.id);
         }
-    };
-    const auto displaySaveLocation = [this, g](const SaveMapping &mapping) {
-        if (mapping.scope == "game") {
-            auto folder = QDir(library_->root()).relativeFilePath(g.folder);
-            if (folder == "." || folder == ".." || folder.startsWith("../"))
-                folder = QFileInfo(g.folder).fileName();
-            return '/' + QDir::cleanPath(folder + '/' + mapping.path);
-        }
-        const auto scope = mapping.scope == "appdata" ? "AppData" :
-                           mapping.scope == "documents" ? "Documents" : "Prefix";
-        return QString(scope) + ":/" + mapping.path;
-    };
-    const auto mappingArray = [](const QList<SaveMapping> &mappings) {
-        QJsonArray values;
-        for (const auto &mapping : mappings) values.append(QJsonObject{{"scope", mapping.scope}, {"path", mapping.path}});
-        return values;
-    };
-    const auto flushMappingEdit = [&] {
-        if (!mappingPath->isModified()) return;
-        if (mappingPath->text().trimmed().isEmpty())
+    }
+
+    void flushMappingEdit() {
+        if (!mappingPath_->isModified()) return;
+        if (mappingPath_->text().trimmed().isEmpty())
             throw std::runtime_error("Use Remove to stop backing up a confirmed location.");
-        const auto mapping = saveMappingFromPath(*library_, g, mappingPath->text());
-        auto proposed = draftMappings;
-        if (editingMapping >= 0 && editingMapping < proposed.size()) proposed[editingMapping] = mapping;
+        const auto mapping = saveMappingFromPath(lib(), g_, mappingPath_->text());
+        auto proposed = draftMappings_;
+        if (editingMapping_ >= 0 && editingMapping_ < proposed.size()) proposed[editingMapping_] = mapping;
         else proposed.append(mapping);
-        auto config = loadSaveConfig(*library_, g.id);
-        if (mappingArray(config.mappings) != committedMappings)
+        auto config = loadSaveConfig(lib(), g_.id);
+        if (mappingArray(config.mappings) != committedMappings_)
             throw std::runtime_error("Save locations changed outside this dialog. Reopen Manage before saving.");
         config.mappings = proposed;
-        config.discoveryState = "identified"; config.discoverySource = "manual";
-        validatedSaveConfig(*library_, g, config);
-        draftMappings = proposed; mappingsEdited = true;
-        if (editingMapping < 0) editingMapping = draftMappings.size() - 1;
-        mappingPath->setModified(false);
-    };
-    auto renderSaveStatus = [&] {
-        const auto config = loadSaveConfig(*library_, g.id);
-        if (!mappingsDirty()) { draftMappings = config.mappings; committedMappings = mappingArray(config.mappings); }
-        confirmedLocations->blockSignals(true); confirmedLocations->clear();
-        for (const auto &mapping : draftMappings) {
-            auto item = new QListWidgetItem(displaySaveLocation(mapping), confirmedLocations);
+        config.discoveryState = "identified";
+        config.discoverySource = "manual";
+        validatedSaveConfig(lib(), g_, config);
+        draftMappings_ = proposed;
+        mappingsEdited_ = true;
+        if (editingMapping_ < 0) editingMapping_ = draftMappings_.size() - 1;
+        mappingPath_->setModified(false);
+    }
+
+    void renderSaveStatus() {
+        const auto config = loadSaveConfig(lib(), g_.id);
+        if (!mappingsDirty()) {
+            draftMappings_ = config.mappings;
+            committedMappings_ = mappingArray(config.mappings);
+        }
+        confirmedLocations_->blockSignals(true);
+        confirmedLocations_->clear();
+        for (const auto &mapping : draftMappings_) {
+            auto *item = new QListWidgetItem(displaySaveLocation(mapping), confirmedLocations_);
             item->setToolTip(item->text());
         }
-        confirmedLabel->setVisible(!draftMappings.isEmpty()); confirmedLocations->setVisible(!draftMappings.isEmpty());
-        if (!mappingPath->isModified()) {
-            if (editingMapping < 0 || editingMapping >= draftMappings.size()) editingMapping = draftMappings.isEmpty() ? -1 : 0;
-            confirmedLocations->setCurrentRow(editingMapping);
-            mappingPath->setText(editingMapping < 0 ? QString() : displaySaveLocation(draftMappings[editingMapping]));
+        confirmedLabel_->setVisible(!draftMappings_.isEmpty());
+        confirmedLocations_->setVisible(!draftMappings_.isEmpty());
+        if (!mappingPath_->isModified()) {
+            if (editingMapping_ < 0 || editingMapping_ >= draftMappings_.size())
+                editingMapping_ = draftMappings_.isEmpty() ? -1 : 0;
+            confirmedLocations_->setCurrentRow(editingMapping_);
+            mappingPath_->setText(editingMapping_ < 0 ? QString() : displaySaveLocation(draftMappings_[editingMapping_]));
         }
-        confirmedLocations->blockSignals(false);
-        editLocation->setEnabled(editingMapping >= 0); removeLocation->setEnabled(editingMapping >= 0);
-        saveCandidates->clear();
-        const auto candidates = draftMappings.isEmpty() ? saveDiscoveryCandidates(*library_, g.id) : QList<SaveMapping>{};
-        candidateLabel->setVisible(!candidates.isEmpty()); saveCandidates->setVisible(!candidates.isEmpty());
-        for (const auto &candidate : candidates) new QListWidgetItem(displaySaveLocation(candidate), saveCandidates);
-        discoveryStatus->setText(draftMappings.isEmpty() ? (candidates.isEmpty() ?
+        confirmedLocations_->blockSignals(false);
+        editLocation_->setEnabled(editingMapping_ >= 0);
+        removeLocation_->setEnabled(editingMapping_ >= 0);
+        saveCandidates_->clear();
+        const auto candidates = draftMappings_.isEmpty() ? saveDiscoveryCandidates(lib(), g_.id) : QList<SaveMapping>{};
+        candidateLabel_->setVisible(!candidates.isEmpty());
+        saveCandidates_->setVisible(!candidates.isEmpty());
+        for (const auto &candidate : candidates)
+            new QListWidgetItem(displaySaveLocation(candidate), saveCandidates_);
+        discoveryStatus_->setText(draftMappings_.isEmpty() ? (candidates.isEmpty() ?
             "Not found — select a save folder or file. Novelty will check again after Play." :
             "Possible save locations found. Select one below, then press Save to confirm.") :
-            QString::number(draftMappings.size()) + " confirmed save locations");
-    };
-    connect(confirmedLocations, &QListWidget::currentRowChanged, &d, [&](int row) {
-        try { flushMappingEdit(); }
-        catch (const std::exception &e) {
-            confirmedLocations->blockSignals(true); confirmedLocations->setCurrentRow(editingMapping); confirmedLocations->blockSignals(false);
-            saveMessage->setText(QString::fromUtf8(e.what())); return;
-        }
-        editingMapping = row;
-        mappingPath->setText(row < 0 ? QString() : displaySaveLocation(draftMappings[row])); mappingPath->setModified(false);
-        editLocation->setEnabled(row >= 0); removeLocation->setEnabled(row >= 0);
-        renderSaveStatus();
-    });
-    connect(addLocation, &QPushButton::clicked, &d, [&] {
-        try { flushMappingEdit(); renderSaveStatus(); }
-        catch (const std::exception &e) { saveMessage->setText(QString::fromUtf8(e.what())); return; }
-        confirmedLocations->blockSignals(true); confirmedLocations->setCurrentRow(-1); confirmedLocations->blockSignals(false);
-        editingMapping = -1; mappingPath->clear(); mappingPath->setModified(false); mappingPath->setFocus();
-        editLocation->setEnabled(false); removeLocation->setEnabled(false);
-    });
-    connect(editLocation, &QPushButton::clicked, mappingPath, [mappingPath] { mappingPath->setFocus(); mappingPath->selectAll(); });
-    connect(removeLocation, &QPushButton::clicked, &d, [&] {
-        const int row = confirmedLocations->currentRow(); if (row < 0) return;
-        if (QMessageBox::question(&d, "Remove save location?",
-            "Stop including this location in future backups? Files and existing snapshots will be kept. The change takes effect when you Save.",
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
-        draftMappings.removeAt(row); mappingsEdited = true; editingMapping = -1; mappingPath->setModified(false);
-        renderSaveStatus();
-    });
-    try {
-        renderSnapshots(); renderSaveStatus();
-        const bool serverMode = loadSaveServerConfig(*library_).enabled;
-        syncFromPeer->setEnabled(!serverMode);
-        undoPeerTransfer->setEnabled(!serverMode && QFileInfo::exists(library_->gamePath(g.id, "save-transfer-undo.json")));
-        resolveServer->setVisible(serverMode && library_->status(g) == "Save conflict");
-        if (serverMode) saveMessage->setText("Automatic server sync is enabled. Peer save transfer is available when it is turned off in Settings.");
-    } catch (const std::exception &e) { saveMessage->setText(QString::fromUtf8(e.what())); }
-    connect(saveCandidates, &QListWidget::currentItemChanged, &d, [mappingPath, saveMessage](QListWidgetItem *item) {
-        if (!item) return;
-        mappingPath->setText(item->text());
-        mappingPath->setModified(true);
-        saveMessage->clear();
-    });
-    connect(browseSave, &QPushButton::clicked, &d, [&, mappingPath, displaySaveLocation] {
-        QMenu choices(&d);
-        auto folder = choices.addAction("Select folder…");
+            QString::number(draftMappings_.size()) + " confirmed save locations");
+    }
+
+    void browseSaveLocationAction() {
+        QMenu choices(this);
+        auto *folder = choices.addAction("Select folder…");
         choices.addAction("Select file…");
-        auto selected = choices.exec(browseSave->mapToGlobal(QPoint(0, browseSave->height())));
-        if (!selected) return;
-        const auto chosen = selected == folder ?
-            QFileDialog::getExistingDirectory(&d, "Choose save folder", g.folder) :
-            QFileDialog::getOpenFileName(&d, "Choose save file", g.folder);
+        auto *picked = choices.exec(browseSave_->mapToGlobal(QPoint(0, browseSave_->height())));
+        if (!picked) return;
+        const auto chosen = picked == folder ?
+            QFileDialog::getExistingDirectory(this, "Choose save folder", g_.folder) :
+            QFileDialog::getOpenFileName(this, "Choose save file", g_.folder);
         if (chosen.isEmpty()) return;
         try {
-            mappingPath->setText(displaySaveLocation(saveMappingFromPath(*library_, g, chosen)));
-            mappingPath->setModified(true); saveMessage->clear();
-        } catch (const std::exception &e) { saveMessage->setText(QString::fromUtf8(e.what())); }
-    });
-    auto editedSaveMappings = [&]() -> std::optional<SaveConfig> {
-        if (!mappingsDirty() && !serverGameKey->isModified()) return std::nullopt;
+            mappingPath_->setText(displaySaveLocation(saveMappingFromPath(lib(), g_, chosen)));
+            mappingPath_->setModified(true);
+            saveMessage_->clear();
+        } catch (const std::exception &e) {
+            saveMessage_->setText(QString::fromUtf8(e.what()));
+        }
+    }
+
+    std::optional<SaveConfig> editedSaveMappings() {
+        if (!mappingsDirty() && !serverGameKey_->isModified()) return std::nullopt;
         flushMappingEdit();
-        auto config = loadSaveConfig(*library_, g.id);
-        if (mappingsEdited && mappingArray(config.mappings) != committedMappings)
+        auto config = loadSaveConfig(lib(), g_.id);
+        if (mappingsEdited_ && mappingArray(config.mappings) != committedMappings_)
             throw std::runtime_error("Save locations changed outside this dialog. Reopen Manage before saving.");
-        if (serverGameKey->isModified() && config.serverGameKey != committedServerLink)
+        if (serverGameKey_->isModified() && config.serverGameKey != committedServerLink_)
             throw std::runtime_error("Server game link changed outside this dialog. Reopen Manage before saving.");
-        if (serverGameKey->isModified()) config.serverGameKey = serverGameKey->text().trimmed();
-        if (mappingsEdited) {
-            config.mappings = draftMappings;
-            config.discoveryState = draftMappings.isEmpty() ? "searching" : "identified";
-            config.discoverySource = draftMappings.isEmpty() ? QString() : "manual";
+        if (serverGameKey_->isModified()) config.serverGameKey = serverGameKey_->text().trimmed();
+        if (mappingsEdited_) {
+            config.mappings = draftMappings_;
+            config.discoveryState = draftMappings_.isEmpty() ? "searching" : "identified";
+            config.discoverySource = draftMappings_.isEmpty() ? QString() : "manual";
         }
         return config;
-    };
-    connect(syncFromPeer, &QPushButton::clicked, &d, [&, renderSnapshots, renderSaveStatus] {
+    }
+
+    void syncSavesFromPeerAction() {
         try {
-            if (mappingsDirty() || serverGameKey->isModified()) { saveMessage->setText("Save location changes before transferring saves."); return; }
-            syncSavesFromPeer(g.id, &d);
-            renderSnapshots(); renderSaveStatus();
-            undoPeerTransfer->setEnabled(QFileInfo::exists(library_->gamePath(g.id, "save-transfer-undo.json")));
-            saveMessage->clear();
-        } catch (const std::exception &e) { saveMessage->setText(QString::fromUtf8(e.what())); }
-    });
-    connect(undoPeerTransfer, &QPushButton::clicked, &d, [&, renderSnapshots, renderSaveStatus] {
-        if (mappingsDirty() || serverGameKey->isModified()) { saveMessage->setText("Save location changes before undoing a transfer."); return; }
+            if (mappingsDirty() || serverGameKey_->isModified()) {
+                saveMessage_->setText("Save location changes before transferring saves.");
+                return;
+            }
+            window_.syncSavesFromPeer(g_.id, this);
+            renderSnapshots();
+            renderSaveStatus();
+            undoPeerTransfer_->setEnabled(QFileInfo::exists(lib().gamePath(g_.id, "save-transfer-undo.json")));
+            saveMessage_->clear();
+        } catch (const std::exception &e) {
+            saveMessage_->setText(QString::fromUtf8(e.what()));
+        }
+    }
+
+    void undoPeerTransferAction() {
+        if (mappingsDirty() || serverGameKey_->isModified()) {
+            saveMessage_->setText("Save location changes before undoing a transfer.");
+            return;
+        }
         try {
-            const auto root = library_->root(), id = g.id;
-            const auto undo = runSaveOperation(&d, "Checking transfer Undo",
+            const auto root = lib().root(), id = g_.id;
+            const auto undo = runSaveOperation(this, "Checking transfer Undo",
                 "Verifying the saved Undo point and current progress…", [root, id] {
                     Library worker(root);
                     return peerTransferUndo(worker, id);
                 });
-            if (undo.rollbackSnapshotId.isEmpty()) { saveMessage->setText("No transfer Undo is available."); return; }
+            if (undo.rollbackSnapshotId.isEmpty()) { saveMessage_->setText("No transfer Undo is available."); return; }
             const auto warning = undo.liveChanged ?
                 "Current saves changed since the transfer. Novelty will keep them in Backup history, then restore the state from before the transfer. Continue?" :
                 "Restore the saves from before the last peer transfer?";
-            if (QMessageBox::question(&d, "Undo last transfer?", warning,
-                                      QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
-            runSaveOperation(&d, "Undoing peer transfer",
+            if (QMessageBox::question(this, "Undo last transfer?", warning, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+                return;
+            runSaveOperation(this, "Undoing peer transfer",
                 "Restoring the saved pre-transfer state…", [root, id, preserveChanged = undo.liveChanged] {
                     Library worker(root);
                     undoPeerSaveTransfer(worker, id, preserveChanged);
                 });
-            renderSnapshots(); renderSaveStatus(); undoPeerTransfer->setEnabled(false);
-            saveMessage->setText("The prior saves were restored. Any changed progress was kept in Backup history.");
-        } catch (const std::exception &e) { saveMessage->setText(QString::fromUtf8(e.what())); }
-    });
-    connect(resolveServer, &QPushButton::clicked, &d, [&, renderSnapshots, renderSaveStatus] {
-        if (mappingsDirty() || serverGameKey->isModified()) { saveMessage->setText("Save the new location or server link before resolving server saves."); return; }
+            renderSnapshots();
+            renderSaveStatus();
+            undoPeerTransfer_->setEnabled(false);
+            saveMessage_->setText("The prior saves were restored. Any changed progress was kept in Backup history.");
+        } catch (const std::exception &e) {
+            saveMessage_->setText(QString::fromUtf8(e.what()));
+        }
+    }
+
+    void resolveServerConflictAction() {
+        if (mappingsDirty() || serverGameKey_->isModified()) {
+            saveMessage_->setText("Save the new location or server link before resolving server saves.");
+            return;
+        }
         try {
-            const auto config = loadSaveServerConfig(*library_);
-            const auto root = library_->root(), id = g.id;
-            const auto preview = runSaveOperation(&d, "Checking server saves",
+            const auto config = loadSaveServerConfig(lib());
+            const auto root = lib().root(), id = g_.id;
+            const auto preview = runSaveOperation(this, "Checking server saves",
                 "Checking current local files and the server revision…", [root, id, config] {
                     Library worker(root);
                     return reviewServerSaveConflict(worker, id, config);
                 });
-            QMessageBox choice(&d);
+            QMessageBox choice(this);
             choice.setWindowTitle("Resolve server saves");
             choice.setIcon(QMessageBox::Warning);
-            choice.setText("Choose which complete save state to keep for " + g.name + ".");
+            choice.setText("Choose which complete save state to keep for " + g_.name + ".");
             choice.setInformativeText("Local: " + QString::number(preview.verifiedLive["files"].toInt()) +
                 " files. Server revision " + QString::number(preview.remote.revision) + ": " +
                 QString::number(preview.remote.files) + " files" +
                 (preview.remote.revision > 0 && preview.remote.files == 0 ? " (committed empty state)" : "") +
                 ". The replaced local state stays in Backup history. The choice is checked again before anything changes.");
-            auto useLocal = choice.addButton("Keep local saves", QMessageBox::AcceptRole);
-            auto useServer = choice.addButton("Use server saves", QMessageBox::DestructiveRole);
+            auto *useLocal = choice.addButton("Keep local saves", QMessageBox::AcceptRole);
+            auto *useServer = choice.addButton("Use server saves", QMessageBox::DestructiveRole);
             useServer->setEnabled(preview.remoteCompatible);
             if (!preview.remoteCompatible) choice.setInformativeText(choice.informativeText() + "\n" + preview.remoteIssue);
             choice.addButton(QMessageBox::Cancel);
             choice.exec();
             if (choice.clickedButton() != useLocal && choice.clickedButton() != useServer) return;
             const bool local = choice.clickedButton() == useLocal;
-            runSaveOperation(&d, "Resolving server saves",
+            runSaveOperation(this, "Resolving server saves",
                 "Verifying and applying the chosen save state…", [root, id, config, preview, local] {
                     Library worker(root);
                     resolveServerSaveConflict(worker, id, config, preview, local);
                 });
-            renderSnapshots(); renderSaveStatus(); resolveServer->hide();
-            saveMessage->setText("Chosen saves accepted by the server. Replaced local progress remains in Backup history.");
-            refresh();
-        } catch (const std::exception &e) { saveMessage->setText(QString::fromUtf8(e.what())); }
-    });
-    connect(restoreSnapshot, &QPushButton::clicked, &d, [&, renderSnapshots, renderSaveStatus] {
-        if (mappingsDirty() || serverGameKey->isModified()) { saveMessage->setText("Save location changes before restoring."); return; }
-        const auto item = snapshots->currentItem(); if (!item) { saveMessage->setText("Select a snapshot first."); return; }
-        if (QMessageBox::question(&d, "Restore saves?", "Restore the selected snapshot? Novelty will first make a verified backup of the current mapped saves.",
+            renderSnapshots();
+            renderSaveStatus();
+            resolveServer_->hide();
+            saveMessage_->setText("Chosen saves accepted by the server. Replaced local progress remains in Backup history.");
+            window_.refresh();
+        } catch (const std::exception &e) {
+            saveMessage_->setText(QString::fromUtf8(e.what()));
+        }
+    }
+
+    void restoreSelectedSnapshotAction() {
+        if (mappingsDirty() || serverGameKey_->isModified()) {
+            saveMessage_->setText("Save location changes before restoring.");
+            return;
+        }
+        const auto *item = snapshots_->currentItem();
+        if (!item) { saveMessage_->setText("Select a snapshot first."); return; }
+        if (QMessageBox::question(this, "Restore saves?", "Restore the selected snapshot? Novelty will first make a verified backup of the current mapped saves.",
                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
         try {
-            const auto root = library_->root(), id = g.id, snapshotId = item->data(Qt::UserRole).toString();
-            runSaveOperation(&d, "Restoring saves",
+            const auto root = lib().root(), id = g_.id, snapshotId = item->data(Qt::UserRole).toString();
+            runSaveOperation(this, "Restoring saves",
                 "Verifying and restoring mapped saves…", [root, id, snapshotId] {
                     Library worker(root);
                     restoreSaveSnapshot(worker, id, snapshotId);
                 });
-            renderSnapshots(); renderSaveStatus(); saveMessage->setText("Saves restored. The replaced state was kept as a snapshot.");
-        } catch (const std::exception &e) { saveMessage->setText(QString::fromUtf8(e.what())); }
-    });
-    auto savesScroll = manageScroll(savesTab, &d);
-    auto umuSelector = new QLineEdit(g.umuLauncher, advancedTab); umuSelector->setObjectName("gameUmuLauncher");
-    umuSelector->setPlaceholderText("Library default");
-    umuSelector->setToolTip("Override the helper that launches Proton. Leave blank for the library default, or enter an umu version or absolute executable path.");
-    auto umuGameId = new QLineEdit(g.umuGameId, advancedTab); umuGameId->setObjectName("gameUmuGameId");
-    umuGameId->setPlaceholderText("umu-default");
-    umuGameId->setToolTip("Game identifier used by umu to select compatibility fixes. Leave blank for generic defaults.");
-    auto gameStore = new QLineEdit(g.store, advancedTab); gameStore->setObjectName("gameStore");
-    gameStore->setPlaceholderText("None");
-    gameStore->setToolTip("Selects store-specific compatibility fixes together with the umu game ID, for example gog or egs. Leave blank unless a recipe or known fix needs it.");
-    advancedForm->addRow("Arguments", args);
-    QStringList lines; for (auto it = g.environment.begin(); it != g.environment.end(); ++it) lines.append(it.key() + '=' + it.value());
-    auto env = new QPlainTextEdit(lines.join('\n'), &d); env->setObjectName("gameEnvironment"); env->setFixedHeight(96);
-    env->setPlaceholderText("KEY=value, one per line");
-    env->setToolTip("DLL overrides use WINEDLLOVERRIDES. Enter one KEY=value per line.");
-    advancedForm->addRow("Environment", env);
-    advancedForm->addRow("umu launcher", umuSelector); advancedForm->addRow("umu game ID", umuGameId);
-    advancedForm->addRow("Store", gameStore); advancedForm->addRow("Steam launch ID", steamId);
-    advancedForm->addRow("", manageActions(advancedTab, {exportPreset}));
-    advancedLayout->addSpacing(12); advancedLayout->addWidget(tools); advancedLayout->addStretch();
-    auto log = new QPlainTextEdit(&d); log->setReadOnly(true); QFile file(library_->gamePath(g.id, "launch.log"));
-    if (file.open(QIODevice::ReadOnly)) log->setPlainText(QString::fromUtf8(file.read(1024 * 1024)));
-    else log->setPlainText("No launch log yet.");
-    try {
-        const auto operation = readJson(library_->gamePath(g.id, "extra-launch.json"));
-        if (!operation.isEmpty()) log->appendPlainText("\nLast one-time executable operation:\n" + QString::fromUtf8(QJsonDocument(operation).toJson()));
-    } catch (const std::exception &e) { log->appendPlainText("\nCannot read the one-time operation record: " + QString::fromUtf8(e.what())); }
-    log->setObjectName("launchLog"); log->setMinimumHeight(200);
-    log->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont)); log->setLineWrapMode(QPlainTextEdit::NoWrap);
-    log->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-    diagnosticsLayout->addWidget(manageHeading("Launch log", diagnosticsTab)); diagnosticsLayout->addWidget(log, 1);
-    auto exportReport = new QPushButton("Export diagnostic report…", &d); exportReport->setObjectName("exportDiagnosticButton");
-    exportReport->setToolTip("Save the game status, setup/operation state and current launch log as readable JSON. Review paths and log output before sharing.");
-    diagnosticsLayout->addWidget(exportReport, 0, Qt::AlignLeft);
-    connect(exportReport, &QPushButton::clicked, &d, [this, &d, id = g.id] {
-        const auto destination = QFileDialog::getSaveFileName(&d, "Export diagnostic report", QDir::home().filePath("novelty-" + id + "-diagnostic.json"), "JSON report (*.json)");
+            renderSnapshots();
+            renderSaveStatus();
+            saveMessage_->setText("Saves restored. The replaced state was kept as a snapshot.");
+        } catch (const std::exception &e) {
+            saveMessage_->setText(QString::fromUtf8(e.what()));
+        }
+    }
+
+    QWidget *makeInheritedRow(QWidget *parent, const QString &key, QWidget *editor) {
+        auto *row = new QWidget(parent);
+        auto *line = new QHBoxLayout(row);
+        line->setContentsMargins(0, 0, 0, 0);
+        line->setSpacing(8);
+        row->setFocusProxy(editor);
+        line->addWidget(editor, 1);
+        auto *origin = new QLabel(row);
+        origin->setObjectName(key + "Origin");
+        origin->setProperty("originBadge", true);
+        origin->setAlignment(Qt::AlignCenter);
+        origin->setMinimumWidth(62);
+        originLabels_[key] = origin;
+        line->addWidget(origin);
+        auto *reset = new QToolButton(row);
+        reset->setText("Reset");
+        reset->setObjectName("reset_" + key);
+        reset->setToolTip("Reset to inherited settings");
+        resetButtons_[key] = reset;
+        line->addWidget(reset);
+        connect(reset, &QToolButton::clicked, this, [this, key] { resetField(key); });
+        return row;
+    }
+
+    QWidget *buildCompatibilityTab() {
+        auto *compatTab = new QWidget(this);
+        auto *compatOuter = new QVBoxLayout(compatTab);
+        compatOuter->setContentsMargins(14, 14, 14, 14);
+        compatOuter->setSpacing(12);
+        compatOuter->setAlignment(Qt::AlignTop);
+
+        QVBoxLayout *compatCardBody = nullptr;
+        compatOuter->addWidget(sectionCard("Runtime & overrides", compatTab, &compatCardBody));
+        compatibilityForm_ = manageForm();
+        compatCardBody->addLayout(compatibilityForm_);
+
+        runner_ = runnerBox(this, g_.runnerSelector.isEmpty() ? g_.runner : g_.runnerSelector, lib().root());
+        runner_->setObjectName("gameRunner");
+        runner_->lineEdit()->setPlaceholderText("Global default");
+        connect(runner_, &QComboBox::currentTextChanged, this, [this] { runnerEdited_ = true; });
+
+        locale_ = new QComboBox(this);
+        locale_->setEditable(true);
+        locale_->setObjectName("gameLocale");
+        locale_->addItems({"", "ja_JP.UTF-8", "en_US.UTF-8"});
+        locale_->setCurrentText(g_.locale);
+        locale_->lineEdit()->setPlaceholderText("System default");
+        locale_->setToolTip("Used by the game and patches. ja_JP.UTF-8 can fix garbled text in older Japanese installers.");
+
+        requestedWinetricks_ = new QLineEdit(g_.winetricks.join(", "), this);
+        requestedWinetricks_->setObjectName("requestedWinetricks");
+        requestedWinetricks_->setPlaceholderText("None requested");
+        requestedWinetricks_->setToolTip("Comma-separated approved components. Saving requests them; Setup Prefix asks before installing. Removing a request does not uninstall it from the prefix.");
+
+        effective_ = new QLabel(this);
+        effective_->setObjectName("effectiveSetup");
+        effective_->setWordWrap(true);
+        effective_->setTextFormat(Qt::PlainText);
+
+        compatibilityForm_->addRow("Backend", makeInheritedRow(compatTab, "backend", backend_));
+        compatibilityForm_->addRow("Proton version", makeInheritedRow(compatTab, "runner", runner_));
+        compatibilityForm_->addRow("Locale", makeInheritedRow(compatTab, "locale", locale_));
+        compatibilityForm_->addRow("Winetricks components", makeInheritedRow(compatTab, "winetricks", requestedWinetricks_));
+        compatibilityForm_->addRow("Effective setup", effective_);
+
+        prepare_ = new QPushButton("Setup Prefix", this);
+        prepare_->setObjectName("prepareGameButton");
+        prepare_->setEnabled(g_.backend == "umu");
+        prepare_->setToolTip("Set up or repair the game's Windows environment without launching it. Play normally handles setup automatically. Uses saved settings and keeps saves.");
+        connect(prepare_, &QPushButton::clicked, this, [this] { if (!ensureSaved()) return; reject(); window_.launch(true); });
+        compatibilityForm_->addRow("", manageActions(compatTab, {prepare_}));
+
+        connect(runner_, &QComboBox::currentTextChanged, this, [this] { markCustom("runner"); });
+        connect(locale_, &QComboBox::currentTextChanged, this, [this] { markCustom("locale"); });
+        connect(backend_, &QComboBox::currentIndexChanged, this, [this] { markCustom("backend"); });
+        connect(requestedWinetricks_, &QLineEdit::textChanged, this, [this] { markCustom("winetricks"); });
+
+        updateOrigins();
+        updateEffective();
+        return compatTab;
+    }
+
+    void updateEffective() {
+        if (backend_->currentData() != "umu") {
+            auto summary = backend_->currentData() == "native" ? QString("Native Linux executable") : QString("Runner managed by Steam");
+            if (!requestedWinetricks_->text().trimmed().isEmpty())
+                summary += "\nClear Winetricks components to use this backend.";
+            effective_->setText(summary);
+            return;
+        }
+        QString runnerSource, runnerValue = runnerChoice(runner_).trimmed();
+        if (!runnerValue.isEmpty()) {
+            runnerSource = (runnerEdited_ || (!resetKeys_.contains("runner") && g_.recipeOverrides.contains("runner"))) ? "Custom Proton" :
+                g_.recipeBase.value("runner").toString().isEmpty() ? "Global Proton" : "Recipe Proton";
+        } else {
+            const auto libraryRunner = librarySettings_["runner"].toString();
+            if (!libraryRunner.isEmpty()) {
+                runnerSource = "Library default Proton";
+                runnerValue = libraryRunner;
+            } else {
+                runnerValue = resolveRunnerSelector(lib().root(), "ge-proton-latest");
+                runnerSource = "Latest installed GE-Proton";
+            }
+        }
+        if (runnerValue.isEmpty()) { runnerSource = "Proton"; runnerValue = "choose at first Play"; }
+        effective_->setToolTip(runnerValue);
+        if (QDir::isAbsolutePath(runnerValue)) runnerValue = QFileInfo(runnerValue).fileName();
+        effective_->setText("Recipe: " + recipeName_ +
+                            "\n" + runnerSource + ": " + runnerValue +
+                            "\nLocale: " + (locale_->currentText().isEmpty() ? "System default" : locale_->currentText()));
+    }
+
+    void updateOrigins() {
+        const auto savedOverrides = g_.json()["recipe_overrides"].toObject();
+        for (auto it = originLabels_.begin(); it != originLabels_.end(); ++it) {
+            const auto key = it.key();
+            const bool custom = explicitEdits_.contains(key) || (!resetKeys_.contains(key) && savedOverrides.contains(key)) || g_.recipeBase.isEmpty();
+            const bool global = key == "runner" ? g_.recipeBase.value(key).toString().isEmpty() : !g_.recipeBase.contains(key);
+            it.value()->setText(custom ? "Custom" : global ? "Global" : "Recipe");
+            it.value()->setProperty("originKind", custom ? "custom" : global ? "global" : "recipe");
+            repolish(it.value());
+            it.value()->setToolTip(custom ? "Per-game override" : global ? "Library or system default" : "Applied recipe, including inherited parent values");
+            resetButtons_[key]->setEnabled(custom && !g_.recipeBase.isEmpty());
+        }
+    }
+
+    void resetField(const QString &key) {
+        resettingField_ = true;
+        const auto value = g_.recipeBase.value(key);
+        if (key == "runner") { setRunnerChoice(runner_, value.toString()); runnerEdited_ = false; }
+        else if (key == "locale") locale_->setCurrentText(value.toString() == "system" ? QString() : value.toString());
+        else if (key == "backend") backend_->setCurrentIndex(backend_->findData(value.toString()));
+        else if (key == "winetricks") {
+            QStringList verbs;
+            for (const auto &verb : value.toArray()) verbs.append(verb.toString());
+            requestedWinetricks_->setText(verbs.join(", "));
+        }
+        resettingField_ = false;
+        explicitEdits_.remove(key);
+        resetKeys_.insert(key);
+        updateOrigins();
+        updateEffective();
+    }
+
+    void markCustom(const QString &key) {
+        if (resettingField_) return;
+        explicitEdits_.insert(key);
+        resetKeys_.remove(key);
+        updateOrigins();
+        updateEffective();
+    }
+
+    QWidget *buildAdvancedTab() {
+        auto *advancedTab = new QWidget(this);
+        auto *advancedLayout = new QVBoxLayout(advancedTab);
+        advancedLayout->setContentsMargins(14, 14, 14, 14);
+        advancedLayout->setAlignment(Qt::AlignTop);
+        advancedLayout->setSpacing(12);
+
+        QVBoxLayout *advCardBody = nullptr;
+        advancedLayout->addWidget(sectionCard("Launch parameters", advancedTab, &advCardBody));
+        advancedForm_ = manageForm();
+        advCardBody->addLayout(advancedForm_);
+
+        umuSelector_ = new QLineEdit(g_.umuLauncher, advancedTab);
+        umuSelector_->setObjectName("gameUmuLauncher");
+        umuSelector_->setPlaceholderText("Library default");
+        umuSelector_->setToolTip("Override the helper that launches Proton. Leave blank for the library default, or enter an umu version or absolute executable path.");
+
+        umuGameId_ = new QLineEdit(g_.umuGameId, advancedTab);
+        umuGameId_->setObjectName("gameUmuGameId");
+        umuGameId_->setPlaceholderText("umu-default");
+        umuGameId_->setToolTip("Game identifier used by umu to select compatibility fixes. Leave blank for generic defaults.");
+
+        gameStore_ = new QLineEdit(g_.store, advancedTab);
+        gameStore_->setObjectName("gameStore");
+        gameStore_->setPlaceholderText("None");
+        gameStore_->setToolTip("Selects store-specific compatibility fixes together with the umu game ID, for example gog or egs. Leave blank unless a recipe or known fix needs it.");
+
+        QStringList lines;
+        for (auto it = g_.environment.begin(); it != g_.environment.end(); ++it)
+            lines.append(it.key() + '=' + it.value());
+        env_ = new QPlainTextEdit(lines.join('\n'), this);
+        env_->setObjectName("gameEnvironment");
+        env_->setFixedHeight(96);
+        env_->setPlaceholderText("KEY=value, one per line");
+        env_->setToolTip("DLL overrides use WINEDLLOVERRIDES. Enter one KEY=value per line.");
+
+        auto *exportPreset = new QPushButton("Export recipe…", this);
+        exportPreset->setObjectName("exportGameRecipe");
+        exportPreset->setToolTip("Exports saved settings. Pending edits must be saved first.");
+        connect(exportPreset, &QPushButton::clicked, this, [this] { exportRecipeFile(); });
+
+        advancedForm_->addRow("Arguments", args_);
+        advancedForm_->addRow("Environment", env_);
+        advancedForm_->addRow("umu launcher", umuSelector_);
+        advancedForm_->addRow("umu game ID", umuGameId_);
+        advancedForm_->addRow("Store", gameStore_);
+        advancedForm_->addRow("Steam launch ID", steamId_);
+        advancedForm_->addRow("", manageActions(advancedTab, {exportPreset}));
+
+        QVBoxLayout *toolsLayout = nullptr;
+        tools_ = sectionCard("One-time tools", advancedTab, &toolsLayout);
+        auto *toolsRow = new QHBoxLayout;
+        toolsRow->setSpacing(8);
+        for (const auto &tool : {QString("winecfg"), QString("regedit")}) {
+            auto *action = new QPushButton(tool == "winecfg" ? "Wine configuration…" : "Registry editor…", this);
+            action->setObjectName(tool + "Button");
+            action->setEnabled(g_.backend == "umu");
+            action->setToolTip("Open with saved settings in this game's prefix. Other game operations wait until the tool closes.");
+            toolsRow->addWidget(action);
+            connect(action, &QPushButton::clicked, this, [this, tool] { if (!ensureSaved()) return; reject(); window_.launch(false, tool); });
+        }
+        toolsRow->addStretch();
+        toolsLayout->addLayout(toolsRow);
+
+        debug_ = new QPushButton("Launch with Wine debug", this);
+        debug_->setObjectName("debugLaunchButton");
+        debug_->setEnabled(g_.backend == "umu" && !g_.installPending && QFileInfo(g_.executable).isFile());
+        debug_->setToolTip("Capture Wine loader and exception traces in the next launch log (up to 1 MiB). Saved settings stay unchanged.");
+        connect(debug_, &QPushButton::clicked, this, [this] { if (!ensureSaved()) return; reject(); window_.launch(false, {}, {}, false, true); });
+        toolsLayout->addWidget(manageActions(tools_, {debug_}));
+
+        runExtra_ = new QPushButton("Apply patch…", this);
+        runExtra_->setObjectName("runExtraButton");
+        runExtra_->setEnabled(g_.backend == "umu");
+        runExtra_->setToolTip("Run a patch or installer using this game's saved Proton settings.");
+        connect(runExtra_, &QPushButton::clicked, this, [this] { if (ensureSaved()) window_.runExecutable(this); });
+
+        advancedLayout->addSpacing(12);
+        advancedLayout->addWidget(tools_);
+        advancedLayout->addStretch();
+        return advancedTab;
+    }
+
+    QWidget *buildDiagnosticsTab() {
+        auto *diagnosticsTab = new QWidget(this);
+        auto *diagnosticsLayout = new QVBoxLayout(diagnosticsTab);
+        diagnosticsLayout->setContentsMargins(14, 14, 14, 14);
+        diagnosticsLayout->setAlignment(Qt::AlignTop);
+        diagnosticsLayout->setSpacing(10);
+
+        const auto last = readJson(lib().gamePath(g_.id, "status.json"));
+        error_ = new QLabel(last["message"].toString(), this);
+        error_->setObjectName("manageError");
+        error_->setWordWrap(true);
+        error_->setTextFormat(Qt::PlainText);
+        error_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        error_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        error_->setStyleSheet("color: #edb2b2; padding: 6px;");
+        errorPanel_ = manageScroll(error_, diagnosticsTab);
+        errorPanel_->setMaximumHeight(96);
+        errorPanel_->setMinimumHeight(56);
+        errorPanel_->setVisible(!error_->text().isEmpty());
+        diagnosticsLayout->addWidget(errorPanel_);
+
+        auto *technicalToggle = new QToolButton(diagnosticsTab);
+        technicalToggle->setObjectName("diagnosticDetailsToggle");
+        technicalToggle->setText("Technical details");
+        technicalToggle->setCheckable(true);
+        technicalToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        technicalToggle->setArrowType(Qt::RightArrow);
+        diagnosticsLayout->addWidget(technicalToggle, 0, Qt::AlignLeft);
+
+        auto *technicalDetails = new QFrame(diagnosticsTab);
+        technicalDetails->setProperty("sectionCard", true);
+        auto *diagnosticsForm = manageForm(technicalDetails);
+        diagnosticsForm->setContentsMargins(14, 12, 14, 12);
+        diagnosticsLayout->addWidget(technicalDetails);
+        technicalDetails->hide();
+        connect(technicalToggle, &QToolButton::toggled, technicalDetails, [technicalDetails, technicalToggle](bool open) {
+            technicalDetails->setVisible(open);
+            technicalToggle->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+        });
+
+        auto addDiag = [&](const QString &caption, const QString &value) {
+            auto *label = manageDetail(diagnosticsForm, caption, value);
+            diagnosticValues_[caption] = label;
+            return label;
+        };
+        diagnosticsFolder_ = addDiag("Game folder", g_.folder);
+        addDiag("Status", lib().status(g_));
+        diagnosticsCwd_ = addDiag("Working directory", g_.workingDirectory);
+        diagnosticsExecutable_ = addDiag("Executable", g_.executable);
+        addDiag("Backend", g_.backend);
+        addDiag("Recipe", g_.recipeId);
+        addDiag("Actual runner", g_.runner);
+        addDiag("Accepted revision", g_.runnerRevision)->setToolTip("Saving settings accepts the selected runner's current version.");
+        addDiag("Locale", g_.locale.isEmpty() ? "System default" : g_.locale);
+        addDiag("Steam launch ID", g_.steamId);
+        addDiag("Arguments", g_.arguments.join('\n'));
+        QStringList diagEnv;
+        for (auto it = g_.environment.begin(); it != g_.environment.end(); ++it)
+            diagEnv.append(it.key() + '=' + it.value());
+        addDiag("Environment", diagEnv.join('\n'));
+
+        prefix_ = new QLabel(lib().prefix(g_.id), this);
+        prefix_->setWordWrap(true);
+        prefix_->setTextFormat(Qt::PlainText);
+        prefix_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        prefix_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        diagnosticsForm->addRow("Prefix", prefix_);
+
+        log_ = new QPlainTextEdit(this);
+        log_->setReadOnly(true);
+        QFile file(lib().gamePath(g_.id, "launch.log"));
+        if (file.open(QIODevice::ReadOnly)) log_->setPlainText(QString::fromUtf8(file.read(1024 * 1024)));
+        else log_->setPlainText("No launch log yet.");
+        try {
+            const auto operation = readJson(lib().gamePath(g_.id, "extra-launch.json"));
+            if (!operation.isEmpty())
+                log_->appendPlainText("\nLast one-time executable operation:\n" + QString::fromUtf8(QJsonDocument(operation).toJson()));
+        } catch (const std::exception &e) {
+            log_->appendPlainText("\nCannot read the one-time operation record: " + QString::fromUtf8(e.what()));
+        }
+        log_->setObjectName("launchLog");
+        log_->setMinimumHeight(200);
+        log_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        log_->setLineWrapMode(QPlainTextEdit::NoWrap);
+        log_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        diagnosticsLayout->addWidget(manageHeading("Launch log", diagnosticsTab));
+        diagnosticsLayout->addWidget(log_, 1);
+
+        auto *exportReport = new QPushButton("Export diagnostic report…", this);
+        exportReport->setObjectName("exportDiagnosticButton");
+        exportReport->setToolTip("Save the game status, setup/operation state and current launch log as readable JSON. Review paths and log output before sharing.");
+        diagnosticsLayout->addWidget(exportReport, 0, Qt::AlignLeft);
+        connect(exportReport, &QPushButton::clicked, this, [this] { exportDiagnosticReportAction(); });
+        return diagnosticsTab;
+    }
+
+    void exportDiagnosticReportAction() {
+        const auto destination = QFileDialog::getSaveFileName(this, "Export diagnostic report",
+            QDir::home().filePath("novelty-" + g_.id + "-diagnostic.json"), "JSON report (*.json)");
         if (destination.isEmpty()) return;
         try {
-            const auto payload = QJsonDocument(diagnosticReport(*library_, id)).toJson(QJsonDocument::Indented);
+            const auto payload = QJsonDocument(diagnosticReport(lib(), g_.id)).toJson(QJsonDocument::Indented);
             QSaveFile report(destination);
             if (!report.open(QIODevice::WriteOnly) || report.write(payload) != payload.size() || !report.commit())
                 throw std::runtime_error(("Cannot save diagnostic report: " + report.errorString()).toStdString());
-            message("Diagnostic report saved to " + destination);
-        } catch (const std::exception &e) { QMessageBox::warning(&d, "Cannot export report", QString::fromUtf8(e.what())); }
-    });
-    auto last = readJson(library_->gamePath(g.id, "status.json")); auto error = new QLabel(last["message"].toString(), &d);
-    error->setWordWrap(true); error->setTextFormat(Qt::PlainText);
-    error->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-    error->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    error->setStyleSheet("color: #edb2b2; padding: 6px;");
-    auto errorPanel = manageScroll(error, diagnosticsTab); errorPanel->setMaximumHeight(96); errorPanel->setMinimumHeight(56);
-    diagnosticsLayout->insertWidget(0, errorPanel);
-    error->setObjectName("manageError"); errorPanel->setVisible(!error->text().isEmpty());
-    tabs->addTab(overviewScroll, "Overview");
-    tabs->addTab(manageScroll(setupTab, &d), "Setup");
-    tabs->addTab(savesScroll, "Saves");
-    tabs->addTab(manageScroll(compatibilityTab, &d), "Compatibility");
-    tabs->addTab(manageScroll(advancedTab, &d), "Advanced");
-    tabs->addTab(manageScroll(diagnosticsTab, &d), "Diagnostics");
-    auto bottom = new QHBoxLayout; auto remove = new QPushButton("Remove game…", &d); remove->setObjectName("removeGameButton");
-    auto addToSteam = new QPushButton("Add to Steam", &d); addToSteam->setObjectName("addToSteamButton");
-    addToSteam->setEnabled(g.backend == "umu" && !g.executable.isEmpty() && !g.installPending);
-    addToSteam->setToolTip("Add a non-Steam shortcut that launches this saved game through Novelty.");
-    const auto removalIssue = library_->removalIssue(g);
-    remove->setEnabled(removalIssue.isEmpty()); remove->setToolTip(removalIssue);
-    auto removalNote = new QLabel(removalIssue, &d); removalNote->setWordWrap(true); layout->addWidget(removalNote);
-    removalNote->setVisible(!removalIssue.isEmpty());
-    markDanger(remove);
-    setupForm->addRow("", manageActions(setupTab, {runExtra, addToSteam}));
-    layout->addSpacing(2);
-    bottom->addWidget(remove); bottom->addStretch();
-    auto buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &d); bottom->addWidget(buttons); layout->addLayout(bottom);
-    markPrimary(buttons->button(QDialogButtonBox::Save));
-    d.setStyleSheet(R"(
-        QLabel#manageTitle { font-size: 20px; font-weight: 700; color: #f2f7ff; }
-        QLabel#manageCover { background: #0c1829; border: 1px solid #243b58; border-radius: 7px; padding: 3px; }
-        QLabel#manageDescription { background: #0f1e33; border: 1px solid #203550; border-radius: 7px; padding: 10px 12px; color: #c1d1e4; font-size: 13px; }
-        QLabel#manageTags { background: #14263d; border: 1px solid #243b58; border-radius: 6px; padding: 7px 10px; color: #b9cde2; font-size: 12px; }
-        QLabel#manageEditingStatus { background: #262118; border: 1px solid #59492a; border-left: 3px solid #dfb676; border-radius: 6px; padding: 7px 10px; color: #ebd09d; font-size: 12.5px; }
-        QLabel#effectiveSetup { background: #0c1829; border: 1px solid #1f344f; border-radius: 6px; padding: 8px 10px; color: #c2d4e7; font-size: 12.5px; }
-        QLabel[originBadge="true"] { background: #152840; border: 1px solid #284160; border-radius: 10px; padding: 2px 8px; color: #9db4ce; font-size: 11px; font-weight: 600; }
-        QLabel[originBadge="true"][originKind="custom"] { background: #163351; border-color: #3d77ab; color: #9fd3ff; }
-        QFrame[kpiCard="true"] { background: #0f1e33; border: 1px solid #203550; border-radius: 8px; }
-        QLabel[kpiValue="true"] { font-size: 15px; font-weight: 700; color: #eef5ff; }
-        QListWidget#saveSnapshots::item { padding: 7px 8px; }
-        QPlainTextEdit#launchLog { font-family: monospace; background: #0a1524; border: 1px solid #203550; }
-        QLabel:disabled { color: #6c819a; }
-    )");
-    const auto updateBackendControls = [&] {
-        const bool proton = backend->currentData() == "umu", steam = backend->currentData() == "steam";
-        for (const auto &key : {QString("runner"), QString("winetricks")}) {
-            const bool enabled = proton || (key == "winetricks" && !requestedWinetricks->text().trimmed().isEmpty());
-            auto row = originLabels[key]->parentWidget(); row->setEnabled(enabled);
-            if (auto label = compatibilityForm->labelForField(row)) label->setEnabled(enabled);
-        }
-        auto localeRow = originLabels["locale"]->parentWidget(); localeRow->setEnabled(!steam);
-        if (auto label = compatibilityForm->labelForField(localeRow)) label->setEnabled(!steam);
-        for (QWidget *field : QList<QWidget *>{umuSelector, umuGameId, gameStore, steamId, args, env}) {
-            const bool enabled = field == steamId ? steam : field == args || field == env ? !steam : proton;
-            field->setEnabled(enabled);
-            if (auto label = advancedForm->labelForField(field)) label->setEnabled(enabled);
-        }
-        tools->setEnabled(proton);
-        prepare->setEnabled(proton); runExtra->setEnabled(proton);
-        for (auto action : tools->findChildren<QPushButton *>()) action->setEnabled(proton &&
-            (action != debug || (!g.installPending && QFileInfo(exe->text()).isFile())));
-        addToSteam->setEnabled(proton && !exe->text().isEmpty() && !g.installPending);
-    };
-    connect(backend, &QComboBox::currentIndexChanged, &d, updateBackendControls);
-    connect(requestedWinetricks, &QLineEdit::textChanged, &d, updateBackendControls);
-    connect(exe, &QLineEdit::textChanged, &d, updateBackendControls);
-    updateBackendControls();
-    for (auto form : {setupForm, compatibilityForm, advancedForm}) {
-        for (int i = 0; i < form->rowCount(); ++i) {
-            auto labelItem = form->itemAt(i, QFormLayout::LabelRole), fieldItem = form->itemAt(i, QFormLayout::FieldRole);
-            auto label = labelItem ? qobject_cast<QLabel *>(labelItem->widget()) : nullptr;
-            auto field = fieldItem ? fieldItem->widget() : nullptr;
-            if (label && field) (field->focusProxy() ? field->focusProxy() : field)->setAccessibleName(label->text());
+            window_.message("Diagnostic report saved to " + destination);
+        } catch (const std::exception &e) {
+            QMessageBox::warning(this, "Cannot export report", QString::fromUtf8(e.what()));
         }
     }
-    connect(remove, &QPushButton::clicked, &d, [this, &d, &g] { removeGame(g.id, &d); });
-    connect(addToSteam, &QPushButton::clicked, &d, [this, &d, &g, &ensureSaved] {
+
+    void buildFooter(QVBoxLayout *layout) {
+        const auto removalIssue = lib().removalIssue(g_);
+        removalNote_ = new QLabel(removalIssue, this);
+        removalNote_->setWordWrap(true);
+        removalNote_->setVisible(!removalIssue.isEmpty());
+        layout->addWidget(removalNote_);
+        layout->addSpacing(2);
+
+        auto *bottom = new QHBoxLayout;
+        remove_ = new QPushButton("Remove game…", this);
+        remove_->setObjectName("removeGameButton");
+        remove_->setEnabled(removalIssue.isEmpty());
+        remove_->setToolTip(removalIssue);
+        markDanger(remove_);
+        connect(remove_, &QPushButton::clicked, this, [this] { window_.removeGame(g_.id, this); });
+
+        buttons_ = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
+        markPrimary(buttons_->button(QDialogButtonBox::Save));
+        connect(buttons_, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(buttons_, &QDialogButtonBox::accepted, this, [this] { saveChanges(true); });
+
+        bottom->addWidget(remove_);
+        bottom->addStretch();
+        bottom->addWidget(buttons_);
+        layout->addLayout(bottom);
+    }
+
+    void applyDialogStyles() {
+        setStyleSheet(R"(
+            QLabel#manageTitle { font-size: 20px; font-weight: 700; color: #f2f7ff; }
+            QLabel#manageCover { background: #0c1829; border: 1px solid #243b58; border-radius: 7px; padding: 3px; }
+            QLabel#manageDescription { background: #0f1e33; border: 1px solid #203550; border-radius: 7px; padding: 10px 12px; color: #c1d1e4; font-size: 13px; }
+            QLabel#manageTags { background: #14263d; border: 1px solid #243b58; border-radius: 6px; padding: 7px 10px; color: #b9cde2; font-size: 12px; }
+            QLabel#manageEditingStatus { background: #262118; border: 1px solid #59492a; border-left: 3px solid #dfb676; border-radius: 6px; padding: 7px 10px; color: #ebd09d; font-size: 12.5px; }
+            QLabel#effectiveSetup { background: #0c1829; border: 1px solid #1f344f; border-radius: 6px; padding: 8px 10px; color: #c2d4e7; font-size: 12.5px; }
+            QLabel[originBadge="true"] { background: #152840; border: 1px solid #284160; border-radius: 10px; padding: 2px 8px; color: #9db4ce; font-size: 11px; font-weight: 600; }
+            QLabel[originBadge="true"][originKind="custom"] { background: #163351; border-color: #3d77ab; color: #9fd3ff; }
+            QFrame[kpiCard="true"] { background: #0f1e33; border: 1px solid #203550; border-radius: 8px; }
+            QLabel[kpiValue="true"] { font-size: 15px; font-weight: 700; color: #eef5ff; }
+            QListWidget#saveSnapshots::item { padding: 7px 8px; }
+            QPlainTextEdit#launchLog { font-family: monospace; background: #0a1524; border: 1px solid #203550; }
+            QLabel:disabled { color: #6c819a; }
+        )");
+    }
+
+    void wireValidationAndPolling() {
+        connect(backend_, &QComboBox::currentIndexChanged, this, [this] { updateBackendControls(); });
+        connect(requestedWinetricks_, &QLineEdit::textChanged, this, [this] { updateBackendControls(); });
+        connect(exe_, &QLineEdit::textChanged, this, [this] { updateBackendControls(); });
+        updateBackendControls();
+
+        for (auto *form : {setupForm_, compatibilityForm_, advancedForm_}) {
+            for (int i = 0; i < form->rowCount(); ++i) {
+                auto *labelItem = form->itemAt(i, QFormLayout::LabelRole);
+                auto *fieldItem = form->itemAt(i, QFormLayout::FieldRole);
+                auto *label = labelItem ? qobject_cast<QLabel *>(labelItem->widget()) : nullptr;
+                auto *field = fieldItem ? fieldItem->widget() : nullptr;
+                if (label && field) (field->focusProxy() ? field->focusProxy() : field)->setAccessibleName(label->text());
+            }
+        }
+
+        for (const auto &field : QList<QPair<QString, QLineEdit *>>{
+                 {"executable", exe_}, {"working_directory", cwd_}, {"umu_launcher", umuSelector_},
+                 {"umu_game_id", umuGameId_}, {"store", gameStore_}, {"steam_id", steamId_}})
+            connect(field.second, &QLineEdit::textChanged, this, [this, key = field.first] { markCustom(key); });
+        connect(args_, &QPlainTextEdit::textChanged, this, [this] { markCustom("arguments"); });
+        connect(env_, &QPlainTextEdit::textChanged, this, [this] { markCustom("environment"); });
+
+        checkpointForm();
+        updateEditing();
+        updateDetails();
+
+        auto *poll = new QTimer(this);
+        poll->setInterval(1000);
+        connect(poll, &QTimer::timeout, this, [this] { pollLiveStatus(); });
+        poll->start();
+
+        for (auto *button : findChildren<QPushButton *>()) button->setAutoDefault(false);
+        buttons_->button(QDialogButtonBox::Save)->setDefault(true);
+    }
+
+    void updateBackendControls() {
+        const bool proton = backend_->currentData() == "umu";
+        const bool steam = backend_->currentData() == "steam";
+        for (const auto &key : {QString("runner"), QString("winetricks")}) {
+            const bool enabled = proton || (key == "winetricks" && !requestedWinetricks_->text().trimmed().isEmpty());
+            auto *row = originLabels_[key]->parentWidget();
+            row->setEnabled(enabled);
+            if (auto *label = compatibilityForm_->labelForField(row)) label->setEnabled(enabled);
+        }
+        auto *localeRow = originLabels_["locale"]->parentWidget();
+        localeRow->setEnabled(!steam);
+        if (auto *label = compatibilityForm_->labelForField(localeRow)) label->setEnabled(!steam);
+
+        for (QWidget *field : QList<QWidget *>{umuSelector_, umuGameId_, gameStore_, steamId_, args_, env_}) {
+            const bool enabled = field == steamId_ ? steam : (field == args_ || field == env_) ? !steam : proton;
+            field->setEnabled(enabled);
+            if (auto *label = advancedForm_->labelForField(field)) label->setEnabled(enabled);
+        }
+        tools_->setEnabled(proton);
+        prepare_->setEnabled(proton);
+        runExtra_->setEnabled(proton);
+        for (auto *action : tools_->findChildren<QPushButton *>())
+            action->setEnabled(proton && (action != debug_ || (!g_.installPending && QFileInfo(exe_->text()).isFile())));
+        addToSteam_->setEnabled(proton && !exe_->text().isEmpty() && !g_.installPending);
+    }
+
+    void addToSteamAction() {
         if (!ensureSaved()) return;
         try {
             const auto userdata = QDir::homePath() + "/.local/share/Steam/userdata";
@@ -1044,11 +1626,14 @@ void Window::manage() {
             if (accounts.isEmpty()) throw std::runtime_error("No Steam user profile was found. Sign in to Steam once, then retry.");
             QString account = accounts.first();
             if (accounts.size() > 1) {
-                QDialog choose(&d); choose.setWindowTitle("Steam account");
-                auto select = new QVBoxLayout(&choose);
+                QDialog choose(this);
+                choose.setWindowTitle("Steam account");
+                auto *select = new QVBoxLayout(&choose);
                 select->addWidget(new QLabel("Add this shortcut to which Steam account?", &choose));
-                auto choices = new QComboBox(&choose); choices->addItems(accounts); select->addWidget(choices);
-                auto actions = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &choose);
+                auto *choices = new QComboBox(&choose);
+                choices->addItems(accounts);
+                select->addWidget(choices);
+                auto *actions = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &choose);
                 select->addWidget(actions);
                 connect(actions, &QDialogButtonBox::accepted, &choose, &QDialog::accept);
                 connect(actions, &QDialogButtonBox::rejected, &choose, &QDialog::reject);
@@ -1059,46 +1644,93 @@ void Window::manage() {
             const auto packagedLauncher = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../Novelty");
             const auto launcher = QFileInfo(packagedLauncher).isFile() && QFileInfo(packagedLauncher).isExecutable() ?
                                   canonicalPath(packagedLauncher) : QCoreApplication::applicationFilePath();
-            const auto result = addSteamShortcut(*library_, library_->game(g.id), path, launcher);
-            QMessageBox::information(&d, "Steam shortcut", result.added ?
+            const auto result = addSteamShortcut(lib(), lib().game(g_.id), path, launcher);
+            QMessageBox::information(this, "Steam shortcut", result.added ?
                 "Added to Steam. Restart Steam to load the new shortcut. It will launch this game through Novelty's saved settings." :
                 "This game already has a Novelty shortcut in that Steam account.");
-        } catch (const std::exception &e) { QMessageBox::warning(&d, "Cannot add to Steam", QString::fromUtf8(e.what())); }
-    });
-    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
-    saveChanges = [&](bool close) -> bool {
+        } catch (const std::exception &e) {
+            QMessageBox::warning(this, "Cannot add to Steam", QString::fromUtf8(e.what()));
+        }
+    }
+
+    QByteArray formState() const {
+        QStringList edits = explicitEdits_.values(), resets = resetKeys_.values();
+        edits.sort();
+        resets.sort();
+        QJsonObject state{
+            {"name", name_->text()}, {"executable", exe_->text()}, {"cwd", cwd_->text()},
+            {"backend", backend_->currentData().toString()}, {"runner", runnerChoice(runner_)}, {"locale", locale_->currentText()},
+            {"winetricks", requestedWinetricks_->text()}, {"arguments", args_->toPlainText()}, {"environment", env_->toPlainText()},
+            {"umu", umuSelector_->text()}, {"gameid", umuGameId_->text()}, {"store", gameStore_->text()}, {"steamid", steamId_->text()},
+            {"mappings", mappingArray(draftMappings_)}, {"mapping_edit", mappingPath_->isModified() ? mappingPath_->text() : QString()},
+            {"mapping_modified", mappingPath_->isModified()}, {"server_link", serverGameKey_->text()},
+            {"custom", QJsonArray::fromStringList(edits)}, {"reset", QJsonArray::fromStringList(resets)}
+        };
+        if (auto *installer = findChild<QLineEdit *>("pendingInstaller")) state["installer"] = installer->text();
+        return QJsonDocument(state).toJson(QJsonDocument::Compact);
+    }
+
+    void checkpointForm() { savedFormState_ = formState(); }
+    bool hasPending() const { return formState() != savedFormState_; }
+
+    bool ensureSaved() {
+        if (lib().busy(g_.id)) {
+            QMessageBox::warning(this, "Read-only", "Wait until the operation finishes or recovery is complete.");
+            return false;
+        }
+        if (!hasPending()) return true;
+        QMessageBox prompt(QMessageBox::Question, "Unsaved changes", "Save pending changes before continuing?",
+                           QMessageBox::Save | QMessageBox::Cancel, this);
+        prompt.setObjectName("manageUnsavedChanges");
+        prompt.setDefaultButton(QMessageBox::Cancel);
+        return prompt.exec() == QMessageBox::Save && saveChanges(false);
+    }
+
+    bool saveChanges(bool close) {
         try {
-            if (library_->busy(g.id)) throw std::runtime_error("Settings are read-only while this game is busy or needs recovery.");
-            auto edited = g;
-            const auto current = library_->game(g.id);
-            auto beforeSettings = g.json(), currentSettings = current.json();
-            beforeSettings.remove("metadata"); currentSettings.remove("metadata");
-            if (beforeSettings != currentSettings) throw std::runtime_error("Settings changed outside this dialog. Reopen Manage before saving.");
+            if (lib().busy(g_.id)) throw std::runtime_error("Settings are read-only while this game is busy or needs recovery.");
+            auto edited = g_;
+            const auto current = lib().game(g_.id);
+            auto beforeSettings = g_.json(), currentSettings = current.json();
+            beforeSettings.remove("metadata");
+            currentSettings.remove("metadata");
+            if (beforeSettings != currentSettings)
+                throw std::runtime_error("Settings changed outside this dialog. Reopen Manage before saving.");
             edited.metadata = current.metadata;
-            edited.name = name->text().trimmed(); edited.executable = exe->text(); edited.workingDirectory = cwd->text().trimmed();
-            if (resetKeys.contains("runner")) edited.selectRunner({});
-            else if (runnerEdited) {
-                const auto chosen = runnerChoice(runner).trimmed();
+            edited.name = name_->text().trimmed();
+            edited.executable = exe_->text();
+            edited.workingDirectory = cwd_->text().trimmed();
+            if (resetKeys_.contains("runner")) edited.selectRunner({});
+            else if (runnerEdited_) {
+                const auto chosen = runnerChoice(runner_).trimmed();
                 if (chosen.isEmpty() && !edited.recipeBase.value("runner").toString().isEmpty()) {
-                    edited.runner.clear(); edited.runnerRevision.clear(); edited.runnerSelector.clear();
+                    edited.runner.clear();
+                    edited.runnerRevision.clear();
+                    edited.runnerSelector.clear();
                     edited.recipeOverrides["runner"] = QString();
-                } else edited.selectRunner(chosen);
+                } else {
+                    edited.selectRunner(chosen);
+                }
             }
-            edited.locale = locale->currentText(); edited.backend = backend->currentData().toString(); edited.steamId = steamId->text().trimmed();
+            edited.locale = locale_->currentText();
+            edited.backend = backend_->currentData().toString();
+            edited.steamId = steamId_->text().trimmed();
             if (edited.backend == "umu" && !edited.workingDirectory.isEmpty() && !QFileInfo(edited.workingDirectory).isDir())
                 throw std::runtime_error("Choose an existing working directory.");
-            const auto launcher = umuSelector->text().trimmed(), gameId = umuGameId->text().trimmed();
+            const auto launcher = umuSelector_->text().trimmed(), gameId = umuGameId_->text().trimmed();
             if (!launcher.isEmpty() && !QDir::isAbsolutePath(launcher) &&
                 !QRegularExpression("^umu-(latest|[0-9]+(?:[.][0-9]+)*)$").match(launcher).hasMatch())
                 throw std::runtime_error("Choose a managed umu selector or an absolute launcher path.");
             if (!gameId.isEmpty() && !QRegularExpression("^[A-Za-z0-9_-]{1,80}$").match(gameId).hasMatch())
                 throw std::runtime_error("umu game IDs may contain letters, digits, underscores and dashes (up to 80 characters).");
             if (edited.umuLauncher != launcher) {
-                edited.umuLauncher = launcher; edited.umuResolved = launcher.isEmpty() ? QString() : resolveUmuSelector(library_->root(), launcher);
+                edited.umuLauncher = launcher;
+                edited.umuResolved = launcher.isEmpty() ? QString() : resolveUmuSelector(lib().root(), launcher);
             }
-            edited.umuGameId = gameId; edited.store = gameStore->text().trimmed();
+            edited.umuGameId = gameId;
+            edited.store = gameStore_->text().trimmed();
             edited.winetricks.clear();
-            for (const auto &entry : requestedWinetricks->text().split(',', Qt::SkipEmptyParts)) {
+            for (const auto &entry : requestedWinetricks_->text().split(',', Qt::SkipEmptyParts)) {
                 const auto verb = entry.trimmed();
                 if (verb.isEmpty()) continue;
                 if (!edited.winetricks.contains(verb)) edited.winetricks.append(verb);
@@ -1106,9 +1738,11 @@ void Window::manage() {
             validateWinetricks(edited.winetricks);
             if (!edited.winetricks.isEmpty() && edited.backend != "umu")
                 throw std::runtime_error("Winetricks components require the umu backend.");
-            edited.arguments = args->toPlainText().split('\n', Qt::SkipEmptyParts); edited.environment.clear();
-            for (auto line : env->toPlainText().split('\n', Qt::SkipEmptyParts)) {
-                const int pos = line.indexOf('='); if (pos <= 0) throw std::runtime_error("Environment entries must use KEY=value.");
+            edited.arguments = args_->toPlainText().split('\n', Qt::SkipEmptyParts);
+            edited.environment.clear();
+            for (auto line : env_->toPlainText().split('\n', Qt::SkipEmptyParts)) {
+                const int pos = line.indexOf('=');
+                if (pos <= 0) throw std::runtime_error("Environment entries must use KEY=value.");
                 const auto key = line.left(pos).trimmed(), val = line.mid(pos + 1);
                 if (!supportedGameEnvironment(key, val))
                     throw std::runtime_error(("Unsupported game environment variable " + key + ".").toStdString());
@@ -1116,30 +1750,40 @@ void Window::manage() {
             }
             const auto effectiveSettings = recipeSettingsSnapshot(edited);
             static const QSet<QString> resettable{"backend", "runner", "locale", "winetricks"};
-            for (const auto &key : explicitEdits) {
+            for (const auto &key : explicitEdits_) {
                 if (key == "runner") continue;
-                if (!resettable.contains(key) && !g.recipeOverrides.contains(key) &&
+                if (!resettable.contains(key) && !g_.recipeOverrides.contains(key) &&
                     effectiveSettings[key] == edited.recipeBase.value(key)) continue;
                 edited.recipeOverrides[key] = effectiveSettings[key];
             }
-            for (const auto &key : resetKeys) edited.recipeOverrides.remove(key);
-            if (auto installer = d.findChild<QLineEdit *>("pendingInstaller")) edited.installer = installer->text().trimmed();
+            for (const auto &key : resetKeys_) edited.recipeOverrides.remove(key);
+            if (auto *installer = findChild<QLineEdit *>("pendingInstaller")) edited.installer = installer->text().trimmed();
+
             const auto saveConfig = editedSaveMappings();
-            const bool savePathChanged = mappingsEdited;
-            const bool serverLinkChanged = serverGameKey->isModified();
-            library_->save(edited, saveConfig ? &*saveConfig : nullptr);
-            g = library_->game(g.id);
-            overviewTitle->setText(g.name); overviewExecutable->setText(QFileInfo(g.executable).fileName()); overviewExecutable->setToolTip(g.executable);
-            diagnosticsExecutable->setText(g.executable); diagnosticsCwd->setText(g.workingDirectory);
-            recipeState->setText("Current: " + recipeName + (g.recipeOverrides.isEmpty() ? QString() : " (Modified)"));
-            mappingPath->setModified(false); serverGameKey->setModified(false);
-            committedServerLink = serverGameKey->text();
-            mappingsEdited = false; explicitEdits.clear(); resetKeys.clear(); runnerEdited = false;
-            renderSaveStatus(); updateOrigins(); updateEffective();
-            if (savePathChanged && !loadSaveConfig(*library_, g.id).mappings.isEmpty()) {
-                const auto root = library_->root(), id = g.id;
+            const bool savePathChanged = mappingsEdited_;
+            const bool serverLinkChanged = serverGameKey_->isModified();
+            lib().save(edited, saveConfig ? &*saveConfig : nullptr);
+            g_ = lib().game(g_.id);
+            overviewTitle_->setText(g_.name);
+            overviewExecutable_->setText(QFileInfo(g_.executable).fileName());
+            overviewExecutable_->setToolTip(g_.executable);
+            diagnosticsExecutable_->setText(g_.executable);
+            diagnosticsCwd_->setText(g_.workingDirectory);
+            recipeState_->setText("Current: " + recipeName_ + (g_.recipeOverrides.isEmpty() ? QString() : " (Modified)"));
+            mappingPath_->setModified(false);
+            serverGameKey_->setModified(false);
+            committedServerLink_ = serverGameKey_->text();
+            mappingsEdited_ = false;
+            explicitEdits_.clear();
+            resetKeys_.clear();
+            runnerEdited_ = false;
+            renderSaveStatus();
+            updateOrigins();
+            updateEffective();
+            if (savePathChanged && !loadSaveConfig(lib(), g_.id).mappings.isEmpty()) {
+                const auto root = lib().root(), id = g_.id;
                 try {
-                    runSaveOperation(&d, "Checking saved progress",
+                    runSaveOperation(this, "Checking saved progress",
                         "Verifying the selected save location…", [root, id] {
                             Library worker(root);
                             return createSaveSnapshot(worker, id);
@@ -1147,127 +1791,214 @@ void Window::manage() {
                 } catch (const std::exception &e) {
                     if (!QString::fromUtf8(e.what()).startsWith("No saved data yet")) {
                         const auto issue = "Save location was saved, but progress could not be captured: " + QString::fromUtf8(e.what());
-                        library_->recordStatus(g.id, "Save needs attention", issue); message(issue);
+                        lib().recordStatus(g_.id, "Save needs attention", issue);
+                        window_.message(issue);
                     }
                 }
             }
-            if ((savePathChanged || serverLinkChanged) && library_->status(library_->game(g.id)) != "Save needs attention") {
+            if ((savePathChanged || serverLinkChanged) && lib().status(lib().game(g_.id)) != "Save needs attention") {
                 try {
-                    if (loadSaveServerConfig(*library_).enabled) {
-                        library_->recordStatus(g.id, "Sync pending", "Checking updated save settings with the server.");
-                        QTimer::singleShot(0, this, [this] { retryPendingServerSaves(); });
+                    if (loadSaveServerConfig(lib()).enabled) {
+                        lib().recordStatus(g_.id, "Sync pending", "Checking updated save settings with the server.");
+                        QTimer::singleShot(0, &window_, [w = &window_] { w->retryPendingServerSaves(); });
                     }
                 } catch (const std::exception &) { /* Settings remain available for review. */ }
             }
             checkpointForm();
-            if (close) d.accept();
+            if (close) accept();
             return true;
-        } catch (const std::exception &e) { QMessageBox::warning(&d, "Cannot save", QString::fromUtf8(e.what())); return false; }
-    };
-    connect(buttons, &QDialogButtonBox::accepted, &d, [&] { saveChanges(true); });
-    for (const auto &field : QList<QPair<QString, QLineEdit *>>{{"executable", exe}, {"working_directory", cwd},
-        {"umu_launcher", umuSelector}, {"umu_game_id", umuGameId}, {"store", gameStore}, {"steam_id", steamId}})
-        connect(field.second, &QLineEdit::textChanged, &d, [markCustom, key = field.first] { markCustom(key); });
-    connect(args, &QPlainTextEdit::textChanged, &d, [markCustom] { markCustom("arguments"); });
-    connect(env, &QPlainTextEdit::textChanged, &d, [markCustom] { markCustom("environment"); });
-    const auto formState = [&] {
-        QStringList edits = explicitEdits.values(), resets = resetKeys.values(); edits.sort(); resets.sort();
-        QJsonObject state{{"name", name->text()}, {"executable", exe->text()}, {"cwd", cwd->text()},
-            {"backend", backend->currentData().toString()}, {"runner", runnerChoice(runner)}, {"locale", locale->currentText()},
-            {"winetricks", requestedWinetricks->text()}, {"arguments", args->toPlainText()}, {"environment", env->toPlainText()},
-            {"umu", umuSelector->text()}, {"gameid", umuGameId->text()}, {"store", gameStore->text()}, {"steamid", steamId->text()},
-            {"mappings", mappingArray(draftMappings)}, {"mapping_edit", mappingPath->isModified() ? mappingPath->text() : QString()},
-            {"mapping_modified", mappingPath->isModified()}, {"server_link", serverGameKey->text()},
-            {"custom", QJsonArray::fromStringList(edits)}, {"reset", QJsonArray::fromStringList(resets)}};
-        if (auto installer = d.findChild<QLineEdit *>("pendingInstaller")) state["installer"] = installer->text();
-        return QJsonDocument(state).toJson(QJsonDocument::Compact);
-    };
-    QByteArray savedFormState = formState();
-    checkpointForm = [&] { savedFormState = formState(); };
-    hasPending = [&] { return formState() != savedFormState; };
-    ensureSaved = [&] {
-        if (library_->busy(g.id)) { QMessageBox::warning(&d, "Read-only", "Wait until the operation finishes or recovery is complete."); return false; }
-        if (!hasPending()) return true;
-        QMessageBox prompt(QMessageBox::Question, "Unsaved changes", "Save pending changes before continuing?", QMessageBox::Save | QMessageBox::Cancel, &d);
-        prompt.setObjectName("manageUnsavedChanges"); prompt.setDefaultButton(QMessageBox::Cancel);
-        return prompt.exec() == QMessageBox::Save && saveChanges(false);
-    };
-    const QList<QWidget *> saveActions{browseSave, addLocation, editLocation, removeLocation, restoreSnapshot, syncFromPeer, undoPeerTransfer, resolveServer};
-    const auto updateDetails = [&] {
-        const auto latest = library_->game(g.id);
-        QStringList environment; for (auto it = latest.environment.begin(); it != latest.environment.end(); ++it) environment.append(it.key() + '=' + it.value());
-        const QMap<QString, QString> details{{"Game folder", latest.folder}, {"Working directory", latest.workingDirectory},
-            {"Status", library_->status(latest)},
-            {"Executable", latest.executable}, {"Backend", latest.backend}, {"Recipe", latest.recipeId},
+        } catch (const std::exception &e) {
+            QMessageBox::warning(this, "Cannot save", QString::fromUtf8(e.what()));
+            return false;
+        }
+    }
+
+    void updateDetails() {
+        const auto latest = lib().game(g_.id);
+        QStringList environment;
+        for (auto it = latest.environment.begin(); it != latest.environment.end(); ++it)
+            environment.append(it.key() + '=' + it.value());
+        const QMap<QString, QString> details{
+            {"Game folder", latest.folder}, {"Working directory", latest.workingDirectory},
+            {"Status", lib().status(latest)}, {"Executable", latest.executable},
+            {"Backend", latest.backend}, {"Recipe", latest.recipeId},
             {"Actual runner", latest.runner}, {"Accepted revision", latest.runnerRevision},
-            {"Locale", latest.locale.isEmpty() ? "System default" : latest.locale}, {"Steam launch ID", latest.steamId},
-            {"Arguments", latest.arguments.join('\n')}, {"Environment", environment.join('\n')}, {"Engine", latest.engine}};
-        for (auto it = details.begin(); it != details.end(); ++it) diagnosticValues[it.key()]->setText(it.value().isEmpty() ? QString("—") : it.value());
-        prefix->setText(library_->prefix(g.id)); evidence->setText(latest.evidence);
-        overviewTitle->setText(latest.name); overviewExecutable->setText(QFileInfo(latest.executable).fileName()); overviewExecutable->setToolTip(latest.executable);
-        overviewRecipe->setText(latest.recipeId == g.recipeId ? recipeName : latest.recipeId);
-    };
-    const auto updateEditing = [&] {
-        const bool active = library_->supervisorActive(g.id);
-        const auto recovery = library_->recoveryIssue(g.id);
+            {"Locale", latest.locale.isEmpty() ? "System default" : latest.locale},
+            {"Steam launch ID", latest.steamId}, {"Arguments", latest.arguments.join('\n')},
+            {"Environment", environment.join('\n')}
+        };
+        for (auto it = details.begin(); it != details.end(); ++it)
+            diagnosticValues_[it.key()]->setText(it.value().isEmpty() ? QString("—") : it.value());
+        prefix_->setText(lib().prefix(g_.id));
+        overviewTitle_->setText(latest.name);
+        overviewExecutable_->setText(QFileInfo(latest.executable).fileName());
+        overviewExecutable_->setToolTip(latest.executable);
+        overviewRecipe_->setText(latest.recipeId == g_.recipeId ? recipeName_ : latest.recipeId);
+    }
+
+    void updateEditing() {
+        const bool active = lib().supervisorActive(g_.id);
+        const auto recovery = lib().recoveryIssue(g_.id);
         const bool editable = !active && recovery.isEmpty();
-        const auto state = library_->status(library_->game(g.id)); overviewStatus->setText(overviewStatusText(state));
-        editingStatus->setText(active ? (state == "Running" ? "Game running · inspection only" : "Operation in progress · inspection only") :
+        const auto state = lib().status(lib().game(g_.id));
+        overviewStatus_->setText(overviewStatusText(state));
+        editingStatus_->setText(active ? (state == "Running" ? "Game running · inspection only" : "Operation in progress · inspection only") :
             recovery.isEmpty() ? QString() : "Recovery required · " + recovery);
-        editingStatus->setVisible(!editable);
-        tabs->widget(1)->setEnabled(editable); tabs->widget(3)->setEnabled(editable); tabs->widget(4)->setEnabled(editable);
-        editMetadata->setEnabled(editable); metadataDialog.setEnabled(editable);
-        buttons->button(QDialogButtonBox::Save)->setEnabled(editable);
-        const auto issue = library_->removalIssue(library_->game(g.id));
-        remove->setEnabled(editable && issue.isEmpty()); remove->setToolTip(issue);
-        removalNote->setText(issue); removalNote->setVisible(editable && !issue.isEmpty());
-        mappingPath->setReadOnly(!editable); serverGameKey->setReadOnly(!editable);
-        for (auto action : saveActions) {
+        editingStatus_->setVisible(!editable);
+        tabs_->widget(1)->setEnabled(editable);
+        tabs_->widget(3)->setEnabled(editable);
+        tabs_->widget(4)->setEnabled(editable);
+        editMetadata_->setEnabled(editable);
+        metadataDialog_->setEnabled(editable);
+        buttons_->button(QDialogButtonBox::Save)->setEnabled(editable);
+        const auto issue = lib().removalIssue(lib().game(g_.id));
+        remove_->setEnabled(editable && issue.isEmpty());
+        remove_->setToolTip(issue);
+        removalNote_->setText(issue);
+        removalNote_->setVisible(editable && !issue.isEmpty());
+        mappingPath_->setReadOnly(!editable);
+        serverGameKey_->setReadOnly(!editable);
+        for (auto *action : saveActions_) {
             bool enabled = editable;
-            if (action == editLocation || action == removeLocation) enabled &= confirmedLocations->currentRow() >= 0;
-            if (action == restoreSnapshot) enabled &= snapshots->count() > 0;
-            if (action == undoPeerTransfer) enabled &= QFileInfo::exists(library_->gamePath(g.id, "save-transfer-undo.json"));
-            if (action == syncFromPeer || action == undoPeerTransfer) {
-                try { enabled &= !loadSaveServerConfig(*library_).enabled; } catch (...) { enabled = false; }
+            if (action == editLocation_ || action == removeLocation_) enabled &= confirmedLocations_->currentRow() >= 0;
+            if (action == restoreSnapshot_) enabled &= snapshots_->count() > 0;
+            if (action == undoPeerTransfer_) enabled &= QFileInfo::exists(lib().gamePath(g_.id, "save-transfer-undo.json"));
+            if (action == syncFromPeer_ || action == undoPeerTransfer_) {
+                try { enabled &= !loadSaveServerConfig(lib()).enabled; } catch (...) { enabled = false; }
             }
             action->setEnabled(enabled);
         }
-        saveCandidates->setEnabled(editable);
-    };
-    updateEditing(); updateDetails();
-    qint64 lastLogSize = -1, lastLogMtime = -1, lastOpMtime = -1;
-    connect(&managePoll, &QTimer::timeout, &d, [&, lastLogSize, lastLogMtime, lastOpMtime]() mutable {
+        saveCandidates_->setEnabled(editable);
+    }
+
+    void pollLiveStatus() {
         try {
-            updateEditing(); updateDetails();
-            if (!log->textCursor().hasSelection()) {
-                const auto logPath = library_->gamePath(g.id, "launch.log");
-                const auto opPath = library_->gamePath(g.id, "extra-launch.json");
+            updateEditing();
+            updateDetails();
+            if (!log_->textCursor().hasSelection()) {
+                const auto logPath = lib().gamePath(g_.id, "launch.log");
+                const auto opPath = lib().gamePath(g_.id, "extra-launch.json");
                 const QFileInfo logInfo(logPath), opInfo(opPath);
                 const qint64 logSize = logInfo.exists() ? logInfo.size() : -1;
                 const qint64 logMtime = logInfo.exists() ? logInfo.lastModified().toMSecsSinceEpoch() : -1;
                 const qint64 opMtime = opInfo.exists() ? opInfo.lastModified().toMSecsSinceEpoch() : -1;
-                if (logSize != lastLogSize || logMtime != lastLogMtime || opMtime != lastOpMtime) {
-                    lastLogSize = logSize; lastLogMtime = logMtime; lastOpMtime = opMtime;
+                if (logSize != lastLogSize_ || logMtime != lastLogMtime_ || opMtime != lastOpMtime_) {
+                    lastLogSize_ = logSize;
+                    lastLogMtime_ = logMtime;
+                    lastOpMtime_ = opMtime;
                     QFile currentLog(logPath);
                     if (currentLog.open(QIODevice::ReadOnly)) {
                         auto contents = QString::fromUtf8(currentLog.read(1024 * 1024));
                         const auto operation = readJson(opPath);
-                        if (!operation.isEmpty()) contents += "\nLast one-time executable operation:\n" + QString::fromUtf8(QJsonDocument(operation).toJson());
-                        if (contents != log->toPlainText()) {
-                            const int position = log->verticalScrollBar()->value();
-                            const bool tail = position == log->verticalScrollBar()->maximum();
-                            log->setPlainText(contents); log->verticalScrollBar()->setValue(tail ? log->verticalScrollBar()->maximum() : position);
+                        if (!operation.isEmpty())
+                            contents += "\nLast one-time executable operation:\n" + QString::fromUtf8(QJsonDocument(operation).toJson());
+                        if (contents != log_->toPlainText()) {
+                            const int position = log_->verticalScrollBar()->value();
+                            const bool tail = position == log_->verticalScrollBar()->maximum();
+                            log_->setPlainText(contents);
+                            log_->verticalScrollBar()->setValue(tail ? log_->verticalScrollBar()->maximum() : position);
                         }
                     }
                 }
             }
-            const auto status = readJson(library_->gamePath(g.id, "status.json"));
-            error->setText(status["message"].toString()); errorPanel->setVisible(!error->text().isEmpty());
-        } catch (const std::exception &e) { editingStatus->setText(QString::fromUtf8(e.what())); editingStatus->show(); }
-    });
-    for (auto button : d.findChildren<QPushButton *>()) button->setAutoDefault(false);
-    buttons->button(QDialogButtonBox::Save)->setDefault(true);
-    d.exec(); refresh();
+            const auto status = readJson(lib().gamePath(g_.id, "status.json"));
+            error_->setText(status["message"].toString());
+            errorPanel_->setVisible(!error_->text().isEmpty());
+        } catch (const std::exception &e) {
+            editingStatus_->setText(QString::fromUtf8(e.what()));
+            editingStatus_->show();
+        }
+    }
+
+    Window &window_;
+    Game g_;
+    QJsonObject librarySettings_;
+    QString recipeName_;
+    QSet<QString> explicitEdits_, resetKeys_;
+    bool resettingField_ = false;
+    bool runnerEdited_ = false;
+    QByteArray savedFormState_;
+
+    QTabWidget *tabs_ = nullptr;
+    QLabel *editingStatus_ = nullptr;
+    QLabel *removalNote_ = nullptr;
+    QPushButton *remove_ = nullptr;
+    QDialogButtonBox *buttons_ = nullptr;
+
+    // Overview
+    QLabel *overviewCover_ = nullptr, *overviewTitle_ = nullptr, *overviewStatus_ = nullptr;
+    QLabel *overviewRecipe_ = nullptr, *overviewExecutable_ = nullptr, *overviewOriginal_ = nullptr;
+    QLabel *overviewDeveloper_ = nullptr, *overviewDescription_ = nullptr, *overviewTags_ = nullptr;
+    QToolButton *allTags_ = nullptr;
+    QPushButton *editMetadata_ = nullptr;
+
+    // Metadata sub-dialog
+    QDialog *metadataDialog_ = nullptr;
+    VndbClient *vndbClient_ = nullptr;
+    QLineEdit *metadataQuery_ = nullptr;
+    QPushButton *metadataSearch_ = nullptr, *linkMetadata_ = nullptr, *refreshMetadata_ = nullptr, *unlinkMetadata_ = nullptr;
+    QListWidget *metadataResults_ = nullptr;
+    QLabel *metadataStatus_ = nullptr, *vndbLink_ = nullptr, *matchedTitle_ = nullptr, *original_ = nullptr;
+    QLabel *expected_ = nullptr, *developers_ = nullptr, *publishers_ = nullptr, *contentTags_ = nullptr;
+    QPlainTextEdit *description_ = nullptr;
+
+    // Setup
+    QFormLayout *setupForm_ = nullptr;
+    QLineEdit *name_ = nullptr, *exe_ = nullptr, *cwd_ = nullptr;
+    QLabel *location_ = nullptr, *recipeState_ = nullptr;
+    QComboBox *recipeChoice_ = nullptr;
+    QPushButton *applyMatchedRecipe_ = nullptr, *addToSteam_ = nullptr;
+
+    // Saves
+    QLabel *confirmedLabel_ = nullptr, *discoveryStatus_ = nullptr, *candidateLabel_ = nullptr;
+    QLabel *snapshotsEmpty_ = nullptr, *saveMessage_ = nullptr;
+    QListWidget *confirmedLocations_ = nullptr, *saveCandidates_ = nullptr, *snapshots_ = nullptr;
+    QLineEdit *serverGameKey_ = nullptr, *mappingPath_ = nullptr;
+    QPushButton *addLocation_ = nullptr, *editLocation_ = nullptr, *removeLocation_ = nullptr;
+    QPushButton *browseSave_ = nullptr, *restoreSnapshot_ = nullptr, *syncFromPeer_ = nullptr;
+    QPushButton *undoPeerTransfer_ = nullptr, *resolveServer_ = nullptr;
+    QList<QWidget *> saveActions_;
+    QList<SaveMapping> draftMappings_;
+    bool mappingsEdited_ = false;
+    QJsonArray committedMappings_;
+    QString committedServerLink_;
+    int editingMapping_ = -1;
+
+    // Compatibility
+    QFormLayout *compatibilityForm_ = nullptr;
+    QComboBox *backend_ = nullptr, *runner_ = nullptr, *locale_ = nullptr;
+    QLineEdit *requestedWinetricks_ = nullptr;
+    QLabel *effective_ = nullptr;
+    QPushButton *prepare_ = nullptr;
+    QMap<QString, QLabel *> originLabels_;
+    QMap<QString, QToolButton *> resetButtons_;
+
+    // Advanced
+    QFormLayout *advancedForm_ = nullptr;
+    QLineEdit *steamId_ = nullptr, *umuSelector_ = nullptr, *umuGameId_ = nullptr, *gameStore_ = nullptr;
+    QPlainTextEdit *args_ = nullptr, *env_ = nullptr;
+    QWidget *tools_ = nullptr;
+    QPushButton *debug_ = nullptr, *runExtra_ = nullptr;
+
+    // Diagnostics
+    QMap<QString, QLabel *> diagnosticValues_;
+    QLabel *diagnosticsFolder_ = nullptr, *diagnosticsCwd_ = nullptr, *diagnosticsExecutable_ = nullptr;
+    QLabel *prefix_ = nullptr, *error_ = nullptr;
+    QScrollArea *errorPanel_ = nullptr;
+    QPlainTextEdit *log_ = nullptr;
+    qint64 lastLogSize_ = -1, lastLogMtime_ = -1, lastOpMtime_ = -1;
+};
+
+void Window::manage() {
+    auto g = selected();
+    if (!library_ || g.id.isEmpty() || g.id == model_->preparingGame ||
+        g.id == model_->peerDownload || model_->remoteGames.contains(g.id)) return;
+    QJsonObject librarySettings;
+    try { librarySettings = library_->settings(); }
+    catch (const std::exception &error) { message(QString::fromUtf8(error.what())); return; }
+    ManageDialog dialog(*this, std::move(g), std::move(librarySettings));
+    dialog.exec();
+    refresh();
 }
 void Window::removeGame(const QString &id, QDialog *manageDialog) {
     if (!library_ || id.isEmpty() || removing_) return;

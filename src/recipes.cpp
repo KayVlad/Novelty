@@ -285,7 +285,6 @@ void applyRecipeToGame(Game &game, const Recipe &recipe, const QString &libraryR
     game.recipeOverrides = {};
     game.category = recipe.category;
     game.engine = settings["engine"].toString();
-    game.evidence = "Recipe: " + recipe.name;
     game.backend = settings["backend"].toString();
     game.runnerSelector = settings["runner"].toString();
     if (!game.runnerSelector.isEmpty()) { game.runner.clear(); game.runnerRevision.clear(); }

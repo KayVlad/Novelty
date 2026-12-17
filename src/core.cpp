@@ -184,7 +184,7 @@ QJsonObject Game::json() const {
             {"locale", locale}, {"backend", backend}, {"steam_id", steamId}, {"runner_revision", floating ? QString() : runnerRevision},
             {"folder_identity", folderIdentity}, {"source", source},
             {"installer", installer}, {"install_pending", installPending},
-            {"engine", engine}, {"category", category}, {"evidence", evidence},
+            {"engine", engine}, {"category", category},
             {"recipe_id", recipeId}, {"recipe_revision", recipeRevision},
             {"recipe_base", recipeBase}, {"recipe_overrides", overrides},
             {"winetricks", QJsonArray::fromStringList(winetricks)},
@@ -216,7 +216,6 @@ Game Game::fromJson(const QJsonObject &j) {
     g.folderIdentity = j["folder_identity"].toString(); g.source = j["source"].toString("manual");
     g.backend = j["backend"].toString("umu"); g.steamId = j["steam_id"].toString();
     g.engine = j["engine"].toString("Generic"); g.category = j["category"].toString("game");
-    g.evidence = j["evidence"].toString();
     g.metadata = j["metadata"].toObject();
     g.recipeId = j["recipe_id"].toString(); g.recipeRevision = j["recipe_revision"].toString();
     g.recipeBase = j["recipe_base"].toObject(); g.recipeBase.remove("setup_profile");
@@ -351,7 +350,6 @@ Candidate inspect(const QString &folder, const QString &libraryRoot) {
         (!c.executables.isEmpty() &&
          std::all_of(c.executables.begin(), c.executables.end(), nativeExecutable));
     c.engine = recipe.settings["engine"].toString("Generic");
-    c.evidence = "Recipe: " + recipe.name;
     return c;
 }
 QList<Candidate> discover(const QString &root) {

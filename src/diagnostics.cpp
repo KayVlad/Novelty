@@ -20,7 +20,7 @@ QJsonObject diagnosticReport(const Library &lib, const QString &id) {
     QJsonArray names;
     for (auto it = g.environment.cbegin(); it != g.environment.cend(); ++it) names.append(it.key());
     QJsonObject game{{"id", g.id}, {"name", g.name}, {"folder", g.folder}, {"executable", g.executable},
-        {"cwd", g.workingDirectory}, {"engine", g.engine}, {"evidence", g.evidence},
+        {"cwd", g.workingDirectory}, {"engine", g.engine},
         {"backend", g.backend}, {"runner", g.runner}, {"runner_revision", g.runnerRevision},
         {"recipe", g.recipeId}, {"locale", g.locale}, {"install_pending", g.installPending},
         {"environment_names", names}};

@@ -61,7 +61,9 @@ public:
 };
 
 class HookInspector;
+class ManageDialog;
 class Window : public QMainWindow {
+    friend class ManageDialog;
 public:
     explicit Window(const QString &root = {}, const QString &launcherExecutable = {},
                     QUrl metadataApiBase = QUrl("https://api.vndb.org/kana/"));

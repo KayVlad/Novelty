@@ -46,9 +46,8 @@ QString issue(const Library &lib, const QString &version, bool checkBusy) {
     if (!verified(path, version)) return "This managed GE build is missing or fails its install receipt checks.";
     const auto settings = lib.settings();
     const auto configuredRunner = settings["runner"].toString();
-    const auto effectiveDefault = configuredRunner.isEmpty() ? QString("ge-proton-latest") : configuredRunner;
-    if (configuredRunner == path || configuredRunner == version ||
-        resolveRunnerSelector(lib.root(), effectiveDefault) == path)
+    if (!configuredRunner.isEmpty() && (configuredRunner == path || configuredRunner == version ||
+        resolveRunnerSelector(lib.root(), configuredRunner) == path))
         return "This build is the library's selected default runner.";
     if (readJson(lib.dataRoot() + "/ge-proton.json")["version"] == version)
         return "This build is the library's GE-Proton pin.";
@@ -238,8 +237,14 @@ void syncGeProvisioningPolicy(const Library &lib, const QString &selectedRunner)
 QString managedRunnerRemovalIssue(const Library &lib, const QString &version) { return issue(lib, version, true); }
 QStringList orphanedManagedRunners(const Library &lib, const QString &keepVersion) {
     QStringList unused;
+    QString autoDefaultPath;
+    try {
+        if (lib.settings()["runner"].toString().isEmpty())
+            autoDefaultPath = resolveRunnerSelector(lib.root(), "ge-proton-latest");
+    } catch (const std::exception &) {}
     for (const auto &entry : managedGeRunners(lib)) {
         if (!entry.verified || entry.version == keepVersion) continue;
+        if (!autoDefaultPath.isEmpty() && entry.path == autoDefaultPath) continue;
         if (geInstallInProgress(lib.root(), entry.version)) continue;
         if (issue(lib, entry.version, true).isEmpty()) unused.append(entry.version);
     }

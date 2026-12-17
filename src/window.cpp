@@ -44,7 +44,6 @@ QVariant GameModel::data(const QModelIndex &i, int role) const {
     if (role == Qt::TextAlignmentRole) return int(Qt::AlignLeft | Qt::AlignVCenter);
     if (role == Qt::ForegroundRole && i.column() == 2)
         return statusColor(states.value(i.row()), setupPending.value(i.row()));
-    if (role == EngineRole) return g.engine;
     if (role == DeveloperRole) return developerText;
     if (role == StatusRole) return states.value(i.row());
     if (role == SetupPendingRole) return setupPending.value(i.row());
