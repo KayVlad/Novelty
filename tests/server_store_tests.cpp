@@ -9,6 +9,7 @@
 #include <QtCore/qfile.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qjsondocument.h>
+#include <QtCore/qjsonarray.h>
 #include <QtCore/qjsonobject.h>
 #include <QtCore/qtemporarydir.h>
 #include <functional>
@@ -42,7 +43,19 @@ void writePublicationIntent(const QString &key, const ServerSaveRevision &revisi
                {"expected_revision", revision.revision - 1}, {"revision", revision.revision},
                {"snapshot_id", revision.snapshotId}, {"storage_id", storageId(revision)}});
 }
+void transferLimits() {
+    save_limits::CopyBudget budget;
+    require(budget.consume(save_limits::payload - 1, false), "payload one byte below the limit");
+    require(budget.consume(save_limits::manifest, true), "metadata has its own full allowance");
+    require(!budget.consume(1, true), "oversized manifest rejected");
+    require(budget.consume(1, false), "exactly 512 MiB of payload fits with metadata");
+    require(!budget.consume(1, false), "oversized payload rejected");
+    save_limits::CopyBudget reverse;
+    require(reverse.consume(save_limits::payload, false) && reverse.consume(1, true),
+            "copy order cannot reduce the available payload");
+}
 void revisionStore() {
+    transferLimits();
     SaveServerClient local(QUrl("http://127.0.0.1:42428"), "fixture-token");
     SaveServerClient secure(QUrl("https://saves.example.invalid"), "fixture-token");
     rejects([&] { SaveServerClient invalid(QUrl("http://saves.example.invalid"), "fixture-token"); });
@@ -78,6 +91,33 @@ void revisionStore() {
     require(loadAcceptedServerSave(library, game.id).liveFingerprint == live &&
             chooseServerSaveAction(baseline, {syntheticId, 1, first.id, 1}, live) == ServerSaveAction::Play,
             "accepted state and matching live files permit Play");
+    {
+        // Wrapping a valid inventory in live_fingerprint adds indentation per entry.
+        auto many = baseline;
+        QJsonArray entries{QJsonObject{{"path", ""}, {"type", "directory"}}};
+        const auto hash = QString(64, 'a');
+        for (int i = 0; i < 4000; ++i)
+            entries.append(QJsonObject{{"path", QString("slot%1.sav").arg(i, 4, 10, QChar('0'))},
+                                       {"type", "file"}, {"size", 1}, {"sha256", hash}});
+        many.liveFingerprint["items"] = QJsonArray{QJsonObject{{"scope", "game"}, {"path", "save"},
+                                                              {"entries", entries}}};
+        many.liveFingerprint["files"] = 4000;
+        many.liveFingerprint["bytes"] = 4000;
+        require(QJsonDocument(many.liveFingerprint).toJson().size() < save_limits::manifest,
+                "large fixture fits the portable metadata budget");
+        saveAcceptedServerSave(library, game.id, many);
+        const auto recordPath = library.gamePath(game.id, "server-accepted.json");
+        require(QFileInfo(recordPath).size() > save_limits::manifest, "baseline crosses the old reader limit");
+        const auto loaded = loadAcceptedServerSave(library, game.id);
+        require(loaded.liveFingerprint == many.liveFingerprint &&
+                chooseServerSaveAction(loaded, {syntheticId, 1, first.id, 4000}, many.liveFingerprint) ==
+                    ServerSaveAction::Play, "the next sync can read and reuse a large baseline");
+        auto excessive = many;
+        excessive.liveFingerprint["items"] = QJsonArray{QString(3 * 1024 * 1024, 'x')};
+        rejects([&] { saveAcceptedServerSave(library, game.id, excessive); });
+        require(loadAcceptedServerSave(library, game.id).liveFingerprint == many.liveFingerprint,
+                "an oversized write preserves the accepted state");
+    }
     touch(library.gamePath(game.id, "server-accepted.json"), "{}");
     rejects([&] { loadAcceptedServerSave(library, game.id); });
     saveAcceptedServerSave(library, game.id, baseline);

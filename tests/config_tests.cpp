@@ -231,6 +231,13 @@ int main(int argc, char **argv) {
         const auto bytes = QJsonDocument(global).toJson();
         check(!bytes.contains("secret") && !bytes.contains("/home/") && !bytes.contains("token"), "global export omits secrets and paths");
         check(parseLibraryPreset(bytes) == global, "library preset round trips");
+        for (const auto &alias : {"ge-proton-latest", "proton-latest", "proton-experimental"}) {
+            const auto portable = libraryPresetDocument({{"runner", alias}}, "portable", root);
+            check(applyLibraryPreset({}, portable, root)["runner"].toString() == alias,
+                  "portable runner aliases survive export and import without local resolution");
+        }
+        rejects([&] { applyLibraryPreset({}, {{"schema", 1}, {"id", "missing"},
+            {"settings", QJsonObject{{"default_runner", "novelty-missing-fixed-version"}}}}, root); });
         rejects([&] { parseLibraryPreset(QJsonDocument(QJsonObject{{"schema", 1}, {"id", "bad"},
             {"settings", QJsonObject{{"server_token", "secret"}}}}).toJson()); });
         rejects([&] { saveRecipe(root, "games", recipe("bad-exe", {{"category", "game"}},

@@ -6,6 +6,35 @@ import sys
 import tempfile
 
 driver, fault_library = map(str, map(Path, sys.argv[1:]))
+
+# Isolate personal locations even on hosts without a second writable filesystem.
+with tempfile.TemporaryDirectory(prefix='novelty-import-personal-') as area:
+    base = Path(area)
+    root = base / 'Games'
+    root.mkdir()
+    home = base / 'Home'
+    config = home / '.config'
+    config.mkdir(parents=True)
+    (config / 'user-dirs.dirs').write_text('XDG_PICTURES_DIR="$HOME/Personal/Photos"\n')
+    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(config),
+               XDG_CACHE_HOME=str(home / '.cache'), XDG_DATA_HOME=str(home / '.local/share'))
+    pictures = home / 'Personal/Photos'
+    pictures.mkdir(parents=True)
+    sentinel = pictures / 'photo.jpg'
+    sentinel.write_bytes(b'preserve this')
+    for folder in (pictures, pictures.parent, config):
+        result = subprocess.run([driver, root, folder], env=env, capture_output=True, text=True, timeout=10)
+        assert result.returncode == 1 and 'personal or system directory' in result.stderr, result
+        assert sentinel.read_bytes() == b'preserve this' and not (root / folder.name).exists()
+        with sqlite3.connect(root / '.novelty/library.sqlite') as db:
+            assert db.execute('select count(*) from games').fetchone()[0] == 0
+    game = pictures / 'Game'
+    game.mkdir()
+    (game / 'game.exe').write_bytes(b'game')
+    result = subprocess.run([driver, root, game], env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0 and (root / 'Game/game.exe').is_file(), result
+    assert sentinel.read_bytes() == b'preserve this'
+
 with tempfile.TemporaryDirectory(prefix='novelty-import-destination-') as destination_area:
     destination_area = Path(destination_area)
     try:

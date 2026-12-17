@@ -328,7 +328,10 @@ void operationsAndPresets(const QString &base, const QString &launcher, const QS
             else if (auto prompt = d->findChild<QMessageBox *>(); prompt && prompt->isVisible()) { confirmed = true; prompt->button(QMessageBox::Yes)->click(); }
         });
         responder.start(10); control<QPushButton>(d, "importLibraryPreset")->click(); responder.stop();
-        require(fileChosen && confirmed && defaultRecipe(d)->currentData() == "general-vn" && runnerChoice(runner(d)) == "proton-experimental", "library preset import did not load pending values");
+        require(fileChosen, "library preset file picker did not open");
+        require(confirmed, "library preset was rejected before confirmation");
+        require(defaultRecipe(d)->currentData() == "general-vn", "preset did not load the pending recipe");
+        require(runnerChoice(runner(d)) == "proton-experimental", "preset did not preserve the pending runner alias");
         require(library.settings()["default_recipe"] == "general-game", "import persisted without Save"); d->reject();
     });
     require(library.settings()["default_recipe"] == "general-game", "Cancel after import persisted preset");

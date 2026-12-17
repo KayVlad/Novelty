@@ -208,8 +208,19 @@ void inspectorTest(const QString &root) {
     pauseBox->setChecked(false);
 
     streams->setCurrentRow(0);check(latest->toPlainText()=="別の台詞","manual switch");
+    flushBox->setCurrentIndex(flushBox->findData(1000));
+    send({{"event","text"},{"text","最後の台詞"},{"key","42:a"},{"pid",42}});
     send({{"event","thread_removed"},{"key","42:a"},{"pid",42}});
-    check(waitFor([&]{return streams->count()==1 && latest->toPlainText().isEmpty();}),"selected stream removal");
+    check(waitFor([&] {
+        wsData.append(wsClient.readAll());
+        return streams->count() == 1 && latest->toPlainText().isEmpty() && wsData.contains("最後の台詞");
+    }), "stream removal flushes pending dialogue before clearing the selection");
+    if (auto *cb = QGuiApplication::clipboard())
+        check(cb->text() == "最後の台詞", "final buffered line reaches the clipboard");
+    flushBox->setCurrentIndex(flushBox->findData(0));
+    QApplication::processEvents();
+    wsData.append(wsClient.readAll());
+    check(wsData.count(QByteArray("最後の台詞")) == 1, "removed stream cannot flush twice");
     int pid=42;
     check(!decodeTextEvent("{\"event\":\"text\",\"pid\":41,\"key\":\"41:a\",\"text\":\"x\"}",pid),"wrong PID rejected");
     check(!decodeTextEvent(QByteArray(33000,'a'),pid) && !decodeTextEvent(QByteArray(1,char(255)),pid),"frame and Unicode validation");

@@ -867,20 +867,54 @@ void testSaveDiscovery(const QString &base) {
             hoshiCfg.mappings.first().path == QString::fromUtf8("toneworks/星織ユメミライ Perfect Edition"),
             "VNDB manifest selects the matching multi-variant entry present on disk");
 
-    // Tier 1 post-play mtime observation: unambiguous single prefix/save folder auto-locks; ambiguous writes stay suggestions.
+    // A settings-only first launch must not silence discovery in later sessions.
     const auto obsRoot = base + "/Post-play observed saves";
     touch(obsRoot + "/ObservedSingle/game.exe");
     Library obsLib(obsRoot); obsLib.import({inspect(obsRoot + "/ObservedSingle")}, {});
     const auto obsSingle = obsLib.games().first();
     const qint64 startedMs = QDateTime::currentMSecsSinceEpoch();
-    touch(obsLib.prefix(obsSingle.id) + "/drive_c/users/steamuser/AppData/Roaming/WeirdStudio/slot01.sav", "progress");
-    touch(obsLib.prefix(obsSingle.id) + "/drive_c/users/steamuser/AppData/Local/dxvk/shader.dxvk-cache", "noise");
+    const auto obsUser = obsLib.prefix(obsSingle.id) + "/drive_c/users/steamuser";
+    touch(obsUser + "/AppData/Roaming/WeirdStudio/preferences.json", "{}");
+    touch(obsUser + "/AppData/Local/dxvk/shader.dxvk-cache", "noise");
     finishSaveObservation(obsLib, obsSingle, startedMs);
     const auto obsSingleCfg = loadSaveConfig(obsLib, obsSingle.id);
-    require(obsSingleCfg.discoveryState == "identified" && obsSingleCfg.discoverySource == "observed" &&
-            obsSingleCfg.mappings.size() == 1 && obsSingleCfg.mappings.first().scope == "appdata" &&
-            obsSingleCfg.mappings.first().path == "WeirdStudio",
-            "unambiguous single post-play prefix save folder auto-locks with discoverySource=observed");
+    require(obsSingleCfg.discoveryState == "searching" && obsSingleCfg.mappings.isEmpty() &&
+            !obsSingleCfg.candidates.isEmpty() &&
+            obsSingleCfg.candidates.first().toObject()["scope"] == "appdata" &&
+            obsSingleCfg.candidates.first().toObject()["path"] == "WeirdStudio",
+            "a single preferences write remains a suggestion");
+    beginSaveObservation(obsLib, obsSingle);
+    const auto nextStart = QDateTime::currentMSecsSinceEpoch();
+    touch(obsUser + "/Documents/RealTitle/slot01.sav", "progress");
+    finishSaveObservation(obsLib, obsSingle, nextStart);
+    const auto later = saveDiscoveryCandidates(obsLib, obsSingle.id);
+    require(loadSaveConfig(obsLib, obsSingle.id).mappings.isEmpty() &&
+            std::any_of(later.begin(), later.end(), [](const SaveMapping &m) {
+                return m.scope == "documents" && m.path == "RealTitle";
+            }), "subsequent progress remains discoverable");
+    finishSaveObservation(obsLib, obsSingle, nextStart + 1);
+    require(loadSaveConfig(obsLib, obsSingle.id).mappings.isEmpty(),
+            "a no-write session cannot confirm files inside the timestamp tolerance");
+
+    const auto sigRoot = base + "/Siglus discovery";
+    touch(sigRoot + "/TitleB/game.exe");
+    touch(sigRoot + "/TitleB/reg.ini", "#REGNAME = \"Studio\\TitleB\"\r\n");
+    Library sig(sigRoot); sig.import({inspect(sigRoot + "/TitleB")}, {});
+    const auto sigGame = sig.games().first();
+    const auto studio = saveMappingRoot(sig, sigGame, "documents") + "/Studio";
+    touch(studio + "/TitleA/slot.sav", "other title");
+    refreshSaveDiscovery(sig, sigGame);
+    require(loadSaveConfig(sig, sigGame.id).mappings.isEmpty(), "a sole sibling title cannot match");
+    touch(studio + "/TitleC/slot.sav", "third title");
+    touch(studio + "/preferences.ini", "studio settings");
+    refreshSaveDiscovery(sig, sigGame);
+    require(loadSaveConfig(sig, sigGame.id).mappings.isEmpty(), "studio-wide settings cannot match");
+    touch(studio + "/TitleB/slot.sav", "right title");
+    refreshSaveDiscovery(sig, sigGame);
+    const auto exact = loadSaveConfig(sig, sigGame.id);
+    require(exact.discoverySource == "engine" && exact.mappings.size() == 1 &&
+            exact.mappings.first().scope == "documents" && exact.mappings.first().path == "Studio/TitleB",
+            "only the declared nonempty title directory is identified");
 
     touch(obsRoot + "/ObservedAmbiguous/game.exe");
     obsLib.import({inspect(obsRoot + "/ObservedAmbiguous")}, {});
