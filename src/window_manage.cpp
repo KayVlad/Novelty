@@ -46,8 +46,8 @@ void managePath(QLineEdit *field, const QString &name) {
     QObject::connect(field, &QLineEdit::textChanged, field, [field](const QString &text) { field->setToolTip(text); });
 }
 QLabel *manageHeading(const QString &text, QWidget *parent) {
-    auto label = new QLabel(text, parent);
-    label->setStyleSheet("font-weight: 600; color: #bcd2e4;"); return label;
+    auto label = new QLabel(text.toUpper(), parent);
+    label->setProperty("sectionHeading", true); return label;
 }
 QString shortDescription(const QString &description) {
     const auto text = description.simplified();
@@ -72,23 +72,25 @@ void Window::manage() {
     std::function<void()> checkpointForm = [] {};
     QSet<QString> explicitEdits, resetKeys;
     QDialog d(this); d.setObjectName("manageDialog"); d.setWindowTitle("Manage — " + g.name); d.resize(860, 650); d.setMinimumSize(760, 560);
-    auto layout = new QVBoxLayout(&d); auto tabs = new QTabWidget(&d); layout->addWidget(tabs, 1);
+    auto layout = new QVBoxLayout(&d); layout->setContentsMargins(18, 14, 18, 16); layout->setSpacing(12);
+    auto tabs = new QTabWidget(&d); layout->addWidget(tabs, 1);
     tabs->setObjectName("manageTabs");
     auto editingStatus = new QLabel(&d); editingStatus->setObjectName("manageEditingStatus");
     editingStatus->setWordWrap(true); editingStatus->setTextFormat(Qt::PlainText); layout->insertWidget(0, editingStatus);
 
-    auto overview = new QWidget(&d); auto overviewLayout = new QVBoxLayout(overview); overviewLayout->setAlignment(Qt::AlignTop);
-    auto identity = new QHBoxLayout; identity->setSpacing(20);
+    auto overview = new QWidget(&d); auto overviewLayout = new QVBoxLayout(overview);
+    overviewLayout->setContentsMargins(14, 14, 14, 14); overviewLayout->setAlignment(Qt::AlignTop); overviewLayout->setSpacing(12);
+    QVBoxLayout *heroCardBody = nullptr;
+    overviewLayout->addWidget(sectionCard({}, overview, &heroCardBody));
+    auto identity = new QHBoxLayout; identity->setSpacing(18);
     auto overviewCover = new QLabel(overview); overviewCover->setObjectName("manageCover");
-    overviewCover->setFixedSize(132, 186); overviewCover->setAlignment(Qt::AlignTop | Qt::AlignHCenter); identity->addWidget(overviewCover, 0, Qt::AlignTop);
-    auto identityDetails = new QVBoxLayout; identityDetails->setSpacing(12);
+    overviewCover->setFixedSize(132, 186); overviewCover->setAlignment(Qt::AlignCenter); identity->addWidget(overviewCover, 0, Qt::AlignTop);
+    auto identityDetails = new QVBoxLayout; identityDetails->setSpacing(10);
     auto overviewTitle = new QLabel(g.name, overview); overviewTitle->setObjectName("manageTitle");
     overviewTitle->setWordWrap(true); overviewTitle->setTextFormat(Qt::PlainText);
-    overviewTitle->setStyleSheet("font-size: 20px; font-weight: 600;");
     identityDetails->addWidget(overviewTitle, 0, Qt::AlignTop);
-    auto overviewForm = manageForm(); identityDetails->addLayout(overviewForm); identityDetails->addStretch();
-    identity->addLayout(identityDetails, 1); overviewLayout->addLayout(identity);
-    overviewLayout->setSpacing(12);
+    auto overviewForm = manageForm(); overviewForm->setVerticalSpacing(7); identityDetails->addLayout(overviewForm); identityDetails->addStretch();
+    identity->addLayout(identityDetails, 1); heroCardBody->addLayout(identity);
     const auto overviewRow = [&](const QString &label, const QString &value) { return manageDetail(overviewForm, label, value); };
     auto overviewStatus = overviewRow("Status", overviewStatusText(library_->status(g))); overviewStatus->setObjectName("manageStatus");
     QString recipeName = g.recipeId.isEmpty() ? "Legacy/manual" : g.recipeId;
@@ -113,23 +115,43 @@ void Window::manage() {
         allTags->setArrowType(allTags->isChecked() ? Qt::DownArrow : Qt::RightArrow);
     };
     connect(allTags, &QToolButton::toggled, &d, renderTags);
+    auto overviewActions = new QHBoxLayout; overviewActions->setSpacing(8);
     auto editMetadata = new QPushButton("Edit metadata…", overview); editMetadata->setObjectName("editMetadataButton");
-    overviewLayout->addWidget(editMetadata, 0, Qt::AlignLeft);
+    auto openStats = new QPushButton(uiIcon("stats"), "View stats…", overview); openStats->setObjectName("openStatsButton");
+    openStats->setIconSize(QSize(15, 15));
+    connect(openStats, &QPushButton::clicked, &d, [this, id = g.id] { stats(id, false); });
+    overviewActions->addWidget(editMetadata); overviewActions->addWidget(openStats); overviewActions->addStretch();
+    overviewLayout->addLayout(overviewActions);
     overviewLayout->addStretch();
-    auto setupTab = new QWidget(&d); auto setupForm = manageForm(setupTab);
-    auto compatibilityTab = new QWidget(&d); auto compatibilityForm = manageForm(compatibilityTab);
-    auto advancedTab = new QWidget(&d); auto advancedLayout = new QVBoxLayout(advancedTab); advancedLayout->setAlignment(Qt::AlignTop);
-    auto advancedForm = manageForm(); advancedLayout->addLayout(advancedForm);
+
+    auto setupTab = new QWidget(&d);
+    auto setupOuter = new QVBoxLayout(setupTab); setupOuter->setContentsMargins(14, 14, 14, 14); setupOuter->setSpacing(12); setupOuter->setAlignment(Qt::AlignTop);
+    QVBoxLayout *setupCardBody = nullptr;
+    setupOuter->addWidget(sectionCard("Game setup & recipe", setupTab, &setupCardBody));
+    auto setupForm = manageForm(); setupCardBody->addLayout(setupForm);
+
+    auto compatibilityTab = new QWidget(&d);
+    auto compatOuter = new QVBoxLayout(compatibilityTab); compatOuter->setContentsMargins(14, 14, 14, 14); compatOuter->setSpacing(12); compatOuter->setAlignment(Qt::AlignTop);
+    QVBoxLayout *compatCardBody = nullptr;
+    compatOuter->addWidget(sectionCard("Runtime & overrides", compatibilityTab, &compatCardBody));
+    auto compatibilityForm = manageForm(); compatCardBody->addLayout(compatibilityForm);
+
+    auto advancedTab = new QWidget(&d); auto advancedLayout = new QVBoxLayout(advancedTab);
+    advancedLayout->setContentsMargins(14, 14, 14, 14); advancedLayout->setAlignment(Qt::AlignTop); advancedLayout->setSpacing(12);
+    QVBoxLayout *advCardBody = nullptr;
+    advancedLayout->addWidget(sectionCard("Launch parameters", advancedTab, &advCardBody));
+    auto advancedForm = manageForm(); advCardBody->addLayout(advancedForm);
     QMap<QString, QLabel *> originLabels;
     QMap<QString, QToolButton *> resetButtons;
     std::function<void(const QString &)> resetField;
     std::function<void()> updateOrigins;
     bool resettingField = false;
     const auto inheritedRow = [&](const QString &key, QWidget *editor) {
-        auto row = new QWidget(compatibilityTab); auto line = new QHBoxLayout(row); line->setContentsMargins(0, 0, 0, 0);
+        auto row = new QWidget(compatibilityTab); auto line = new QHBoxLayout(row); line->setContentsMargins(0, 0, 0, 0); line->setSpacing(8);
         row->setFocusProxy(editor);
         line->addWidget(editor, 1);
-        auto origin = new QLabel(row); origin->setObjectName(key + "Origin"); origin->setProperty("muted", true);
+        auto origin = new QLabel(row); origin->setObjectName(key + "Origin"); origin->setProperty("originBadge", true);
+        origin->setAlignment(Qt::AlignCenter); origin->setMinimumWidth(62);
         originLabels[key] = origin; line->addWidget(origin);
         auto reset = new QToolButton(row); reset->setText("Reset"); reset->setObjectName("reset_" + key);
         reset->setToolTip("Reset to inherited settings"); resetButtons[key] = reset; line->addWidget(reset);
@@ -137,13 +159,14 @@ void Window::manage() {
         return row;
     };
     auto diagnosticsTab = new QWidget(&d); auto diagnosticsLayout = new QVBoxLayout(diagnosticsTab);
-    diagnosticsLayout->setAlignment(Qt::AlignTop); diagnosticsLayout->setSpacing(10);
+    diagnosticsLayout->setContentsMargins(14, 14, 14, 14); diagnosticsLayout->setAlignment(Qt::AlignTop); diagnosticsLayout->setSpacing(10);
     auto technicalToggle = new QToolButton(diagnosticsTab); technicalToggle->setObjectName("diagnosticDetailsToggle");
     technicalToggle->setText("Technical details"); technicalToggle->setCheckable(true);
     technicalToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); technicalToggle->setArrowType(Qt::RightArrow);
     diagnosticsLayout->addWidget(technicalToggle, 0, Qt::AlignLeft);
-    auto technicalDetails = new QWidget(diagnosticsTab); auto diagnosticsForm = manageForm(technicalDetails);
-    diagnosticsForm->setContentsMargins(0, 0, 0, 0); diagnosticsLayout->addWidget(technicalDetails); technicalDetails->hide();
+    auto technicalDetails = new QFrame(diagnosticsTab); technicalDetails->setProperty("sectionCard", true);
+    auto diagnosticsForm = manageForm(technicalDetails);
+    diagnosticsForm->setContentsMargins(14, 12, 14, 12); diagnosticsLayout->addWidget(technicalDetails); technicalDetails->hide();
     connect(technicalToggle, &QToolButton::toggled, technicalDetails, [=](bool open) {
         technicalDetails->setVisible(open); technicalToggle->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
     });
@@ -190,88 +213,32 @@ void Window::manage() {
             catch (const std::exception &e) { QMessageBox::warning(&d, "Cannot detect files", QString::fromUtf8(e.what())); }
         });
     }
-    auto statisticsScroll = new QScrollArea(&d); statisticsScroll->setWidgetResizable(true); statisticsScroll->setFrameShape(QFrame::NoFrame);
-    auto statisticsTab = new QWidget(statisticsScroll); auto statisticsLayout = new QVBoxLayout(statisticsTab);
-    statisticsLayout->setAlignment(Qt::AlignTop); statisticsLayout->setSpacing(10);
-    auto statisticsForm = manageForm(); statisticsLayout->addLayout(statisticsForm);
-    const auto statisticsRow = [&](const QString &caption, const QString &name) {
-        auto label = new QLabel("—", statisticsTab); label->setObjectName(name); label->setTextFormat(Qt::PlainText);
-        label->setWordWrap(true); label->setTextInteractionFlags(Qt::TextSelectableByMouse); statisticsForm->addRow(caption, label); return label;
-    };
-    auto statisticsTotal = statisticsRow("Playtime", "statisticsTotal");
-    auto statisticsOpened = statisticsRow("Opened time", "statisticsOpened");
-    auto statisticsFirst = statisticsRow("First play", "statisticsFirstPlay");
-    auto statisticsLast = statisticsRow("Last played", "statisticsLastPlayed");
-    auto statisticsCount = statisticsRow("Recorded sessions", "statisticsCount");
-    auto statisticsNotice = new QLabel(statisticsTab); statisticsNotice->setObjectName("statisticsNotice");
-    statisticsNotice->setWordWrap(true); statisticsNotice->setTextFormat(Qt::PlainText); statisticsNotice->setProperty("muted", true);
-    statisticsLayout->addWidget(statisticsNotice);
-    auto chart = new PlaytimeChart(statisticsTab); statisticsLayout->addWidget(chart);
-    auto heatmap = new PlaytimeHeatmap(statisticsTab); statisticsLayout->addWidget(heatmap);
-    auto recentHeading = manageHeading("Recent sessions", statisticsTab); statisticsLayout->addWidget(recentHeading);
-    auto history = new QListWidget(statisticsTab); history->setObjectName("statisticsHistory"); history->setMinimumHeight(100);
-    statisticsLayout->addWidget(history);
-    const auto renderStatistics = [&] {
-        try {
-            const auto stats = readPlaytime(library_->root(), g.id);
-            statisticsTotal->setText(formatTrackedTime(stats.foregroundMs)); statisticsOpened->setText(formatTrackedTime(stats.totalMs));
-            statisticsFirst->setText(stats.firstPlay.isValid() ? stats.firstPlay.toLocalTime().date().toString("dd-MM-yyyy") : "—");
-            statisticsFirst->setToolTip("Earliest recorded session with opened time strictly greater than five minutes.");
-            statisticsCount->setText(QString::number(stats.sessions)); statisticsLast->setText(formatLastPlayed(stats.lastPlayed));
-            QString hint;
-            if (g.backend == "steam") hint = "Tracking is unavailable for Steam shortcuts.";
-            else if (gamescopeSession()) hint = "Foreground tracking is unavailable in Steam Deck Game Mode.";
-            else if (stats.active) hint = stats.focusStatus;
-            if (stats.incompleteForeground) hint += (hint.isEmpty() ? "" : "\n") + QString("Some history has no foreground measurements; its opened time is preserved.");
-            statisticsTotal->setToolTip(hint);
-            const bool hasSessions = stats.sessions > 0;
-            const bool unmeasured = hasSessions && stats.incompleteForeground && stats.foregroundMs == 0;
-            if (unmeasured) statisticsTotal->setText("Unmeasured");
-            statisticsNotice->setText(!hasSessions ? "No recorded sessions." :
-                unmeasured ? "Foreground playtime is unavailable. Opened time is still recorded." :
-                stats.incompleteForeground ? "Some sessions have no foreground measurements. Opened time is preserved." : QString());
-            statisticsNotice->setVisible(!statisticsNotice->text().isEmpty()); statisticsNotice->setToolTip(hint);
-            chart->setVisible(hasSessions && !unmeasured); heatmap->setVisible(hasSessions && !unmeasured);
-            recentHeading->setVisible(hasSessions); history->setVisible(hasSessions);
-            chart->setDays(stats.days); heatmap->setDays(stats.heatmap);
-            QStringList lines;
-            for (const auto &session : stats.recent)
-                lines.append(QLocale().toString(session.started.toLocalTime(), QLocale::ShortFormat) + " · Playtime " +
-                    (session.foregroundRecorded ? formatTrackedTime(session.foregroundMs, true) : "unmeasured") +
-                    " · Opened " + formatTrackedTime(session.durationMs, true) +
-                    (session.state == "completed" ? QString() : " · " + session.state));
-            if (lines.isEmpty()) lines.append("No recorded sessions yet.");
-            QStringList previous; for (int i = 0; i < history->count(); ++i) previous.append(history->item(i)->text());
-            if (previous != lines) { history->clear(); history->addItems(lines); }
-        } catch (const std::exception &error) {
-            statisticsTotal->setText("Unavailable"); statisticsOpened->setText("Unavailable"); statisticsTotal->setToolTip(QString::fromUtf8(error.what()));
-            chart->hide(); heatmap->hide(); recentHeading->hide(); history->hide();
-            statisticsNotice->setText("Activity could not be loaded."); statisticsNotice->setToolTip(QString::fromUtf8(error.what())); statisticsNotice->show();
-        }
-    };
-    renderStatistics(); QTimer statisticsPoll(&d); statisticsPoll.setInterval(1000);
-    connect(&statisticsPoll, &QTimer::timeout, &d, renderStatistics); statisticsPoll.start();
-    statisticsScroll->setWidget(statisticsTab);
+    QTimer managePoll(&d); managePoll.setInterval(1000); managePoll.start();
     auto overviewScroll = manageScroll(overview, &d);
     QDialog metadataDialog(&d); metadataDialog.setObjectName("metadataDialog"); metadataDialog.setWindowTitle("Edit metadata — " + g.name);
     metadataDialog.resize(740, 580); metadataDialog.setMinimumSize(620, 480);
-    auto metadataDialogLayout = new QVBoxLayout(&metadataDialog);
+    auto metadataDialogLayout = new QVBoxLayout(&metadataDialog); metadataDialogLayout->setContentsMargins(18, 16, 18, 16); metadataDialogLayout->setSpacing(12);
     auto metadataScroll = new QScrollArea(&metadataDialog); metadataScroll->setWidgetResizable(true); metadataScroll->setFrameShape(QFrame::NoFrame);
     metadataScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto metadataTab = new QWidget(metadataScroll); auto metadataLayout = new QVBoxLayout(metadataTab);
-    metadataLayout->setAlignment(Qt::AlignTop); metadataLayout->setSpacing(12);
-    metadataLayout->addWidget(manageHeading("VNDB metadata", metadataTab));
-    auto metadataSearchRow = new QHBoxLayout;
+    metadataLayout->setContentsMargins(0, 0, 4, 0); metadataLayout->setAlignment(Qt::AlignTop); metadataLayout->setSpacing(12);
+    QVBoxLayout *metaSearchCardBody = nullptr;
+    metadataLayout->addWidget(sectionCard("Search VNDB", metadataTab, &metaSearchCardBody));
+    auto metadataSearchRow = new QHBoxLayout; metadataSearchRow->setSpacing(8);
     auto metadataQuery = new QLineEdit(g.name, metadataTab); metadataQuery->setObjectName("metadataQuery");
     metadataQuery->setPlaceholderText("Search VNDB by title"); metadataSearchRow->addWidget(metadataQuery, 1);
-    auto metadataSearch = new QPushButton("Search", metadataTab); metadataSearch->setObjectName("metadataSearch"); metadataSearchRow->addWidget(metadataSearch);
-    metadataLayout->addLayout(metadataSearchRow);
+    auto metadataSearch = new QPushButton("Search", metadataTab); metadataSearch->setObjectName("metadataSearch");
+    markPrimary(metadataSearch); metadataSearchRow->addWidget(metadataSearch);
+    metaSearchCardBody->addLayout(metadataSearchRow);
     auto metadataResults = new QListWidget(metadataTab); metadataResults->setObjectName("metadataResults");
-    metadataResults->setMaximumHeight(140); metadataResults->hide(); metadataLayout->addWidget(metadataResults);
+    metadataResults->setMaximumHeight(140); metadataResults->hide(); metaSearchCardBody->addWidget(metadataResults);
     auto linkMetadata = new QPushButton("Link selected title", metadataTab); linkMetadata->setObjectName("metadataLink");
-    linkMetadata->hide(); metadataLayout->addWidget(linkMetadata, 0, Qt::AlignLeft);
-    auto metadataStatus = new QLabel(metadataTab); metadataStatus->setObjectName("metadataStatus");
-    metadataStatus->setWordWrap(true); metadataStatus->setTextFormat(Qt::PlainText); metadataLayout->addWidget(metadataStatus);
+    markPrimary(linkMetadata); linkMetadata->hide(); metaSearchCardBody->addWidget(linkMetadata, 0, Qt::AlignLeft);
+    auto metadataStatus = new QLabel(metadataTab); metadataStatus->setObjectName("metadataStatus"); metadataStatus->setProperty("muted", true);
+    metadataStatus->setWordWrap(true); metadataStatus->setTextFormat(Qt::PlainText); metaSearchCardBody->addWidget(metadataStatus);
+
+    QVBoxLayout *metaDetailCardBody = nullptr;
+    metadataLayout->addWidget(sectionCard("Linked VNDB entry", metadataTab, &metaDetailCardBody));
     auto metadataForm = manageForm();
     auto metadataField = [&](const QString &label, const QString &objectName) {
         auto value = new QLabel(metadataTab); value->setObjectName(objectName); value->setWordWrap(true);
@@ -290,10 +257,11 @@ void Window::manage() {
     auto contentTags = metadataField("Tags", "metadataContentTags");
     auto description = new QPlainTextEdit(metadataTab); description->setObjectName("metadataDescription");
     description->setReadOnly(true); description->setMinimumHeight(100); description->setMaximumHeight(160); metadataForm->addRow("Description", description);
-    metadataLayout->addLayout(metadataForm);
-    auto metadataActions = new QHBoxLayout;
+    metaDetailCardBody->addLayout(metadataForm);
+    auto metadataActions = new QHBoxLayout; metadataActions->setSpacing(8);
     auto refreshMetadata = new QPushButton("Refresh", metadataTab); refreshMetadata->setObjectName("metadataRefresh");
     auto unlinkMetadata = new QPushButton("Unlink", metadataTab); unlinkMetadata->setObjectName("metadataUnlink");
+    markDanger(unlinkMetadata);
     metadataActions->addWidget(refreshMetadata); metadataActions->addWidget(unlinkMetadata); metadataActions->addStretch();
     auto attribution = new QLabel("Metadata from VNDB · Saved immediately · Available offline", &metadataDialog);
     attribution->setWordWrap(true); attribution->setProperty("muted", true);
@@ -569,6 +537,8 @@ void Window::manage() {
             const bool custom = explicitEdits.contains(key) || (!resetKeys.contains(key) && savedOverrides.contains(key)) || g.recipeBase.isEmpty();
             const bool global = key == "runner" ? g.recipeBase.value(key).toString().isEmpty() : !g.recipeBase.contains(key);
             it.value()->setText(custom ? "Custom" : global ? "Global" : "Recipe");
+            it.value()->setProperty("originKind", custom ? "custom" : global ? "global" : "recipe");
+            repolish(it.value());
             it.value()->setToolTip(custom ? "Per-game override" : global ? "Library or system default" : "Applied recipe, including inherited parent values");
             resetButtons[key]->setEnabled(custom && !g.recipeBase.isEmpty());
         }
@@ -607,9 +577,9 @@ void Window::manage() {
     prepare->setEnabled(g.backend == "umu");
     prepare->setToolTip("Set up or repair the game's Windows environment without launching it. Play normally handles setup automatically. Uses saved settings and keeps saves.");
     connect(prepare, &QPushButton::clicked, &d, [this, &d, &ensureSaved] { if (!ensureSaved()) return; d.reject(); launch(true); });
-    auto tools = new QWidget(advancedTab); auto toolsLayout = new QVBoxLayout(tools); toolsLayout->setContentsMargins(0, 0, 0, 0);
-    toolsLayout->addWidget(manageHeading("One-time tools", tools));
-    auto toolsRow = new QHBoxLayout;
+    QVBoxLayout *toolsLayout = nullptr;
+    auto tools = sectionCard("One-time tools", advancedTab, &toolsLayout);
+    auto toolsRow = new QHBoxLayout; toolsRow->setSpacing(8);
     for (const auto &tool : {QString("winecfg"), QString("regedit")}) {
         auto action = new QPushButton(tool == "winecfg" ? "Wine configuration…" : "Registry editor…", &d);
         action->setObjectName(tool + "Button"); action->setEnabled(g.backend == "umu");
@@ -627,12 +597,22 @@ void Window::manage() {
     runExtra->setToolTip("Run a patch or installer using this game's saved Proton settings.");
     toolsLayout->addWidget(manageActions(tools, {debug}));
     connect(runExtra, &QPushButton::clicked, &d, [this, &d, &ensureSaved] { if (ensureSaved()) runExecutable(&d); });
+
     auto savesTab = new QWidget(&d); auto savesLayout = new QVBoxLayout(savesTab);
-    savesLayout->setSpacing(10); savesLayout->setAlignment(Qt::AlignTop);
-    savesLayout->addWidget(manageHeading("Save locations", savesTab));
+    savesLayout->setContentsMargins(14, 14, 14, 14); savesLayout->setSpacing(12); savesLayout->setAlignment(Qt::AlignTop);
+    QVBoxLayout *locCardBody = nullptr;
+    savesLayout->addWidget(sectionCard("Save locations", savesTab, &locCardBody));
+    auto confirmedLabel = new QLabel("Confirmed locations", savesTab); locCardBody->addWidget(confirmedLabel);
+    auto confirmedLocations = new QListWidget(savesTab); confirmedLocations->setObjectName("confirmedSaveLocations");
+    confirmedLocations->setMaximumHeight(100); locCardBody->addWidget(confirmedLocations);
+    auto addLocation = new QPushButton("Add", savesTab); addLocation->setObjectName("addSaveLocation");
+    auto editLocation = new QPushButton("Edit", savesTab); editLocation->setObjectName("editSaveLocation");
+    auto removeLocation = new QPushButton("Remove…", savesTab); removeLocation->setObjectName("removeSaveLocation");
+    markDanger(removeLocation);
+    locCardBody->addWidget(manageActions(savesTab, {addLocation, editLocation, removeLocation}));
     auto discoveryStatus = new QLabel(savesTab); discoveryStatus->setObjectName("saveDiscoveryStatus");
-    discoveryStatus->setWordWrap(true); discoveryStatus->setTextFormat(Qt::PlainText);
-    savesLayout->addWidget(discoveryStatus);
+    discoveryStatus->setProperty("muted", true); discoveryStatus->setWordWrap(true); discoveryStatus->setTextFormat(Qt::PlainText);
+    locCardBody->addWidget(discoveryStatus);
     auto serverLinkLabel = new QLabel("Server game link", savesTab);
     auto serverGameKey = new QLineEdit(savesTab); serverGameKey->setObjectName("serverGameKey");
     serverGameKey->setToolTip("Independent installations can use the same explicit key to share one server save state. P2P installations already share a stable default key.");
@@ -645,39 +625,33 @@ void Window::manage() {
     } catch (const std::exception &) {
         serverLinkLabel->hide(); serverGameKey->hide();
     }
-    savesLayout->addWidget(serverLinkLabel); savesLayout->addWidget(serverGameKey);
+    locCardBody->addWidget(serverLinkLabel); locCardBody->addWidget(serverGameKey);
     QString committedServerLink = serverGameKey->text();
-    auto mappingRow = new QHBoxLayout;
+    auto mappingRow = new QHBoxLayout; mappingRow->setSpacing(8);
     auto mappingPath = new QLineEdit(savesTab); mappingPath->setObjectName("saveLocation");
     mappingPath->setPlaceholderText("Save folder or file, for example UserData");
     mappingPath->setToolTip("Type a path relative to this game, or Browse within its folder or Wine prefix. Save this change with the Manage dialog's Save button.");
     auto browseSave = new QPushButton("Browse…", savesTab);
     mappingRow->addWidget(mappingPath, 1); mappingRow->addWidget(browseSave);
-    savesLayout->addLayout(mappingRow);
+    locCardBody->addLayout(mappingRow);
     auto candidateLabel = new QLabel("Possible save folders", savesTab);
-    savesLayout->addWidget(candidateLabel);
+    locCardBody->addWidget(candidateLabel);
     auto saveCandidates = new QListWidget(savesTab); saveCandidates->setObjectName("saveLocationCandidates");
     saveCandidates->setMaximumHeight(140);
-    savesLayout->addWidget(saveCandidates);
-    auto confirmedLabel = new QLabel("Confirmed locations", savesTab); savesLayout->insertWidget(1, confirmedLabel);
-    auto confirmedLocations = new QListWidget(savesTab); confirmedLocations->setObjectName("confirmedSaveLocations");
-    confirmedLocations->setMaximumHeight(100); savesLayout->insertWidget(2, confirmedLocations);
-    auto addLocation = new QPushButton("Add", savesTab); addLocation->setObjectName("addSaveLocation");
-    auto editLocation = new QPushButton("Edit", savesTab); editLocation->setObjectName("editSaveLocation");
-    auto removeLocation = new QPushButton("Remove…", savesTab); removeLocation->setObjectName("removeSaveLocation");
-    savesLayout->insertWidget(3, manageActions(savesTab, {addLocation, editLocation, removeLocation}));
+    locCardBody->addWidget(saveCandidates);
     QList<SaveMapping> draftMappings;
     bool mappingsEdited = false;
     QJsonArray committedMappings;
     int editingMapping = -1;
     const auto mappingsDirty = [&] { return mappingsEdited || mappingPath->isModified(); };
 
-    savesLayout->addSpacing(6); savesLayout->addWidget(manageHeading("Backup history", savesTab));
+    QVBoxLayout *backupCardBody = nullptr;
+    savesLayout->addWidget(sectionCard("Backup history", savesTab, &backupCardBody));
     auto snapshots = new QListWidget(savesTab); snapshots->setObjectName("saveSnapshots");
-    snapshots->setMinimumHeight(80); snapshots->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
-    savesLayout->addWidget(snapshots, 1);
+    snapshots->setMinimumHeight(96); snapshots->setMaximumHeight(160); snapshots->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    backupCardBody->addWidget(snapshots);
     auto snapshotsEmpty = new QLabel("No backups.", savesTab); snapshotsEmpty->setProperty("muted", true);
-    savesLayout->addWidget(snapshotsEmpty);
+    backupCardBody->addWidget(snapshotsEmpty);
     auto snapshotActions = new QHBoxLayout;
     auto restoreSnapshot = new QPushButton("Restore selected…", savesTab);
     restoreSnapshot->setObjectName("restoreSaveSnapshot");
@@ -687,15 +661,17 @@ void Window::manage() {
     auto resolveServer = new QPushButton("Resolve server saves…", savesTab);
     resolveServer->setObjectName("resolveServerSaves");
     snapshotActions->addWidget(restoreSnapshot); snapshotActions->addStretch();
-    savesLayout->addLayout(snapshotActions);
-    savesLayout->addWidget(manageHeading("Transfers", savesTab));
+    backupCardBody->addLayout(snapshotActions);
+
+    QVBoxLayout *transferCardBody = nullptr;
+    savesLayout->addWidget(sectionCard("Transfers", savesTab, &transferCardBody));
     auto transferActions = new QWidget(savesTab); auto transferLayout = new QGridLayout(transferActions);
-    transferLayout->setContentsMargins(0, 0, 0, 0);
+    transferLayout->setContentsMargins(0, 0, 0, 0); transferLayout->setHorizontalSpacing(8); transferLayout->setVerticalSpacing(8);
     transferLayout->addWidget(syncFromPeer, 0, 0); transferLayout->addWidget(undoPeerTransfer, 0, 1);
     transferLayout->addWidget(resolveServer, 1, 0, 1, 2, Qt::AlignLeft); transferLayout->setColumnStretch(2, 1);
-    savesLayout->addWidget(transferActions);
+    transferCardBody->addWidget(transferActions);
     syncFromPeer->setEnabled(false); undoPeerTransfer->setEnabled(false); resolveServer->hide();
-    auto saveMessage = new QLabel(savesTab); saveMessage->setWordWrap(true); saveMessage->setTextFormat(Qt::PlainText);
+    auto saveMessage = new QLabel(savesTab); saveMessage->setProperty("muted", true); saveMessage->setWordWrap(true); saveMessage->setTextFormat(Qt::PlainText);
     savesLayout->addWidget(saveMessage);
     auto renderSnapshots = [this, snapshots, snapshotsEmpty, restoreSnapshot, id = g.id] {
         snapshots->clear();
@@ -989,7 +965,6 @@ void Window::manage() {
     error->setObjectName("manageError"); errorPanel->setVisible(!error->text().isEmpty());
     tabs->addTab(overviewScroll, "Overview");
     tabs->addTab(manageScroll(setupTab, &d), "Setup");
-    tabs->addTab(statisticsScroll, "Playtime");
     tabs->addTab(savesScroll, "Saves");
     tabs->addTab(manageScroll(compatibilityTab, &d), "Compatibility");
     tabs->addTab(manageScroll(advancedTab, &d), "Advanced");
@@ -1002,16 +977,27 @@ void Window::manage() {
     remove->setEnabled(removalIssue.isEmpty()); remove->setToolTip(removalIssue);
     auto removalNote = new QLabel(removalIssue, &d); removalNote->setWordWrap(true); layout->addWidget(removalNote);
     removalNote->setVisible(!removalIssue.isEmpty());
-    remove->setStyleSheet("QPushButton { color: #edb2b2; border-color: #865459; } QPushButton:hover { background: #4b2934; }"
-        "QPushButton:disabled { color: #77899f; border-color: #2a3b51; } QPushButton:focus { border-color: #71b0e0; }");
+    markDanger(remove);
     setupForm->addRow("", manageActions(setupTab, {runExtra, addToSteam}));
-    layout->addSpacing(4);
+    layout->addSpacing(2);
     bottom->addWidget(remove); bottom->addStretch();
     auto buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &d); bottom->addWidget(buttons); layout->addLayout(bottom);
-    buttons->button(QDialogButtonBox::Save)->setStyleSheet("QPushButton { background: #315f87; border-color: #4c80aa; } QPushButton:hover { background: #3e729e; } QPushButton:disabled { background: #1b2c43; border-color: #2a3b51; } QPushButton:focus { border-color: #71b0e0; }");
-    d.setStyleSheet("QListWidget#saveSnapshots::item { padding: 6px 4px; } QPlainTextEdit#launchLog { font-family: monospace; }"
-        "QLineEdit:disabled, QComboBox:disabled, QPlainTextEdit:disabled { color: #77899f; background: #102036; border-color: #24354a; }"
-        "QLabel:disabled { color: #77899f; }");
+    markPrimary(buttons->button(QDialogButtonBox::Save));
+    d.setStyleSheet(R"(
+        QLabel#manageTitle { font-size: 20px; font-weight: 700; color: #f2f7ff; }
+        QLabel#manageCover { background: #0c1829; border: 1px solid #243b58; border-radius: 7px; padding: 3px; }
+        QLabel#manageDescription { background: #0f1e33; border: 1px solid #203550; border-radius: 7px; padding: 10px 12px; color: #c1d1e4; font-size: 13px; }
+        QLabel#manageTags { background: #14263d; border: 1px solid #243b58; border-radius: 6px; padding: 7px 10px; color: #b9cde2; font-size: 12px; }
+        QLabel#manageEditingStatus { background: #262118; border: 1px solid #59492a; border-left: 3px solid #dfb676; border-radius: 6px; padding: 7px 10px; color: #ebd09d; font-size: 12.5px; }
+        QLabel#effectiveSetup { background: #0c1829; border: 1px solid #1f344f; border-radius: 6px; padding: 8px 10px; color: #c2d4e7; font-size: 12.5px; }
+        QLabel[originBadge="true"] { background: #152840; border: 1px solid #284160; border-radius: 10px; padding: 2px 8px; color: #9db4ce; font-size: 11px; font-weight: 600; }
+        QLabel[originBadge="true"][originKind="custom"] { background: #163351; border-color: #3d77ab; color: #9fd3ff; }
+        QFrame[kpiCard="true"] { background: #0f1e33; border: 1px solid #203550; border-radius: 8px; }
+        QLabel[kpiValue="true"] { font-size: 15px; font-weight: 700; color: #eef5ff; }
+        QListWidget#saveSnapshots::item { padding: 7px 8px; }
+        QPlainTextEdit#launchLog { font-family: monospace; background: #0a1524; border: 1px solid #203550; }
+        QLabel:disabled { color: #6c819a; }
+    )");
     const auto updateBackendControls = [&] {
         const bool proton = backend->currentData() == "umu", steam = backend->currentData() == "steam";
         for (const auto &key : {QString("runner"), QString("winetricks")}) {
@@ -1229,7 +1215,7 @@ void Window::manage() {
         editingStatus->setText(active ? (state == "Running" ? "Game running · inspection only" : "Operation in progress · inspection only") :
             recovery.isEmpty() ? QString() : "Recovery required · " + recovery);
         editingStatus->setVisible(!editable);
-        tabs->widget(1)->setEnabled(editable); tabs->widget(4)->setEnabled(editable); tabs->widget(5)->setEnabled(editable);
+        tabs->widget(1)->setEnabled(editable); tabs->widget(3)->setEnabled(editable); tabs->widget(4)->setEnabled(editable);
         editMetadata->setEnabled(editable); metadataDialog.setEnabled(editable);
         buttons->button(QDialogButtonBox::Save)->setEnabled(editable);
         const auto issue = library_->removalIssue(library_->game(g.id));
@@ -1250,7 +1236,7 @@ void Window::manage() {
     };
     updateEditing(); updateDetails();
     qint64 lastLogSize = -1, lastLogMtime = -1, lastOpMtime = -1;
-    connect(&statisticsPoll, &QTimer::timeout, &d, [&, lastLogSize, lastLogMtime, lastOpMtime]() mutable {
+    connect(&managePoll, &QTimer::timeout, &d, [&, lastLogSize, lastLogMtime, lastOpMtime]() mutable {
         try {
             updateEditing(); updateDetails();
             if (!log->textCursor().hasSelection()) {
@@ -1322,16 +1308,22 @@ void Window::removeGame(const QString &id, QDialog *manageDialog) {
 void Window::relinkGame() {
     const auto g = selected(); if (!library_ || g.id.isEmpty() || model_->remoteGames.contains(g.id)) return;
     QDialog dialog(this); dialog.setObjectName("relinkDialog"); dialog.setWindowTitle("Relink folder — " + g.name); dialog.resize(800, 520);
-    auto layout = new QVBoxLayout(&dialog); auto form = new QFormLayout;
+    auto layout = new QVBoxLayout(&dialog); layout->setContentsMargins(18, 16, 18, 16); layout->setSpacing(12);
+    QVBoxLayout *relinkCardBody = nullptr;
+    layout->addWidget(sectionCard("New game paths", &dialog, &relinkCardBody));
+    auto form = new QFormLayout; form->setHorizontalSpacing(16); form->setVerticalSpacing(11);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     auto folder = new QLineEdit(g.folder, &dialog); folder->setObjectName("relinkFolder");
     auto exe = new QLineEdit(&dialog); exe->setObjectName("relinkExecutable");
     auto cwd = new QLineEdit(&dialog); cwd->setObjectName("relinkWorkingDirectory");
     form->addRow("New game folder", pathField(folder, &dialog, true, "Locate this game's folder"));
     form->addRow("Executable", pathField(exe, &dialog, false, "Choose this game's executable"));
-    form->addRow("Working directory", pathField(cwd, &dialog, true, "Choose working directory")); layout->addLayout(form);
-    auto preview = new QLabel(&dialog); preview->setTextFormat(Qt::PlainText); preview->setWordWrap(true); layout->addWidget(preview, 1);
+    form->addRow("Working directory", pathField(cwd, &dialog, true, "Choose working directory")); relinkCardBody->addLayout(form);
+    auto preview = new QLabel(&dialog); preview->setTextFormat(Qt::PlainText); preview->setWordWrap(true);
+    preview->setStyleSheet("background: #0f1e33; border: 1px solid #203550; border-radius: 7px; padding: 10px 12px; color: #b8cbe0;");
+    layout->addWidget(preview, 1);
     auto buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog); layout->addWidget(buttons);
-    auto apply = buttons->button(QDialogButtonBox::Save); apply->setText("Relink"); apply->setObjectName("applyRelink");
+    auto apply = buttons->button(QDialogButtonBox::Save); apply->setText("Relink"); apply->setObjectName("applyRelink"); markPrimary(apply);
     std::optional<RelinkPlan> plan;
     auto updatePreview = [&](bool resetPaths) {
         try {

@@ -64,4 +64,34 @@ QStringList metadataStrings(const QJsonValue &value) {
     QStringList result; for (const auto &item : value.toArray()) if (!item.toString().isEmpty()) result.append(item.toString());
     return result;
 }
+QFrame *sectionCard(const QString &heading, QWidget *parent, QVBoxLayout **bodyOut) {
+    auto card = new QFrame(parent);
+    card->setProperty("sectionCard", true);
+    auto body = new QVBoxLayout(card);
+    body->setContentsMargins(14, 12, 14, 14);
+    body->setSpacing(10);
+    if (!heading.isEmpty()) {
+        auto title = new QLabel(heading.toUpper(), card);
+        title->setProperty("sectionHeading", true);
+        body->addWidget(title);
+    }
+    if (bodyOut) *bodyOut = body;
+    return card;
+}
+void markPrimary(QAbstractButton *button) {
+    if (!button) return;
+    button->setProperty("primary", true);
+    repolish(button);
+}
+void markDanger(QAbstractButton *button) {
+    if (!button) return;
+    button->setProperty("danger", true);
+    repolish(button);
+}
+void repolish(QWidget *widget) {
+    if (!widget || !widget->style()) return;
+    widget->style()->unpolish(widget);
+    widget->style()->polish(widget);
+    widget->update();
+}
 } // namespace novelty

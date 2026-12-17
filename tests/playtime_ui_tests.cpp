@@ -2,6 +2,7 @@
 #include "playtime.h"
 #include "playtime_chart.h"
 #include <QtWidgets/qtabwidget.h>
+#include <QtWidgets/qcombobox.h>
 #include "app_settings.h"
 #include <QtWidgets/qapplication.h>
 #include <QtWidgets/qlabel.h>
@@ -35,8 +36,8 @@ QString label(Window &window, const char *name) {
 void inspectPlaytime(Window &window, bool empty, bool unmeasured, const QString &name) {
     bool okay = false;
     QTimer::singleShot(0, &window, [&] {
-        auto dialog = window.findChild<QDialog *>("manageDialog"); if (!dialog) return;
-        auto tabs = dialog->findChild<QTabWidget *>("manageTabs"); tabs->setCurrentIndex(2);
+        auto dialog = window.findChild<QDialog *>("statsDialog"); if (!dialog) return;
+        auto tabs = dialog->findChild<QTabWidget *>("statsTabs"); tabs->setCurrentIndex(0);
         const auto chart = dialog->findChild<QWidget *>("playtimeChart");
         const auto heatmap = dialog->findChild<QWidget *>("playtimeHeatmap");
         const auto notice = dialog->findChild<QLabel *>("statisticsNotice");
@@ -44,13 +45,13 @@ void inspectPlaytime(Window &window, bool empty, bool unmeasured, const QString 
         okay = chart && heatmap && notice && total && chart->isVisible() == (!empty && !unmeasured) && heatmap->isVisible() == chart->isVisible() &&
             (empty ? notice->text() == "No recorded sessions." : unmeasured ? total->text() == "Unmeasured" : total->text() != "Unmeasured");
         const auto directory = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
-        if (!directory.isEmpty()) for (const auto size : {QSize(860,650), QSize(760,560)}) {
+        if (!directory.isEmpty()) for (const auto size : {QSize(960,680), QSize(760,560)}) {
             dialog->resize(size); QCoreApplication::processEvents();
             okay &= dialog->grab().save(directory + '/' + name + (size.width() == 760 ? "-small" : "") + ".png");
         }
         dialog->reject();
     });
-    window.manage(); require(okay, "playtime empty/unmeasured/measured presentation incorrect");
+    window.stats(); require(okay, "playtime empty/unmeasured/measured presentation incorrect");
 }
 }
 int main(int argc, char **argv) {
@@ -69,7 +70,7 @@ int main(int argc, char **argv) {
             require(waitFor([&] { return label(window, "gameLastPlayed") == "Never"; }), "new game last played");
             require(label(window, "gameTimePlayed") == "0m" && label(window, "metadataPlaytime") == "12 hours", "actual/expected playtime are distinct");
             require(!window.findChild<QLabel *>("gameTimePlayed")->isVisible(), "unplayed game must hide time played");
-            inspectPlaytime(window, true, false, "manage-c-playtime-empty");
+            inspectPlaytime(window, true, false, "stats-playtime-empty");
             window.launch();
             require(waitFor([&] { return readPlaytime(root, game.id).active; }), "GUI did not start a tracked session");
             require(waitFor([&] { return label(window, "gameLastPlayed") == "Today"; }), "last played does not update live");
@@ -84,24 +85,22 @@ int main(int argc, char **argv) {
             require(!reopened.findChild<QLabel *>("gameTimePlayed")->isVisible(), "opened time alone must not show measured playtime");
             bool inspected = false;
             QTimer::singleShot(0, &reopened, [&] {
-                auto dialog = reopened.findChild<QDialog *>("manageDialog");
+                auto dialog = reopened.findChild<QDialog *>("statsDialog");
                 if (dialog) {
                     const auto count = dialog->findChild<QLabel *>("statisticsCount");
                     const auto history = dialog->findChild<QListWidget *>("statisticsHistory");
-                    const auto tabs = dialog->findChild<QTabWidget *>("manageTabs");
+                    const auto tabs = dialog->findChild<QTabWidget *>("statsTabs");
                     const auto chart = dialog->findChild<QWidget *>("playtimeChart");
                     const auto heatmap = dialog->findChild<QWidget *>("playtimeHeatmap");
-                    bool playtimeTab = false;
-                    for (int i = 0; tabs && i < tabs->count(); ++i) if (tabs->tabText(i) == "Playtime") { tabs->setCurrentIndex(i); playtimeTab = true; }
-                    inspected = playtimeTab && chart && heatmap && count && count->text() == "1" && history && history->count() == 1 && !history->item(0)->text().contains("completed");
-                    const auto preview = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
-                    if (!preview.isEmpty()) { dialog->resize(1000,900); QCoreApplication::processEvents(); dialog->grab().save(preview+"/manage-playtime.png"); }
+                    const auto monthly = dialog->findChild<QWidget *>("monthlyPlaytimeChart");
+                    inspected = tabs && tabs->count() == 2 && tabs->tabText(0) == "Game" && tabs->tabText(1) == "All Games" &&
+                        chart && heatmap && monthly && count && count->text() == "1" && history && history->count() == 1 && !history->item(0)->text().contains("completed");
                     dialog->reject();
                 }
             });
-            reopened.manage(); require(inspected, "Manage statistics/history missing");
+            reopened.stats(); require(inspected, "Stats dialog tabs/history missing");
             const auto stats = readPlaytime(root, game.id);
-            inspectPlaytime(reopened, false, stats.incompleteForeground && stats.foregroundMs == 0, "manage-c-playtime-unmeasured");
+            inspectPlaytime(reopened, false, stats.incompleteForeground && stats.foregroundMs == 0, "stats-playtime-unmeasured");
         }
         // A fully observed zero remains a measured zero; do not confuse it with missing tracking.
         {
@@ -114,7 +113,90 @@ int main(int argc, char **argv) {
         QSqlDatabase::removeDatabase("presentation-fixture");
         {
             Window measured(root, QString::fromLocal8Bit(argv[1])); measured.show();
-            inspectPlaytime(measured, false, false, "manage-c-playtime-measured-zero");
+            inspectPlaytime(measured, false, false, "stats-playtime-measured-zero");
+        }
+        // Multi-game monthly Replay fixture + All Games Stats verification & preview
+        {
+            const auto multiRoot = temp.path() + "/MonthlyGames";
+            file(multiRoot + "/Kugayama Shiori's Death Diary/play.sh", "#!/bin/sh\n");
+            QFile::setPermissions(multiRoot + "/Kugayama Shiori's Death Diary/play.sh", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+            file(multiRoot + "/Dokyusei Bangin Summer/play.sh", "#!/bin/sh\n");
+            QFile::setPermissions(multiRoot + "/Dokyusei Bangin Summer/play.sh", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+            file(multiRoot + "/White Album 2/play.sh", "#!/bin/sh\n");
+            QFile::setPermissions(multiRoot + "/White Album 2/play.sh", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+            Library multiLib(multiRoot);
+            multiLib.import(discover(multiRoot), {});
+            QString gameA, gameB, gameC;
+            for (const auto &g : multiLib.games()) {
+                if (g.name.contains("Dokyusei")) gameA = g.id;
+                else if (g.name.contains("Kugayama")) gameB = g.id;
+                else gameC = g.id;
+            }
+            require(!gameA.isEmpty() && !gameB.isEmpty() && !gameC.isEmpty(), "multi-game stats fixture");
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", "monthly-fixture");
+                db.setDatabaseName(multiRoot + "/.novelty/library.sqlite"); require(db.open(), "open monthly fixture");
+                QSqlQuery q(db);
+                require(q.exec("CREATE TABLE IF NOT EXISTS play_sessions (session_id TEXT PRIMARY KEY, game_id TEXT NOT NULL, started_utc TEXT NOT NULL, elapsed_ms INTEGER NOT NULL, ended_utc TEXT, state TEXT NOT NULL, checkpoint_utc TEXT NOT NULL, start_monotonic_ms INTEGER NOT NULL, boot_id TEXT NOT NULL, owner_pid INTEGER NOT NULL, owner_start_ticks TEXT NOT NULL)"), "create sessions");
+                require(q.exec("CREATE TABLE IF NOT EXISTS play_focus (session_id TEXT PRIMARY KEY, foreground_ms INTEGER NOT NULL, observed_ms INTEGER NOT NULL, status TEXT NOT NULL)"), "create focus");
+                require(q.exec("CREATE TABLE IF NOT EXISTS play_focus_days (session_id TEXT NOT NULL, local_day TEXT NOT NULL, elapsed_ms INTEGER NOT NULL, PRIMARY KEY(session_id,local_day))"), "create focus days");
+                const int yr = QDate::currentDate().year();
+                const auto addDay = [&](const QString &sid, const QString &gid, int month, int day, qint64 ms) {
+                    const QString isoDay = QDate(yr, month, day).toString(Qt::ISODate);
+                    const QString isoUtc = isoDay + "T12:00:00.000Z";
+                    q.prepare("INSERT INTO play_sessions VALUES(?,?,?,?,?,'completed',?,0,'b',1,'1')");
+                    q.addBindValue(sid); q.addBindValue(gid); q.addBindValue(isoUtc); q.addBindValue(ms); q.addBindValue(isoUtc); q.addBindValue(isoUtc);
+                    require(q.exec(), "insert session");
+                    q.prepare("INSERT INTO play_focus VALUES(?,?,?,'ok')");
+                    q.addBindValue(sid); q.addBindValue(ms); q.addBindValue(ms);
+                    require(q.exec(), "insert focus");
+                    q.prepare("INSERT INTO play_focus_days VALUES(?,?,?)");
+                    q.addBindValue(sid); q.addBindValue(isoDay); q.addBindValue(ms);
+                    require(q.exec(), "insert focus day");
+                };
+                addDay("m1", gameA, 6, 12, 5400000);
+                addDay("m2", gameB, 6, 14, 3600000);
+                addDay("m3", gameA, 7, 10, 42000000);
+                addDay("m4", gameB, 7, 18, 4200000);
+                addDay("m5", gameC, 7, 22, 1800000);
+                addDay("m6", gameA, 8, 8, 25000000);
+                addDay("m7", gameB, 8, 16, 2000000);
+                addDay("m8", gameB, 9, 4, 3600000);
+                addDay("m9", gameC, 10, 9, 7200000);
+                addDay("m10", gameC, 11, 12, 9000000);
+                addDay("m11", gameC, 12, 5, 11000000);
+                q.finish(); db.close();
+            }
+            QSqlDatabase::removeDatabase("monthly-fixture");
+
+            const auto all = readAllPlaytime(multiRoot, QDate::currentDate().year());
+            require(all.months.size() == 12 && all.months[6].size() == 3 && all.months[7].size() == 2 && all.yearForegroundMs > 100000000,
+                    "readAllPlaytime monthly aggregation incorrect");
+
+            Window multi(multiRoot, QString::fromLocal8Bit(argv[1])); multi.show();
+            bool verifiedStats = false;
+            QTimer::singleShot(0, &multi, [&] {
+                auto dialog = multi.findChild<QDialog *>("statsDialog");
+                if (!dialog) return;
+                auto tabs = dialog->findChild<QTabWidget *>("statsTabs");
+                auto selector = dialog->findChild<QComboBox *>("statsGameSelector");
+                auto monthly = dynamic_cast<MonthlyPlaytimeChart *>(dialog->findChild<QWidget *>("monthlyPlaytimeChart"));
+                auto topList = dialog->findChild<QListWidget *>("topGamesList");
+                require(tabs && selector && monthly && topList, "stats controls missing");
+                require(selector->count() == 3, "game switcher missing library titles");
+                selector->setCurrentIndex(selector->findData(gameA));
+                QCoreApplication::processEvents();
+                const auto preview = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
+                if (!preview.isEmpty()) dialog->grab().save(preview + "/stats-game-tab.png");
+                tabs->setCurrentIndex(1);
+                monthly->setHoveredMonth(7, 0); // Hover August to show the Steam Replay-style breakdown card
+                QCoreApplication::processEvents();
+                if (!preview.isEmpty()) dialog->grab().save(preview + "/stats-all-games-tab.png");
+                verifiedStats = dialog->findChild<QLabel *>("allStatsTitles")->text() == "3 / 3" && topList->count() == 3;
+                dialog->reject();
+            });
+            multi.stats(gameA, false);
+            require(verifiedStats, "All Games stats tab or game switcher failed");
         }
         {
             PlaytimeChart chart; chart.resize(700,300);
@@ -129,7 +211,7 @@ int main(int argc, char **argv) {
             Window steam(root, QString::fromLocal8Bit(argv[1])); steam.show();
             require(waitFor([&] { return label(steam, "gameLastPlayed") == "Today"; }), "Steam selection lost recorded history");
         }
-        std::puts("PASS: live actual playtime, expected metadata, GUI shutdown/restart, Manage history and Steam availability");
+        std::puts("PASS: live actual playtime, expected metadata, GUI shutdown/restart, Stats dialog (Game + All Games monthly chart) and Steam availability");
         return 0;
     } catch (const std::exception &error) { std::fprintf(stderr, "FAIL: %s\n", error.what()); return 1; }
 }

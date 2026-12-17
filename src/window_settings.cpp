@@ -1,6 +1,7 @@
 #include "hook_session.h"
 #include "window_internal.h"
 #include "library_setup.h"
+#include <QtGui/qfontdatabase.h>
 
 namespace novelty {
 namespace {
@@ -20,30 +21,31 @@ void Window::settings() {
         } else initialSettings = defaultLibrarySettings();
     } catch (const std::exception &error) { message(QString::fromUtf8(error.what())); return; }
     QDialog dialog(this); dialog.setObjectName("settingsDialog"); dialog.setWindowTitle("Settings");
-    dialog.resize(780, 490); dialog.setMinimumSize(700, 420);
+    dialog.resize(780, 520); dialog.setMinimumSize(700, 420);
     dialog.setStyleSheet(R"(
-        QTabWidget#settingsTabs::pane { border: 1px solid #263b55; border-radius: 6px; }
-        QLabel#settingsError { color: #ffadad; }
-        QLabel#settingsLibraryHint { color: #9eafc5; }
-        QLabel[settingsHeading="true"] { color: #9eafc5; font-size: 13px; font-weight: bold; }
-        QPushButton#settingsSave { background: #315f87; border-color: #4c80aa; color: #eef5ff; }
-        QPushButton#settingsSave:hover { background: #3e729e; }
+        QLabel#settingsError { background: #2c1922; border: 1px solid #7d424d; border-left: 3px solid #e99494; border-radius: 6px; padding: 7px 10px; color: #f6b8bc; font-size: 12.5px; }
+        QLabel#settingsLibraryHint { background: #122841; border: 1px solid #274d73; border-left: 3px solid #8dcfff; border-radius: 6px; padding: 7px 10px; color: #bfe4ff; font-size: 12.5px; }
+        QLabel#settingsHookStatus { background: #0c1829; border: 1px solid #213652; border-radius: 6px; padding: 7px 10px; color: #b7cce3; font-size: 12.5px; }
     )");
-    auto layout = new QVBoxLayout(&dialog); layout->setContentsMargins(18, 18, 18, 16); layout->setSpacing(12);
+    auto layout = new QVBoxLayout(&dialog); layout->setContentsMargins(18, 16, 18, 16); layout->setSpacing(12);
     auto tabs = new QTabWidget(&dialog); tabs->setObjectName("settingsTabs"); layout->addWidget(tabs, 1);
     const auto page = [&](const QString &title) {
         auto scroll = new QScrollArea(tabs); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame);
         scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         auto content = new QWidget(scroll); auto column = new QVBoxLayout(content);
-        column->setContentsMargins(16, 18, 16, 16); column->setSpacing(14);
+        column->setContentsMargins(14, 14, 14, 14); column->setSpacing(12);
         scroll->setWidget(content); tabs->addTab(scroll, title); return column;
     };
     const auto form = [](QVBoxLayout *column) {
         auto result = new QFormLayout; result->setFormAlignment(Qt::AlignTop);
-        result->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter); result->setHorizontalSpacing(18); result->setVerticalSpacing(14);
+        result->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter); result->setHorizontalSpacing(16); result->setVerticalSpacing(11);
         result->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow); column->addLayout(result); return result;
     };
-    auto libraryPage = page("Library"); auto libraryForm = form(libraryPage);
+
+    auto libraryPage = page("Library");
+    QVBoxLayout *libraryCardBody = nullptr;
+    libraryPage->addWidget(sectionCard("Library location & defaults", &dialog, &libraryCardBody));
+    auto libraryForm = form(libraryCardBody);
     auto folderField = new QLineEdit(rootPath_, &dialog); folderField->setObjectName("settingsGamesFolder");
     auto folderRow = pathField(folderField, &dialog, true, "Choose your Games folder");
     libraryForm->addRow("Games folder", folderRow);
@@ -56,26 +58,36 @@ void Window::settings() {
     libraryPage->addWidget(libraryHint); libraryPage->addStretch();
 
     auto savesPage = page("Saves && Devices");
+    QVBoxLayout *syncCardBody = nullptr;
+    savesPage->addWidget(sectionCard("Save server sync", &dialog, &syncCardBody));
     auto serverEnabled = new QCheckBox("Automatic save sync", &dialog); serverEnabled->setObjectName("saveServerEnabled");
     serverEnabled->setToolTip("Check the server before Play and upload changed saves after exit. Offline Play remains available.");
-    savesPage->addWidget(serverEnabled);
+    syncCardBody->addWidget(serverEnabled);
     auto serverFields = new QWidget(&dialog); serverFields->setObjectName("saveServerFields");
-    auto serverForm = new QFormLayout(serverFields); serverForm->setContentsMargins(0, 0, 0, 0);
-    serverForm->setHorizontalSpacing(18); serverForm->setVerticalSpacing(14);
+    auto serverForm = new QFormLayout(serverFields); serverForm->setContentsMargins(0, 4, 0, 0);
+    serverForm->setHorizontalSpacing(16); serverForm->setVerticalSpacing(11);
+    serverForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     auto serverUrl = new QLineEdit(&dialog); serverUrl->setObjectName("saveServerUrl"); serverUrl->setPlaceholderText("https://my-save-server.example");
     auto serverToken = new QLineEdit(&dialog); serverToken->setObjectName("saveServerToken"); serverToken->setEchoMode(QLineEdit::Password);
-    serverForm->addRow("Server address", serverUrl); serverForm->addRow("Access token", serverToken); savesPage->addWidget(serverFields);
+    serverForm->addRow("Server address", serverUrl); serverForm->addRow("Access token", serverToken); syncCardBody->addWidget(serverFields);
     connect(serverEnabled, &QCheckBox::toggled, serverFields, &QWidget::setVisible);
+    QVBoxLayout *lanCardBody = nullptr;
+    savesPage->addWidget(sectionCard("Local network devices", &dialog, &lanCardBody));
+    auto lanNote = new QLabel("Pair nearby devices on your LAN to transfer visual novels and saves directly.", &dialog);
+    lanNote->setProperty("muted", true); lanNote->setWordWrap(true); lanCardBody->addWidget(lanNote);
     auto devicesButton = new QPushButton("Devices && pairing…", &dialog); devicesButton->setObjectName("devicesSettings");
-    savesPage->addWidget(devicesButton, 0, Qt::AlignLeft); savesPage->addStretch();
+    lanCardBody->addWidget(devicesButton, 0, Qt::AlignLeft); savesPage->addStretch();
 
-    auto compatibilityPage = page("Compatibility"); auto compatibilityForm = form(compatibilityPage);
+    auto compatibilityPage = page("Compatibility");
+    QVBoxLayout *protonCardBody = nullptr;
+    compatibilityPage->addWidget(sectionCard("Proton & runtime defaults", &dialog, &protonCardBody));
+    auto compatibilityForm = form(protonCardBody);
     auto backend = backendBox(&dialog, {}, false); backend->setObjectName("settingsBackend");
     backend->setItemText(0, "Proton (umu)"); backend->setItemText(1, "Steam");
     backend->setToolTip("Recipes with an explicit backend keep their choice."); compatibilityForm->addRow("Fallback backend", backend);
     auto runner = runnerBox(&dialog, {}, {}); runner->setObjectName("settingsRunner");
     compatibilityForm->addRow("Proton version", runner);
-    auto compatibilityActions = new QHBoxLayout; compatibilityActions->setSpacing(10);
+    auto compatibilityActions = new QHBoxLayout; compatibilityActions->setSpacing(8);
     auto protonManager = new QPushButton("Proton Manager…", &dialog); protonManager->setObjectName("protonManager");
     protonManager->setToolTip("Downloads, registrations and automatic updates apply separately from Settings.");
     auto getUmu = new QPushButton("Get umu…", &dialog); getUmu->setObjectName("getUmuSettings");
@@ -83,32 +95,33 @@ void Window::settings() {
     compatibilityActions->addWidget(protonManager); compatibilityActions->addWidget(getUmu); compatibilityActions->addStretch();
     compatibilityForm->addRow(QString(), compatibilityActions);
 
-    auto hookHeading = new QLabel("Text Hook (LunaHook)", &dialog); hookHeading->setProperty("settingsHeading", true);
-    compatibilityPage->addWidget(hookHeading);
+    QVBoxLayout *hookCardBody = nullptr;
+    compatibilityPage->addWidget(sectionCard("Text Hook (LunaHook)", &dialog, &hookCardBody));
     auto hookStatusLabel = new QLabel("Checking LunaHook status…", &dialog);
     hookStatusLabel->setObjectName("settingsHookStatus"); hookStatusLabel->setTextFormat(Qt::PlainText); hookStatusLabel->setWordWrap(true);
-    compatibilityPage->addWidget(hookStatusLabel);
-    auto hookActions = new QHBoxLayout; hookActions->setSpacing(10);
+    hookCardBody->addWidget(hookStatusLabel);
+    auto hookActions = new QHBoxLayout; hookActions->setSpacing(8);
     auto hookInstallBtn = new QPushButton("Install / Repair", &dialog); hookInstallBtn->setObjectName("settingsHookInstall");
     auto hookUpdateBtn = new QPushButton("Update", &dialog); hookUpdateBtn->setObjectName("settingsHookUpdate");
     auto hookRollbackBtn = new QPushButton("Rollback", &dialog); hookRollbackBtn->setObjectName("settingsHookRollback");
     auto hookRemoveBtn = new QPushButton("Remove", &dialog); hookRemoveBtn->setObjectName("settingsHookRemove");
+    markDanger(hookRemoveBtn);
     for (auto *btn : {hookInstallBtn, hookUpdateBtn, hookRollbackBtn, hookRemoveBtn}) { btn->setEnabled(false); hookActions->addWidget(btn); }
     hookActions->addStretch();
-    compatibilityPage->addLayout(hookActions);
+    hookCardBody->addLayout(hookActions);
 
-    auto hookForm = form(compatibilityPage);
+    auto hookForm = form(hookCardBody);
     auto hookWsEnabled = new QCheckBox("Enable local WebSocket && browser texthooker", &dialog);
     hookWsEnabled->setObjectName("settingsHookWsEnabled");
     auto hookWsPort = new QLineEdit(&dialog); hookWsPort->setObjectName("settingsHookWsPort");
     hookWsPort->setValidator(new QIntValidator(1024, 65535, hookWsPort));
-    hookWsPort->setMaximumWidth(100);
+    hookWsPort->setMaximumWidth(96);
     auto hookAutoCopy = new QCheckBox("Auto-copy selected stream to clipboard", &dialog);
     hookAutoCopy->setObjectName("settingsHookAutoCopy");
     auto hookFlushMs = new QComboBox(&dialog); hookFlushMs->setObjectName("settingsHookFlushMs");
     for (int ms : {0, 50, 100, 150, 200, 300, 500, 1000})
         hookFlushMs->addItem(ms == 0 ? "0 ms (instant)" : QString::number(ms) + " ms", ms);
-    hookFlushMs->setMaximumWidth(150);
+    hookFlushMs->setMaximumWidth(155);
     auto hookDedupe = new QCheckBox("Ignore consecutive duplicate lines", &dialog);
     hookDedupe->setObjectName("settingsHookDedupe");
     auto hookCleanRepeats = new QCheckBox("Remove repeated characters and phrases", &dialog);
@@ -125,19 +138,22 @@ void Window::settings() {
     compatibilityPage->addStretch();
 
     auto advancedPage = page("Advanced");
-    auto launcherHeading = new QLabel("Launchers", &dialog); launcherHeading->setProperty("settingsHeading", true); advancedPage->addWidget(launcherHeading);
-    auto advancedForm = form(advancedPage);
+    QVBoxLayout *launcherCardBody = nullptr;
+    advancedPage->addWidget(sectionCard("Custom launchers", &dialog, &launcherCardBody));
+    auto advancedForm = form(launcherCardBody);
     auto umu = new QLineEdit(&dialog); umu->setObjectName("settingsUmu");
     auto steam = new QLineEdit(&dialog); steam->setObjectName("settingsSteam");
     advancedForm->addRow("umu launcher", pathField(umu, &dialog, false, "Select umu-run"));
     advancedForm->addRow("Steam executable", pathField(steam, &dialog, false, "Select Steam"));
-    auto presetsHeading = new QLabel("Library presets", &dialog); presetsHeading->setProperty("settingsHeading", true); advancedPage->addWidget(presetsHeading);
-    auto presetActions = new QHBoxLayout; presetActions->setSpacing(10);
+
+    QVBoxLayout *presetCardBody = nullptr;
+    advancedPage->addWidget(sectionCard("Library presets", &dialog, &presetCardBody));
+    auto presetActions = new QHBoxLayout; presetActions->setSpacing(8);
     auto exportLibrary = new QPushButton("Export library preset…", &dialog); exportLibrary->setObjectName("exportLibraryPreset");
     exportLibrary->setToolTip("Export saved library defaults. Pending edits are not exported.");
     auto importLibrary = new QPushButton("Import library preset…", &dialog); importLibrary->setObjectName("importLibraryPreset");
     importLibrary->setToolTip("Load a preset into this form. Save Settings to keep it.");
-    presetActions->addWidget(exportLibrary); presetActions->addWidget(importLibrary); presetActions->addStretch(); advancedPage->addLayout(presetActions);
+    presetActions->addWidget(exportLibrary); presetActions->addWidget(importLibrary); presetActions->addStretch(); presetCardBody->addLayout(presetActions);
     auto migrate = new QPushButton("Migrate legacy runtime…", &dialog); migrate->setObjectName("migrateLegacyRuntime");
     migrate->setToolTip("Copy and verify the legacy umu runtime inside Games, keeping the original.");
     advancedPage->addWidget(migrate, 0, Qt::AlignLeft); advancedPage->addStretch();
@@ -145,7 +161,9 @@ void Window::settings() {
     auto error = new QLabel(&dialog); error->setObjectName("settingsError"); error->setTextFormat(Qt::PlainText); error->setWordWrap(true); error->hide(); layout->addWidget(error);
     const auto showError = [&](const QString &text) { error->setText(text); error->show(); };
     auto buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog); buttons->setObjectName("settingsButtons");
-    buttons->button(QDialogButtonBox::Save)->setObjectName("settingsSave"); layout->addWidget(buttons);
+    auto saveBtn = buttons->button(QDialogButtonBox::Save);
+    saveBtn->setObjectName("settingsSave"); markPrimary(saveBtn);
+    layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
     QString selectedRoot = rootPath_;
@@ -540,22 +558,25 @@ void Window::settings() {
 }
 void Window::recipes() {
     if (!library_) return;
-    QDialog dialog(this); dialog.setObjectName("recipesDialog"); dialog.setWindowTitle("Recipes"); dialog.resize(800, 600);
-    auto layout = new QVBoxLayout(&dialog);
+    QDialog dialog(this); dialog.setObjectName("recipesDialog"); dialog.setWindowTitle("Recipes"); dialog.resize(820, 600);
+    auto layout = new QVBoxLayout(&dialog); layout->setContentsMargins(18, 16, 18, 16); layout->setSpacing(12);
     auto note = new QLabel("Settings chooses the default General recipe for newly added games. Import, create or edit standalone recipes here, and apply or export them per game in Manage. Paths are relative to the game folder.", &dialog);
-    note->setWordWrap(true); layout->addWidget(note);
-    auto row = new QHBoxLayout; layout->addLayout(row, 1);
+    note->setProperty("muted", true); note->setWordWrap(true); layout->addWidget(note);
+    auto row = new QHBoxLayout; row->setSpacing(12); layout->addLayout(row, 1);
     auto list = new QListWidget(&dialog); list->setObjectName("recipeList"); list->setMinimumWidth(220); row->addWidget(list, 1);
-    auto right = new QVBoxLayout; row->addLayout(right, 3);
+    auto right = new QVBoxLayout; right->setSpacing(10); row->addLayout(right, 3);
     auto tier = new QComboBox(&dialog); tier->setObjectName("recipeTier");
     tier->addItem("General", "general"); tier->addItem("Games", "games"); right->addWidget(tier);
-    auto editor = new QPlainTextEdit(&dialog); editor->setObjectName("recipeJson"); right->addWidget(editor, 1);
-    auto error = new QLabel(&dialog); error->setTextFormat(Qt::PlainText); error->setWordWrap(true); right->addWidget(error);
-    auto actions = new QHBoxLayout; right->addLayout(actions);
+    auto editor = new QPlainTextEdit(&dialog); editor->setObjectName("recipeJson");
+    editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    right->addWidget(editor, 1);
+    auto error = new QLabel(&dialog); error->setProperty("muted", true); error->setTextFormat(Qt::PlainText); error->setWordWrap(true); right->addWidget(error);
+    auto actions = new QHBoxLayout; actions->setSpacing(8); right->addLayout(actions);
     auto add = new QPushButton("New", &dialog); add->setObjectName("newRecipe"); actions->addWidget(add);
     auto importButton = new QPushButton("Import…", &dialog); importButton->setObjectName("importRecipe"); actions->addWidget(importButton);
-    auto save = new QPushButton("Save", &dialog); save->setObjectName("saveRecipe"); actions->addWidget(save);
-    auto remove = new QPushButton("Delete", &dialog); remove->setObjectName("deleteRecipe"); actions->addWidget(remove);
+    auto save = new QPushButton("Save", &dialog); save->setObjectName("saveRecipe"); markPrimary(save); actions->addWidget(save);
+    auto remove = new QPushButton("Delete", &dialog); remove->setObjectName("deleteRecipe"); markDanger(remove); actions->addWidget(remove);
+    actions->addStretch();
     auto close = new QPushButton("Close", &dialog); actions->addWidget(close);
     QString currentId, currentTier;
     const auto root = library_->root();

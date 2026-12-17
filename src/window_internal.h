@@ -41,6 +41,7 @@
 #include <QtWidgets/qdialogbuttonbox.h>
 #include <QtWidgets/qfiledialog.h>
 #include <QtWidgets/qformlayout.h>
+#include <QtWidgets/qframe.h>
 #include <QtWidgets/qgridlayout.h>
 #include <QtWidgets/qheaderview.h>
 #include <QtWidgets/qlabel.h>
@@ -101,4 +102,8 @@ QString runnerChoice(const QComboBox *box);
 void setRunnerChoice(QComboBox *box, const QString &value);
 QString askPresetId(QWidget *parent, const QString &title, const QString &suggested, const QString &caption = "Preset ID");
 QStringList metadataStrings(const QJsonValue &value);
+QFrame *sectionCard(const QString &heading, QWidget *parent, QVBoxLayout **bodyOut = nullptr);
+void markPrimary(QAbstractButton *button);
+void markDanger(QAbstractButton *button);
+void repolish(QWidget *widget);
 } // namespace novelty

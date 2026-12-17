@@ -21,6 +21,7 @@
 #include <QtWidgets/qboxlayout.h>
 #include <QtWidgets/qcheckbox.h>
 #include <QtWidgets/qcombobox.h>
+#include <QtWidgets/qframe.h>
 #include <QtWidgets/qlabel.h>
 #include <QtWidgets/qlistwidget.h>
 #include <QtWidgets/qplaintextedit.h>
@@ -50,71 +51,79 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
       wsServer_(std::make_unique<TextWebSocketServer>(this)), flushTimer_(new QTimer(this)) {
     setObjectName("hookInspector");
     setWindowTitle("Game text — " + title);
-    resize(880, 560);
-    setMinimumSize(640, 400);
+    resize(900, 580);
+    setMinimumSize(660, 420);
     setAttribute(Qt::WA_DeleteOnClose);
 
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(14, 12, 14, 12);
-    layout->setSpacing(8);
+    layout->setContentsMargins(16, 14, 16, 14);
+    layout->setSpacing(10);
 
-    auto *header = new QHBoxLayout;
+    auto *headerBar = new QFrame(this);
+    headerBar->setProperty("sectionCard", true);
+    auto *header = new QHBoxLayout(headerBar);
+    header->setContentsMargins(12, 9, 12, 9);
     header->setSpacing(8);
-    status_ = new QLabel("Waiting for the game…", this);
+    status_ = new QLabel("Waiting for the game…", headerBar);
     status_->setObjectName("hookStatus");
     status_->setTextFormat(Qt::PlainText);
     status_->setWordWrap(true);
     header->addWidget(status_, 1);
 
-    wsStatus_ = new QLabel(this);
+    wsStatus_ = new QLabel(headerBar);
     wsStatus_->setObjectName("hookWsStatus");
     wsStatus_->setTextFormat(Qt::PlainText);
-    wsStatus_->setStyleSheet("background: #21344d; color: #b7c8dc; border-radius: 4px; padding: 3px 8px; font-size: 12px;");
+    wsStatus_->setStyleSheet("background: #142840; border: 1px solid #294669; color: #b7d0ea; border-radius: 10px; padding: 3px 10px; font-size: 12px; font-weight: 600;");
     header->addWidget(wsStatus_);
 
-    openBrowserBtn_ = new QPushButton("Open texthooker", this);
+    openBrowserBtn_ = new QPushButton("Open texthooker", headerBar);
     openBrowserBtn_->setObjectName("hookOpenBrowser");
+    openBrowserBtn_->setProperty("primary", true);
     openBrowserBtn_->setToolTip("Open the built-in Yomitan-ready texthooker page in your browser.");
     header->addWidget(openBrowserBtn_);
 
-    copyWsBtn_ = new QPushButton("Copy WS URL", this);
+    copyWsBtn_ = new QPushButton("Copy WS URL", headerBar);
     copyWsBtn_->setObjectName("hookCopyWsUrl");
     copyWsBtn_->setToolTip("Copy the local WebSocket URL for texthooker-ui, exSTATic, or other readers.");
     header->addWidget(copyWsBtn_);
-    layout->addLayout(header);
+    layout->addWidget(headerBar);
 
-    auto *controls = new QHBoxLayout;
+    auto *controlsBar = new QFrame(this);
+    controlsBar->setProperty("sectionCard", true);
+    auto *controls = new QHBoxLayout(controlsBar);
+    controls->setContentsMargins(12, 8, 12, 8);
     controls->setSpacing(10);
-    autoCopyBox_ = new QCheckBox("Auto-copy", this);
+    autoCopyBox_ = new QCheckBox("Auto-copy", controlsBar);
     autoCopyBox_->setObjectName("hookAutoCopy");
     autoCopyBox_->setToolTip("Automatically copy each finalized line from the selected stream to the clipboard.");
-    wsBox_ = new QCheckBox("WebSocket", this);
+    wsBox_ = new QCheckBox("WebSocket", controlsBar);
     wsBox_->setObjectName("hookWsToggle");
     wsBox_->setToolTip("Broadcast finalized lines on the local WebSocket server.");
-    pauseBox_ = new QCheckBox("Pause", this);
+    pauseBox_ = new QCheckBox("Pause", controlsBar);
     pauseBox_->setObjectName("hookPause");
     pauseBox_->setToolTip("Temporarily stop sending hooked text to history, clipboard, and WebSocket.");
-    dedupeBox_ = new QCheckBox("Dedupe", this);
+    dedupeBox_ = new QCheckBox("Dedupe", controlsBar);
     dedupeBox_->setObjectName("hookDedupe");
     dedupeBox_->setToolTip("Ignore consecutive identical lines.");
-    cleanRepeatsBox_ = new QCheckBox("Clean repeats", this);
+    cleanRepeatsBox_ = new QCheckBox("Clean repeats", controlsBar);
     cleanRepeatsBox_->setObjectName("hookCleanRepeats");
     cleanRepeatsBox_->setToolTip("Remove repeated characters (e.g. ここんんににちちはは) and duplicated phrases.");
-    onTopBox_ = new QCheckBox("On top", this);
+    onTopBox_ = new QCheckBox("On top", controlsBar);
     onTopBox_->setObjectName("hookOnTop");
     onTopBox_->setToolTip("Keep this inspector above other windows.");
 
-    auto *flushLabel = new QLabel("Flush:", this);
-    flushBox_ = new QComboBox(this);
+    auto *flushLabel = new QLabel("Flush:", controlsBar);
+    flushLabel->setProperty("muted", true);
+    flushBox_ = new QComboBox(controlsBar);
     flushBox_->setObjectName("hookFlushMs");
     for (int ms : {0, 50, 100, 150, 200, 300, 500, 1000})
         flushBox_->addItem(ms == 0 ? "0 ms (instant)" : QString::number(ms) + " ms", ms);
     flushBox_->setToolTip("Wait briefly to combine character-by-character or chunked hooks before emitting a line. Choose 0 ms for immediate output.");
 
-    auto *fontDown = new QPushButton("A−", this);
+    auto *fontDown = new QPushButton("A−", controlsBar);
     fontDown->setObjectName("hookFontSmaller");
     fontDown->setFixedWidth(36);
-    auto *fontUp = new QPushButton("A+", this);
+    auto *fontUp = new QPushButton("A+", controlsBar);
     fontUp->setObjectName("hookFontLarger");
     fontUp->setFixedWidth(36);
 
@@ -129,17 +138,20 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     controls->addWidget(onTopBox_);
     controls->addWidget(fontDown);
     controls->addWidget(fontUp);
-    layout->addLayout(controls);
+    layout->addWidget(controlsBar);
 
     auto *columns = new QHBoxLayout;
     columns->setSpacing(12);
 
-    auto *left = new QWidget(this);
+    auto *left = new QFrame(this);
+    left->setProperty("sectionCard", true);
     auto *leftLayout = new QVBoxLayout(left);
-    leftLayout->setContentsMargins(0, 0, 0, 0);
-    leftLayout->setSpacing(6);
+    leftLayout->setContentsMargins(12, 10, 12, 12);
+    leftLayout->setSpacing(8);
     auto *streamHeader = new QHBoxLayout;
-    streamHeader->addWidget(new QLabel("Text streams", left));
+    auto *streamsHeading = new QLabel("TEXT STREAMS", left);
+    streamsHeading->setProperty("sectionHeading", true);
+    streamHeader->addWidget(streamsHeading);
     streamHeader->addStretch();
     hideEmptyBox_ = new QCheckBox("Hide empty", left);
     hideEmptyBox_->setObjectName("hookHideEmpty");
@@ -155,35 +167,51 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     auto *right = new QWidget(this);
     auto *rightLayout = new QVBoxLayout(right);
     rightLayout->setContentsMargins(0, 0, 0, 0);
-    rightLayout->setSpacing(6);
+    rightLayout->setSpacing(10);
 
+    auto *latestCard = new QFrame(right);
+    latestCard->setProperty("sectionCard", true);
+    auto *latestCardLayout = new QVBoxLayout(latestCard);
+    latestCardLayout->setContentsMargins(12, 10, 12, 12);
+    latestCardLayout->setSpacing(8);
     auto *latestHeader = new QHBoxLayout;
-    latestHeader->addWidget(new QLabel("Selected stream", right));
+    auto *latestHeading = new QLabel("SELECTED STREAM", latestCard);
+    latestHeading->setProperty("sectionHeading", true);
+    latestHeader->addWidget(latestHeading);
     latestHeader->addStretch();
-    auto *copyLatest = new QPushButton("Copy", right);
+    auto *copyLatest = new QPushButton("Copy", latestCard);
     copyLatest->setObjectName("hookCopyLatest");
     latestHeader->addWidget(copyLatest);
-    rightLayout->addLayout(latestHeader);
+    latestCardLayout->addLayout(latestHeader);
 
-    latest_ = new QPlainTextEdit(right);
+    latest_ = new QPlainTextEdit(latestCard);
     latest_->setReadOnly(true);
     latest_->setObjectName("hookLatest");
     latest_->setPlaceholderText("Select a text stream.");
     latest_->setMaximumHeight(130);
-    rightLayout->addWidget(latest_);
+    latestCardLayout->addWidget(latest_);
+    rightLayout->addWidget(latestCard);
 
+    auto *historyCard = new QFrame(right);
+    historyCard->setProperty("sectionCard", true);
+    auto *historyCardLayout = new QVBoxLayout(historyCard);
+    historyCardLayout->setContentsMargins(12, 10, 12, 12);
+    historyCardLayout->setSpacing(8);
     auto *historyHeader = new QHBoxLayout;
-    historyHeader->addWidget(new QLabel("Recent text", right));
+    auto *historyHeading = new QLabel("RECENT TEXT", historyCard);
+    historyHeading->setProperty("sectionHeading", true);
+    historyHeader->addWidget(historyHeading);
     historyHeader->addStretch();
-    auto *clearHistory = new QPushButton("Clear", right);
+    auto *clearHistory = new QPushButton("Clear", historyCard);
     clearHistory->setObjectName("hookClearHistory");
     historyHeader->addWidget(clearHistory);
-    rightLayout->addLayout(historyHeader);
+    historyCardLayout->addLayout(historyHeader);
 
-    history_ = new QPlainTextEdit(right);
+    history_ = new QPlainTextEdit(historyCard);
     history_->setReadOnly(true);
     history_->setObjectName("hookHistory");
-    rightLayout->addWidget(history_, 1);
+    historyCardLayout->addWidget(history_, 1);
+    rightLayout->addWidget(historyCard, 1);
 
     columns->addWidget(left, 1);
     columns->addWidget(right, 2);

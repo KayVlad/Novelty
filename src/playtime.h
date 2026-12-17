@@ -26,9 +26,31 @@ struct PlaytimeStats {
     bool active = false;
     QList<PlaySession> recent;
 };
+struct GamePlaytimeSummary {
+    QString gameId;
+    qint64 foregroundMs = 0, totalMs = 0, sessions = 0;
+    QDateTime lastPlayed;
+};
+struct MonthlyGameSlice {
+    QString gameId;
+    qint64 foregroundMs = 0;
+};
+struct AllGamesPlaytimeStats {
+    qint64 totalMs = 0, foregroundMs = 0, sessions = 0;
+    qint64 yearForegroundMs = 0;
+    int year = 0;
+    int activeDays = 0;
+    int yearActiveDays = 0;
+    bool incompleteForeground = false;
+    QList<int> availableYears;
+    QList<PlaytimeDay> days, heatmap;
+    QList<QList<MonthlyGameSlice>> months; // 12 entries: index 0 = Jan .. 11 = Dec
+    QList<GamePlaytimeSummary> perGame;
+};
 // Own short-lived SQLite connections: these never use Library's inherited connection.
 void recoverPlaytime(const QString &libraryRoot, const QString &gameId = {});
 PlaytimeStats readPlaytime(const QString &libraryRoot, const QString &gameId, int recentLimit = 8, QDate today = QDate::currentDate());
+AllGamesPlaytimeStats readAllPlaytime(const QString &libraryRoot, int year = 0, QDate today = QDate::currentDate());
 QString formatTrackedTime(qint64 milliseconds, bool seconds = false);
 QString formatLastPlayed(const QDateTime &);
 

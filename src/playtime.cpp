@@ -183,6 +183,107 @@ PlaytimeStats readPlaytime(const QString &root, const QString &id, int recentLim
     if (!database.db.commit()) fail(database.db.lastError().text());
     return result;
 }
+AllGamesPlaytimeStats readAllPlaytime(const QString &root, int year, QDate today) {
+    recoverPlaytime(root);
+    Database database(root, false);
+    AllGamesPlaytimeStats result;
+    result.year = year > 0 ? year : today.year();
+    result.months.resize(12);
+    for (int i = 29; i >= 0; --i) result.days.append({today.addDays(-i), 0, 0});
+    for (int i = 364; i >= 0; --i) result.heatmap.append({today.addDays(-i), 0, 0});
+    QSet<int> years{today.year(), result.year};
+    if (!database.hasTable()) {
+        result.availableYears = years.values();
+        std::sort(result.availableYears.begin(), result.availableYears.end(), std::greater<int>());
+        return result;
+    }
+    if (!database.db.transaction()) fail(database.db.lastError().text());
+    const bool hasFocus = database.hasTable("play_focus");
+    const auto boot = currentBoot(); const auto now = monotonicMs();
+    QHash<QString, GamePlaytimeSummary> summaries;
+    QSqlQuery query(database.db);
+    query.prepare("SELECT s.game_id,s.state,s.started_utc,s.elapsed_ms,"
+                  "s.start_monotonic_ms,s.boot_id,s.owner_pid,s.owner_start_ticks," +
+                  (hasFocus ? QString("f.foreground_ms,f.observed_ms FROM play_sessions s LEFT JOIN play_focus f ON f.session_id=s.session_id") :
+                              QString("NULL,NULL FROM play_sessions s")));
+    execute(query);
+    while (query.next()) {
+        const auto gameId = query.value(0).toString();
+        const auto state = query.value(1).toString();
+        const auto started = QDateTime::fromString(query.value(2).toString(), Qt::ISODateWithMs);
+        qint64 durationMs = query.value(3).toLongLong();
+        if (durationMs < 0) fail("Invalid recorded playtime duration.");
+        if (state == "active" && ownerState(query.value(5).toString(), query.value(6).toLongLong(),
+                                            query.value(7).toString(), boot) == Owner::Live) {
+            durationMs = std::max(durationMs, now - query.value(4).toLongLong());
+        }
+        const bool fgRecorded = !query.value(8).isNull();
+        const qint64 fgMs = fgRecorded ? query.value(8).toLongLong() : 0;
+        if (fgMs < 0 || fgMs > durationMs) fail("Invalid foreground playtime duration.");
+        if (!fgRecorded || query.value(9).toLongLong() < durationMs) result.incompleteForeground = true;
+        result.totalMs += durationMs;
+        result.foregroundMs += fgMs;
+        ++result.sessions;
+        auto &summary = summaries[gameId];
+        if (summary.gameId.isEmpty()) summary.gameId = gameId;
+        summary.totalMs += durationMs;
+        summary.foregroundMs += fgMs;
+        ++summary.sessions;
+        if (started.isValid() && (!summary.lastPlayed.isValid() || started > summary.lastPlayed)) summary.lastPlayed = started;
+        if (started.isValid()) years.insert(started.toLocalTime().date().year());
+    }
+    query.finish();
+    if (database.hasTable("play_focus_days")) {
+        query.prepare("SELECT s.game_id,d.local_day,SUM(d.elapsed_ms) FROM play_focus_days d "
+                      "JOIN play_sessions s ON s.session_id=d.session_id GROUP BY s.game_id,d.local_day ORDER BY d.local_day");
+        execute(query);
+        QMap<QDate, qint64> dailyTotals;
+        QHash<QString, qint64> monthByGame[12];
+        QSet<QDate> yearDays;
+        while (query.next()) {
+            const auto gameId = query.value(0).toString();
+            const auto day = QDate::fromString(query.value(1).toString(), Qt::ISODate);
+            const qint64 ms = query.value(2).toLongLong();
+            if (!day.isValid() || ms <= 0) continue;
+            years.insert(day.year());
+            dailyTotals[day] += ms;
+            if (day.year() == result.year) {
+                monthByGame[day.month() - 1][gameId] += ms;
+                result.yearForegroundMs += ms;
+                yearDays.insert(day);
+            }
+        }
+        result.activeDays = dailyTotals.size();
+        result.yearActiveDays = yearDays.size();
+        for (auto &day : result.heatmap) day.foregroundMs = dailyTotals.value(day.day);
+        qint64 cumulative = 0;
+        auto entry = dailyTotals.cbegin();
+        for (auto &day : result.days) {
+            while (entry != dailyTotals.cend() && entry.key() <= day.day) { cumulative += entry.value(); ++entry; }
+            day.foregroundMs = dailyTotals.value(day.day); day.cumulativeMs = cumulative;
+        }
+        for (int m = 0; m < 12; ++m) {
+            for (auto it = monthByGame[m].cbegin(); it != monthByGame[m].cend(); ++it) {
+                result.months[m].append({it.key(), it.value()});
+            }
+            std::sort(result.months[m].begin(), result.months[m].end(), [](const MonthlyGameSlice &a, const MonthlyGameSlice &b) {
+                if (a.foregroundMs != b.foregroundMs) return a.foregroundMs > b.foregroundMs;
+                return a.gameId < b.gameId;
+            });
+        }
+    }
+    query.finish();
+    if (!database.db.commit()) fail(database.db.lastError().text());
+    result.perGame = summaries.values();
+    std::sort(result.perGame.begin(), result.perGame.end(), [](const GamePlaytimeSummary &a, const GamePlaytimeSummary &b) {
+        if (a.foregroundMs != b.foregroundMs) return a.foregroundMs > b.foregroundMs;
+        if (a.totalMs != b.totalMs) return a.totalMs > b.totalMs;
+        return a.gameId < b.gameId;
+    });
+    result.availableYears = years.values();
+    std::sort(result.availableYears.begin(), result.availableYears.end(), std::greater<int>());
+    return result;
+}
 PlaytimeSession::PlaytimeSession(QString root, QString game, QFile &log)
     : root_(std::move(root)), game_(std::move(game)), log_(log) {}
 PlaytimeSession::~PlaytimeSession() = default;

@@ -1,10 +1,15 @@
 #include "presentation.h"
+#include "app_settings.h"
 #include <QtGui/qpainter.h>
 #include <QtGui/qevent.h>
 #include <QtGui/qpainterpath.h>
 #include <QtGui/qimagereader.h>
 #include <QtCore/qcache.h>
+#include <QtCore/qdir.h>
+#include <QtCore/qfileinfo.h>
+#include <QtCore/qsavefile.h>
 #include <QtWidgets/qstyle.h>
+#include <QtWidgets/qstyleoption.h>
 #include <QtWidgets/qscrollbar.h>
 #include <algorithm>
 
@@ -14,6 +19,30 @@ constexpr int cardWidth = 220;
 constexpr int cardInset = 10;
 int cardHeight(int width) { return qRound((width - cardInset) * 4.0 / 3.0) + cardInset; }
 QCache<QString, QImage> &coverCache() { static QCache<QString, QImage> cache(32 * 1024); return cache; }
+
+QImage renderAsset(const QString &name) {
+    QImage img(28, 28, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing);
+    if (name == "check" || name == "check-disabled") {
+        QPainterPath check;
+        check.moveTo(6.5, 14.5);
+        check.lineTo(12.0, 20.0);
+        check.lineTo(21.5, 8.5);
+        p.setPen(QPen(name == "check" ? QColor("#f4f9ff") : QColor("#7b90a8"), 3.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawPath(check);
+    } else if (name == "chevron-down" || name == "chevron-down-disabled") {
+        QPainterPath arrow;
+        arrow.moveTo(7.0, 10.5);
+        arrow.lineTo(14.0, 17.8);
+        arrow.lineTo(21.0, 10.5);
+        p.setPen(QPen(name == "chevron-down" ? QColor("#9eb5cf") : QColor("#5d738d"), 2.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawPath(arrow);
+    }
+    return img;
+}
+
 void drawCover(QPainter &p, const QRectF &r, const QString &name, const QImage &image = {}, bool remote = false) {
     if (r.width() <= 0 || r.height() <= 0) return;
     p.save(); p.setClipRect(r, Qt::IntersectClip);
@@ -31,27 +60,69 @@ void drawCover(QPainter &p, const QRectF &r, const QString &name, const QImage &
         p.setRenderHint(QPainter::SmoothPixmapTransform);
         p.drawImage(r, image, source);
     } else {
+        const auto hue = 200 + qHash(name) % 36;
         QLinearGradient gradient(r.topLeft(), r.bottomRight());
-        const auto hue = 195 + qHash(name) % 45;
-        gradient.setColorAt(0, QColor::fromHsl(hue, remote ? 0 : 100, 48));
-        gradient.setColorAt(1, QColor::fromHsl(hue, remote ? 0 : 80, 25));
+        gradient.setColorAt(0.0, QColor::fromHsl(hue, remote ? 0 : 92, 42));
+        gradient.setColorAt(0.55, QColor::fromHsl(hue, remote ? 0 : 82, 28));
+        gradient.setColorAt(1.0, QColor::fromHsl(hue, remote ? 0 : 74, 18));
         p.fillRect(r, gradient);
-        p.setPen(QPen(QColor(150, 205, 230, 24), 1));
-        for (int i = -2; i < 7; ++i) p.drawLine(QPointF(r.left() + i * 65, r.bottom()), QPointF(r.left() + i * 65 + r.height(), r.top()));
-        const QPointF center = r.center();
-        p.setPen(QPen(QColor(160, 209, 235, 60), 1.5));
-        p.setBrush(QColor(15, 33, 53, 70));
-        p.drawRoundedRect(QRectF(center.x() - 30, center.y() - 34, 60, 68), 5, 5);
-        p.setFont(QFont("", 25, QFont::Light)); p.setPen(QColor(190, 220, 238, 160));
-        p.drawText(QRectF(center.x() - 30, center.y() - 34, 60, 68), Qt::AlignCenter, name.isEmpty() ? "N" : name.left(1).toUpper());
+
+        QRadialGradient glow(QPointF(r.left() + r.width() * 0.5, r.top() + r.height() * 0.34), r.width() * 0.72);
+        glow.setColorAt(0.0, QColor::fromHsl(hue, remote ? 0 : 120, 62, 58));
+        glow.setColorAt(1.0, QColor(10, 20, 35, 0));
+        p.fillRect(r, glow);
+
+        // Subtle archival book-cover grid lines
+        p.setPen(QPen(QColor(168, 208, 236, 18), 1));
+        for (int i = -1; i < 6; ++i)
+            p.drawLine(QPointF(r.left() + i * 56, r.bottom()), QPointF(r.left() + i * 56 + r.height() * 0.65, r.top()));
+
+        // Thin archival inset border inside the cover art
+        const QRectF frame = r.adjusted(10, 10, -10, -10);
+        p.setPen(QPen(QColor(170, 212, 240, 28), 1));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(frame, 4, 4);
+
+        // Centered monogram plate positioned slightly above center to leave room for the card title
+        const QPointF plateCenter(r.center().x(), r.top() + r.height() * 0.42);
+        const QRectF plate(plateCenter.x() - 31, plateCenter.y() - 34, 62, 68);
+        p.setPen(QPen(QColor(156, 206, 238, 72), 1.2));
+        p.setBrush(QColor(11, 24, 41, 108));
+        p.drawRoundedRect(plate, 7, 7);
+        p.setPen(QPen(QColor(156, 206, 238, 30), 1));
+        p.drawLine(QPointF(plate.left() + 10, plate.bottom() - 10), QPointF(plate.right() - 10, plate.bottom() - 10));
+
+        QFont monogram = p.font();
+        monogram.setPixelSize(26);
+        monogram.setWeight(QFont::DemiBold);
+        p.setFont(monogram);
+        p.setPen(QColor(206, 229, 246, 185));
+        p.drawText(plate.adjusted(0, -4, 0, -4), Qt::AlignCenter, name.isEmpty() ? "N" : name.left(1).toUpper());
     }
     p.restore();
 }
-void textLine(QPainter &p, const QRect &r, const QString &text, const QColor &color, bool bold = false, int pixels = 14) {
-    QFont font = p.font(); font.setPixelSize(pixels); font.setBold(bold); p.setFont(font); p.setPen(color);
+
+void textLine(QPainter &p, const QRect &r, const QString &text, const QColor &color, QFont::Weight weight = QFont::Normal, int pixels = 14) {
+    QFont font = p.font(); font.setPixelSize(pixels); font.setWeight(weight); p.setFont(font); p.setPen(color);
     p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(text, Qt::ElideRight, r.width()));
 }
+} // namespace
+
+QString uiAssetPath(const QString &name) {
+    QString dir = appDataDirectory() + "/cache/ui-v1";
+    if (!QDir().mkpath(dir)) dir = QDir::tempPath() + "/novelty-ui-v1";
+    QDir().mkpath(dir);
+    const QString path = dir + '/' + name + ".png";
+    if (!QFileInfo::exists(path)) {
+        const QImage img = renderAsset(name);
+        if (!img.isNull()) {
+            QSaveFile out(path);
+            if (out.open(QIODevice::WriteOnly) && img.save(&out, "PNG")) out.commit();
+        }
+    }
+    return path;
 }
+
 QImage cachedCover(const QString &path) {
     if (path.isEmpty()) return {};
     if (auto image = coverCache().object(path)) return *image;
@@ -61,6 +132,7 @@ QImage cachedCover(const QString &path) {
     return image;
 }
 void invalidateCover(const QString &path) { coverCache().remove(path); }
+
 QColor statusColor(const QString &status, bool setupPending) {
     if (setupPending) return QColor("#8dcfff");
     if (status == "Ready" || status == "Running") return QColor("#83ce9c");
@@ -68,20 +140,75 @@ QColor statusColor(const QString &status, bool setupPending) {
     if (status.contains("attention", Qt::CaseInsensitive) || status.contains("rename", Qt::CaseInsensitive)) return QColor("#dfb676");
     return QColor("#91a3b8");
 }
+
 QIcon uiIcon(const QString &name) {
     QPixmap pix(24, 24); pix.fill(Qt::transparent); QPainter p(&pix); p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(QColor("#d2ddec"), 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    if (name == "plus") { p.drawLine(12, 5, 12, 19); p.drawLine(5, 12, 19, 12); }
-    else if (name == "grid") for (int y : {5, 14}) for (int x : {5, 14}) p.drawRoundedRect(QRectF(x, y, 5, 5), 1, 1);
-    else if (name == "list") for (int y : {6, 12, 18}) { p.drawPoint(5, y); p.drawLine(10, y, 20, y); }
-    else if (name == "search") { p.drawEllipse(QRectF(4, 4, 11, 11)); p.drawLine(14, 14, 20, 20); }
-    else if (name == "play") { p.setBrush(QColor("#d2ddec")); p.setPen(Qt::NoPen); QPainterPath path; path.moveTo(8, 5); path.lineTo(19, 12); path.lineTo(8, 19); path.closeSubpath(); p.drawPath(path); }
-    else if (name == "trash") { p.setPen(QPen(QColor("#e99494"), 1.7)); p.drawLine(5, 6, 19, 6); p.drawLine(9, 3, 15, 3); p.drawRect(QRectF(7, 7, 10, 14)); p.drawLine(10, 10, 10, 17); p.drawLine(14, 10, 14, 17); }
-    else if (name == "rescan") { p.drawArc(QRectF(4, 4, 16, 16), 35 * 16, 280 * 16); p.drawLine(19, 4, 20, 10); p.drawLine(20, 10, 14, 9); }
-    else if (name == "gear") { p.drawEllipse(QRectF(6, 6, 12, 12)); p.drawEllipse(QRectF(10, 10, 4, 4)); for (int a = 0; a < 360; a += 45) { p.save(); p.translate(12, 12); p.rotate(a); p.drawLine(0, -7, 0, -10); p.restore(); } }
-    else if (name == "manage") { for (int x : {6, 12, 18}) p.drawLine(x, 4, x, 20); p.setBrush(QColor("#14263b")); p.drawEllipse(QPointF(6, 9), 2, 2); p.drawEllipse(QPointF(12, 15), 2, 2); p.drawEllipse(QPointF(18, 8), 2, 2); }
+    const QColor ink("#dce6f3");
+    p.setPen(QPen(ink, 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    if (name == "plus") {
+        p.drawLine(QPointF(12, 5.5), QPointF(12, 18.5));
+        p.drawLine(QPointF(5.5, 12), QPointF(18.5, 12));
+    } else if (name == "grid") {
+        for (qreal y : {5.0, 13.5}) for (qreal x : {5.0, 13.5}) p.drawRoundedRect(QRectF(x, y, 5.5, 5.5), 1.4, 1.4);
+    } else if (name == "list") {
+        for (qreal y : {6.5, 12.0, 17.5}) {
+            p.drawEllipse(QPointF(5.2, y), 0.9, 0.9);
+            p.drawLine(QPointF(9.5, y), QPointF(19.5, y));
+        }
+    } else if (name == "search") {
+        p.drawEllipse(QRectF(4.5, 4.5, 11.0, 11.0));
+        p.drawLine(QPointF(14.2, 14.2), QPointF(19.5, 19.5));
+    } else if (name == "play") {
+        p.setBrush(ink); p.setPen(Qt::NoPen);
+        QPainterPath path; path.moveTo(7.5, 5.0); path.lineTo(19.0, 12.0); path.lineTo(7.5, 19.0); path.closeSubpath();
+        p.drawPath(path);
+    } else if (name == "trash") {
+        p.setPen(QPen(QColor("#e99494"), 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawLine(QPointF(5.5, 6.5), QPointF(18.5, 6.5));
+        p.drawLine(QPointF(9.5, 3.8), QPointF(14.5, 3.8));
+        p.drawRoundedRect(QRectF(7.2, 6.8, 9.6, 13.2), 1.5, 1.5);
+        p.drawLine(QPointF(10.3, 10.2), QPointF(10.3, 16.8));
+        p.drawLine(QPointF(13.7, 10.2), QPointF(13.7, 16.8));
+    } else if (name == "rescan") {
+        p.drawArc(QRectF(4.5, 4.5, 15.0, 15.0), 38 * 16, 275 * 16);
+        p.drawLine(QPointF(18.8, 4.8), QPointF(19.6, 10.0));
+        p.drawLine(QPointF(19.6, 10.0), QPointF(14.4, 9.3));
+    } else if (name == "gear") {
+        p.drawEllipse(QRectF(6.5, 6.5, 11.0, 11.0));
+        p.drawEllipse(QRectF(10.0, 10.0, 4.0, 4.0));
+        for (int a = 0; a < 360; a += 45) {
+            p.save(); p.translate(12, 12); p.rotate(a);
+            p.drawLine(QPointF(0, -6.8), QPointF(0, -9.8));
+            p.restore();
+        }
+    } else if (name == "manage") {
+        for (qreal x : {6.5, 12.0, 17.5}) p.drawLine(QPointF(x, 4.5), QPointF(x, 19.5));
+        p.setBrush(QColor("#14263b"));
+        p.drawEllipse(QPointF(6.5, 9.2), 2.1, 2.1);
+        p.drawEllipse(QPointF(12.0, 15.0), 2.1, 2.1);
+        p.drawEllipse(QPointF(17.5, 8.2), 2.1, 2.1);
+    } else if (name == "more") {
+        p.setBrush(ink); p.setPen(Qt::NoPen);
+        for (qreal x : {6.5, 12.0, 17.5}) p.drawEllipse(QPointF(x, 12.0), 1.6, 1.6);
+    } else if (name == "hook") {
+        p.drawRoundedRect(QRectF(4.5, 5.5, 15.0, 11.0), 2.5, 2.5);
+        p.drawLine(QPointF(8.0, 9.5), QPointF(16.0, 9.5));
+        p.drawLine(QPointF(8.0, 13.0), QPointF(13.2, 13.0));
+        p.drawLine(QPointF(9.0, 16.5), QPointF(7.0, 19.5));
+    } else if (name == "folder") {
+        QPainterPath path;
+        path.moveTo(4.0, 7.2); path.lineTo(9.2, 7.2); path.lineTo(11.0, 9.2);
+        path.lineTo(20.0, 9.2); path.lineTo(20.0, 18.2); path.lineTo(4.0, 18.2); path.closeSubpath();
+        p.drawPath(path);
+    } else if (name == "stats") {
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(QRectF(4.5, 13.0, 3.6, 6.2), 1.0, 1.0);
+        p.drawRoundedRect(QRectF(10.2, 8.8, 3.6, 10.4), 1.0, 1.0);
+        p.drawRoundedRect(QRectF(15.9, 5.0, 3.6, 14.2), 1.0, 1.0);
+    }
     return QIcon(pix);
 }
+
 Cover::Cover(QWidget *parent) : QWidget(parent) { setFixedHeight(200); setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); }
 void Cover::updateCoverHeight() {
     const auto &image = metadata_.cover;
@@ -97,37 +224,197 @@ void Cover::paintEvent(QPaintEvent *) {
     QPainterPath clip; clip.addRoundedRect(rect(), 8, 8); p.setClipPath(clip);
     if (metadata_.cover.isNull()) drawCover(p, rect(), name_, {}, metadata_.remote);
     else p.drawImage(rect(), metadata_.cover);
+    p.setClipping(false);
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(QColor(122, 174, 219, 44), 1.0));
+    p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0);
 }
+
 QSize CardDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &) const {
     if (const auto view = qobject_cast<const QListView *>(option.widget)) return view->gridSize();
     return QSize(cardWidth, cardHeight(cardWidth));
 }
+
 void CardDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o, const QModelIndex &i) const {
     auto &p = *painter; p.save(); p.setRenderHint(QPainter::Antialiasing);
     const auto r = o.rect.adjusted(5, 5, -5, -5);
     const bool selected = o.state & QStyle::State_Selected;
-    p.setBrush(QColor("#15263b")); p.setPen(QPen(selected ? QColor("#62a4dc") : QColor("#2a3d55"), selected ? 2 : 1));
+    const bool hovered = o.state & QStyle::State_MouseOver;
+
+    if (selected) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(98, 164, 220, 32));
+        p.drawRoundedRect(r.adjusted(-2, -2, 2, 2), 10, 10);
+    }
+
+    p.setBrush(QColor("#112136"));
+    p.setPen(Qt::NoPen);
     p.drawRoundedRect(r, 8, 8);
-    p.save(); QPainterPath clip; clip.addRoundedRect(r.adjusted(1, 1, -1, -1), 7, 7); p.setClipPath(clip);
+
+    p.save();
+    QPainterPath clip;
+    clip.addRoundedRect(QRectF(r).adjusted(1.0, 1.0, -1.0, -1.0), 7.2, 7.2);
+    p.setClipPath(clip);
+
     const auto cover = i.data(CoverRole);
     const bool remote = i.data(RemoteRole).toBool();
     auto image = cover.canConvert<QImage>() ? cover.value<QImage>() : cachedCover(cover.toString());
     if (remote && !image.isNull()) image = image.convertToFormat(QImage::Format_Grayscale8);
     drawCover(p, r, i.data().toString(), image, remote);
+
+    // Subtle luminous top sheen on hover/selection
+    if (hovered || selected) {
+        QLinearGradient sheen(r.topLeft(), QPointF(r.left(), r.top() + r.height() * 0.28));
+        sheen.setColorAt(0.0, QColor(140, 198, 245, selected ? 28 : 18));
+        sheen.setColorAt(1.0, QColor(140, 198, 245, 0));
+        p.fillRect(r, sheen);
+    }
+
+    // Cleaner bottom scrim keeping the upper cover artwork vivid and unobstructed
     QLinearGradient fade(r.topLeft(), r.bottomLeft());
-    fade.setColorAt(0, QColor(5, 15, 29, 0)); fade.setColorAt(0.4, QColor(5, 15, 29, 0));
-    fade.setColorAt(0.7, QColor(5, 15, 29, 205)); fade.setColorAt(1, QColor(5, 15, 29, 250)); p.fillRect(r, fade); p.restore();
-    textLine(p, QRect(r.left() + 12, r.bottom() - 65, r.width() - 24, 28), i.data().toString(), QColor("#f0f4fa"), true, 17);
-    textLine(p, QRect(r.left() + 12, r.bottom() - 38, r.width() - 48, 22), remote ? i.data(StatusRole).toString() : i.data(EngineRole).toString(), QColor("#a7b9cf"), false, 12);
-    p.setPen(Qt::NoPen); p.setBrush(statusColor(i.data(StatusRole).toString(), i.data(SetupPendingRole).toBool()));
-    p.drawEllipse(QPointF(r.right() - 18, r.bottom() - 27), 4, 4);
+    fade.setColorAt(0.0, QColor(7, 16, 30, 0));
+    fade.setColorAt(0.52, QColor(7, 16, 30, 0));
+    fade.setColorAt(0.73, QColor(7, 16, 30, 196));
+    fade.setColorAt(0.88, QColor(8, 18, 33, 242));
+    fade.setColorAt(1.0, QColor(9, 20, 36, 252));
+    p.fillRect(r, fade);
+
+    // Subtle hairline separating cover art from title band
+    p.setPen(QPen(QColor(138, 184, 224, selected ? 42 : 20), 1));
+    p.drawLine(QPointF(r.left() + 12, r.bottom() - 68), QPointF(r.right() - 12, r.bottom() - 68));
+
+    // Top-right LAN badge for remote peer games (clear of pixel (100, 40) checked by tests)
+    if (remote) {
+        const QRectF badge(r.right() - 46, r.top() + 9, 36, 19);
+        p.setPen(QPen(QColor(146, 184, 218, 95), 1));
+        p.setBrush(QColor(10, 22, 38, 205));
+        p.drawRoundedRect(badge, 9.5, 9.5);
+        QFont badgeFont = p.font(); badgeFont.setPixelSize(10); badgeFont.setWeight(QFont::DemiBold);
+        p.setFont(badgeFont); p.setPen(QColor("#cfe2f5"));
+        p.drawText(badge, Qt::AlignCenter, "LAN");
+    }
+    p.restore();
+
+    // Card outline
+    p.setBrush(Qt::NoBrush);
+    if (selected) p.setPen(QPen(QColor("#62a4dc"), 2.0));
+    else if (hovered) p.setPen(QPen(QColor("#4e7fae"), 1.3));
+    else p.setPen(QPen(QColor("#243954"), 1.0));
+    p.drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0);
+
+    // Title + engine/remote subtitle
+    textLine(p, QRect(r.left() + 12, r.bottom() - 63, r.width() - 24, 26), i.data().toString(), QColor("#f2f7fd"), QFont::DemiBold, 15);
+    textLine(p, QRect(r.left() + 12, r.bottom() - 37, r.width() - 46, 20),
+             remote ? i.data(StatusRole).toString() : i.data(EngineRole).toString(), QColor("#9cb3cc"), QFont::Normal, 12);
+
+    // Status indicator dot centered at (r.right() - 18, r.bottom() - 27) with exact statusColor fill
+    const QColor dotColor = statusColor(i.data(StatusRole).toString(), i.data(SetupPendingRole).toBool());
+    const QPointF dotCenter(r.right() - 18, r.bottom() - 27);
+    QColor halo = dotColor; halo.setAlpha(48);
+    p.setPen(Qt::NoPen);
+    p.setBrush(halo);
+    p.drawEllipse(dotCenter, 7.0, 7.0);
+    p.setBrush(dotColor);
+    p.drawEllipse(dotCenter, 4.0, 4.0);
     p.restore();
 }
+
+QSize LibraryRowDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const {
+    QSize base = QStyledItemDelegate::sizeHint(option, index);
+    const QString text = index.data(Qt::DisplayRole).toString();
+    QFont f = option.font;
+    f.setPixelSize(index.column() == 1 ? 12 : index.column() == 2 ? 13 : 14);
+    f.setWeight(QFont::Medium);
+    const int textW = QFontMetrics(f).horizontalAdvance(text);
+    if (index.column() == 1) return QSize(std::max(base.width(), textW + 38), 46);
+    if (index.column() == 2) return QSize(std::max(base.width(), textW + 46), 46);
+    return QSize(base.width(), 46);
+}
+
+void LibraryRowDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const {
+    auto &p = *painter;
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+
+    const bool selected = option.state & QStyle::State_Selected;
+    const bool hovered = option.state & QStyle::State_MouseOver;
+    const QRect r = option.rect;
+
+    QColor bg = (index.row() % 2 == 0) ? QColor("#0f1e33") : QColor("#12233a");
+    if (hovered) bg = QColor("#182d47");
+    if (selected) bg = QColor("#1d3c5e");
+    p.fillRect(r, bg);
+
+    // Crisp bottom row divider
+    p.setPen(QPen(QColor("#1a2f4a"), 1));
+    p.drawLine(r.bottomLeft(), r.bottomRight());
+
+    // VNDB left accent bar on selected row
+    if (selected && index.column() == 0) {
+        p.fillRect(QRect(r.left(), r.top() + 3, 3, r.height() - 6), QColor("#62a4dc"));
+    }
+
+    const QString text = index.data(Qt::DisplayRole).toString();
+    const bool remote = index.data(RemoteRole).toBool();
+
+    if (index.column() == 0) {
+        QFont f = option.font;
+        f.setPixelSize(14);
+        f.setWeight(selected ? QFont::DemiBold : QFont::Medium);
+        p.setFont(f);
+        p.setPen(selected ? QColor("#f2f7ff") : QColor("#dce6f3"));
+        const int rightReserve = remote ? 54 : 12;
+        const QRect textRect = r.adjusted(14, 0, -rightReserve, 0);
+        p.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(text, Qt::ElideRight, textRect.width()));
+        if (remote) {
+            const QRectF badge(r.right() - 46, r.center().y() - 9, 36, 18);
+            p.setPen(QPen(QColor("#385578"), 1));
+            p.setBrush(QColor("#13253c"));
+            p.drawRoundedRect(badge, 9, 9);
+            QFont bf = option.font; bf.setPixelSize(10); bf.setWeight(QFont::DemiBold);
+            p.setFont(bf); p.setPen(QColor("#b6cce3"));
+            p.drawText(badge, Qt::AlignCenter, "LAN");
+        }
+    } else if (index.column() == 1) {
+        QFont f = option.font;
+        f.setPixelSize(12);
+        f.setWeight(QFont::Medium);
+        p.setFont(f);
+        const int textW = p.fontMetrics().horizontalAdvance(text);
+        const QRectF pill(r.left() + 8, r.center().y() - 11, std::min<qreal>(r.width() - 16, textW + 18), 22);
+        p.setPen(QPen(selected ? QColor("#3d658f") : QColor("#253c59"), 1));
+        p.setBrush(selected ? QColor("#23476d") : QColor("#162942"));
+        p.drawRoundedRect(pill, 5, 5);
+        p.setPen(selected ? QColor("#d6e7f8") : QColor("#9db4ce"));
+        p.drawText(pill.adjusted(8, 0, -8, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                   p.fontMetrics().elidedText(text, Qt::ElideRight, int(pill.width()) - 16));
+    } else {
+        const QColor dotColor = statusColor(index.data(StatusRole).toString(), index.data(SetupPendingRole).toBool());
+        const QPointF dotCenter(r.left() + 14, r.center().y());
+        QColor halo = dotColor; halo.setAlpha(45);
+        p.setPen(Qt::NoPen);
+        p.setBrush(halo);
+        p.drawEllipse(dotCenter, 6.0, 6.0);
+        p.setBrush(dotColor);
+        p.drawEllipse(dotCenter, 3.5, 3.5);
+
+        QFont f = option.font;
+        f.setPixelSize(13);
+        f.setWeight(QFont::Medium);
+        p.setFont(f);
+        p.setPen(dotColor);
+        const QRect textRect = r.adjusted(26, 0, -12, 0);
+        p.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(text, Qt::ElideRight, textRect.width()));
+    }
+    p.restore();
+}
+
 GameGrid::GameGrid(QWidget *parent) : QListView(parent) {
     setObjectName("gameGrid"); setViewMode(QListView::IconMode); setResizeMode(QListView::Adjust);
     setMovement(QListView::Static); setWrapping(true); setUniformItemSizes(true); setSpacing(0);
     setSelectionMode(QAbstractItemView::SingleSelection); setEditTriggers(QAbstractItemView::NoEditTriggers);
     setVerticalScrollMode(QAbstractItemView::ScrollPerPixel); setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setMouseTracking(true); viewport()->setMouseTracking(true);
     setItemDelegate(new CardDelegate(this)); setGridSize(QSize(cardWidth, cardHeight(cardWidth)));
 }
 void GameGrid::resizeEvent(QResizeEvent *event) {

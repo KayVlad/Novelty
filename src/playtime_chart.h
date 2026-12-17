@@ -1,6 +1,10 @@
 #pragma once
 #include "playtime.h"
+#include <QtGui/qcolor.h>
+#include <QtGui/qimage.h>
 #include <QtWidgets/qwidget.h>
+#include <functional>
+
 namespace novelty {
 class PlaytimeChart final : public QWidget {
 public:
@@ -14,6 +18,7 @@ protected:
 private:
     QList<PlaytimeDay> days_;
 };
+
 class PlaytimeHeatmap final : public QWidget {
 public:
     explicit PlaytimeHeatmap(QWidget *parent = nullptr);
@@ -24,5 +29,46 @@ protected:
 private:
     QList<PlaytimeDay> days_;
     QRectF cellRect(QDate day) const;
+};
+
+struct MonthlySliceDisplay {
+    QString gameId;
+    QString title;
+    qint64 ms = 0;
+    QColor color;
+    QImage cover;
+};
+
+struct MonthlyBarDisplay {
+    int month = 1; // 1..12
+    qint64 totalMs = 0;
+    QList<MonthlySliceDisplay> slices;
+};
+
+class MonthlyPlaytimeChart final : public QWidget {
+public:
+    explicit MonthlyPlaytimeChart(QWidget *parent = nullptr);
+    void setYearData(int year, qint64 yearTotalMs, const QList<MonthlyBarDisplay> &months);
+    void setHoveredMonth(int monthIndex, int sliceIndex = 0);
+    int hoveredMonth() const { return hoveredMonth_; }
+    std::function<void(const QString &gameId)> onGameSelected;
+protected:
+    void paintEvent(QPaintEvent *) override;
+    void mouseMoveEvent(QMouseEvent *) override;
+    void mousePressEvent(QMouseEvent *) override;
+    void leaveEvent(QEvent *) override;
+private:
+    struct SegmentHit {
+        QRectF rect;
+        int sliceIndex = 0;
+    };
+    QRectF plotArea() const;
+    double maxPercent() const;
+    QList<SegmentHit> monthSegments(int monthIndex, const QRectF &plot, double maxPct) const;
+    int year_ = QDate::currentDate().year();
+    qint64 yearTotalMs_ = 0;
+    QList<MonthlyBarDisplay> months_;
+    int hoveredMonth_ = -1;
+    int hoveredSlice_ = 0;
 };
 }

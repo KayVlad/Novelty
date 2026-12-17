@@ -22,17 +22,23 @@ void Window::devices() {
     if (!library_ || !rootAvailable()) { message("Choose an available Games folder first."); return; }
     try { ensureDeviceIdentity(*library_); }
     catch (const std::exception &e) { message(QString::fromUtf8(e.what())); return; }
-    QDialog dialog(this); dialog.setObjectName("devicesDialog"); dialog.setWindowTitle("Devices"); dialog.resize(560, 420);
-    auto layout = new QVBoxLayout(&dialog);
+    QDialog dialog(this); dialog.setObjectName("devicesDialog"); dialog.setWindowTitle("Devices"); dialog.resize(580, 440);
+    auto layout = new QVBoxLayout(&dialog); layout->setContentsMargins(18, 16, 18, 16); layout->setSpacing(12);
+    QVBoxLayout *thisDeviceBody = nullptr;
+    layout->addWidget(sectionCard("This device", &dialog, &thisDeviceBody));
     auto own = new QLabel("This device: " + QSysInfo::machineHostName(), &dialog);
     own->setToolTip(ensureDeviceIdentity(*library_).fingerprint);
-    own->setWordWrap(true); own->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(own);
+    own->setWordWrap(true); own->setTextInteractionFlags(Qt::TextSelectableByMouse); thisDeviceBody->addWidget(own);
     auto syncAddress = new QLabel(saveListener_ ?
         "Game transfers and save sync use port " + QString::number(saveListener_->serverPort()) :
         lanListenIssue_, &dialog);
+    syncAddress->setProperty("muted", true);
     syncAddress->setWordWrap(true); syncAddress->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    layout->addWidget(syncAddress);
-    auto list = new QListWidget(&dialog); list->setObjectName("trustedDevices"); layout->addWidget(list, 1);
+    thisDeviceBody->addWidget(syncAddress);
+
+    QVBoxLayout *trustedBody = nullptr;
+    layout->addWidget(sectionCard("Trusted devices", &dialog, &trustedBody), 1);
+    auto list = new QListWidget(&dialog); list->setObjectName("trustedDevices"); trustedBody->addWidget(list, 1);
     auto render = [&] {
         list->clear();
         for (const auto &peer : trustedPeers(*library_)) {
@@ -43,10 +49,10 @@ void Window::devices() {
         }
     };
     try { render(); } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); return; }
-    auto actions = new QHBoxLayout;
-    auto pairButton = new QPushButton("Pair device…", &dialog);
-    auto revokeButton = new QPushButton("Revoke selected", &dialog); revokeButton->setEnabled(false);
-    actions->addWidget(pairButton); actions->addWidget(revokeButton); actions->addStretch(); layout->addLayout(actions);
+    auto actions = new QHBoxLayout; actions->setSpacing(8);
+    auto pairButton = new QPushButton("Pair device…", &dialog); markPrimary(pairButton);
+    auto revokeButton = new QPushButton("Revoke selected", &dialog); markDanger(revokeButton); revokeButton->setEnabled(false);
+    actions->addWidget(pairButton); actions->addWidget(revokeButton); actions->addStretch(); trustedBody->addLayout(actions);
     connect(list, &QListWidget::itemSelectionChanged, &dialog,
             [=] { revokeButton->setEnabled(list->currentItem() != nullptr); });
     connect(revokeButton, &QPushButton::clicked, &dialog, [&, this] {
@@ -55,8 +61,8 @@ void Window::devices() {
         catch (const std::exception &e) { QMessageBox::warning(&dialog, "Cannot revoke device", QString::fromUtf8(e.what())); }
     });
     connect(pairButton, &QPushButton::clicked, &dialog, [&, this] {
-        QDialog pair(&dialog); pair.setObjectName("pairDeviceDialog"); pair.setWindowTitle("Pair a LAN device"); pair.resize(550, 370);
-        auto column = new QVBoxLayout(&pair);
+        QDialog pair(&dialog); pair.setObjectName("pairDeviceDialog"); pair.setWindowTitle("Pair a LAN device"); pair.resize(560, 410);
+        auto column = new QVBoxLayout(&pair); column->setContentsMargins(18, 16, 18, 16); column->setSpacing(10);
         LanListener listener(*library_, true, &pair);
         if (!listener.listen(QHostAddress::AnyIPv4, 0)) {
             QMessageBox::warning(&pair, "Cannot pair", "Cannot listen for LAN peers: " + listener.errorString()); return;
@@ -144,7 +150,7 @@ void Window::devices() {
         auto checkedCode = new QCheckBox("I checked the matching code on my other device", &pair);
         column->addWidget(checkedCode); checkedCode->hide();
         auto approve = new QPushButton("Pair", &pair); approve->setObjectName("approvePairing");
-        approve->setEnabled(false); column->addWidget(approve);
+        markPrimary(approve); approve->setEnabled(false); column->addWidget(approve);
         auto state = new QLabel(&pair); state->setTextFormat(Qt::PlainText); state->setWordWrap(true); column->addWidget(state);
         column->addStretch();
         LanConnection *active = nullptr;

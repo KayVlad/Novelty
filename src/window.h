@@ -18,6 +18,7 @@
 class QTableView;
 class QLabel;
 class QPushButton;
+class QToolButton;
 class QLineEdit;
 class QStackedWidget;
 class QDialog;
@@ -69,6 +70,7 @@ public:
     void chooseRoot();
     void firstRunSetup();
     void manage();
+    void stats(const QString &gameId = {}, bool allGames = false);
     void relinkGame();
     void settings();
     void recipes();
@@ -121,12 +123,14 @@ private:
     GameGrid *grid_;
     QStackedWidget *views_;
     Cover *cover_;
-    QWidget *playedTimeRow_;
+    QWidget *playedTimeRow_, *developerRow_, *vndbRow_, *detailActionBar_;
     QLabel *status_, *setupState_, *syncState_, *description_, *playtimeValue_, *tags_;
-    QLabel *timePlayed_, *lastPlayed_;
-    QLabel *rootLabel_, *title_, *originalTitle_, *detail_, *notice_;
-    QPushButton *scanButton_;
-    QAction *listHook_, *listPlay_, *listManage_, *listInstall_, *listForceClose_, *listOpenDirectory_, *listOpenPrefix_;
+    QLabel *timePlayed_, *lastPlayed_, *detailDeveloper_, *detailVndbLink_;
+    QLabel *rootLabel_, *title_, *originalTitle_, *detail_, *notice_, *libraryCount_;
+    QLabel *synopsisHeading_, *tagsHeading_;
+    QPushButton *scanButton_, *detailPrimaryAction_, *detailManageAction_;
+    QToolButton *detailMoreAction_;
+    QAction *listHook_, *listPlay_, *listManage_, *listStats_, *listInstall_, *listForceClose_, *listOpenDirectory_, *listOpenPrefix_;
     QLineEdit *search_;
     QFileSystemWatcher watcher_;
     QTimer scanDelay_, scanPoll_, launchPoll_, syncTimer_, playtimeTimer_;

@@ -22,6 +22,7 @@ enum GameRole { EngineRole = Qt::UserRole + 1, StatusRole, LaunchableRole, Manag
 QImage cachedCover(const QString &path);
 void invalidateCover(const QString &path);
 QIcon uiIcon(const QString &name);
+QString uiAssetPath(const QString &name);
 QColor statusColor(const QString &status, bool setupPending = false);
 class Cover : public QWidget {
 public:
@@ -38,6 +39,12 @@ private:
 class CardDelegate : public QStyledItemDelegate {
 public:
     explicit CardDelegate(QObject *parent) : QStyledItemDelegate(parent) {}
+    void paint(QPainter *, const QStyleOptionViewItem &, const QModelIndex &) const override;
+    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override;
+};
+class LibraryRowDelegate : public QStyledItemDelegate {
+public:
+    explicit LibraryRowDelegate(QObject *parent) : QStyledItemDelegate(parent) {}
     void paint(QPainter *, const QStyleOptionViewItem &, const QModelIndex &) const override;
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override;
 };

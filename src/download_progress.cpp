@@ -1,5 +1,6 @@
 #include "download_progress.h"
 #include <QtWidgets/qboxlayout.h>
+#include <QtWidgets/qframe.h>
 #include <QtWidgets/qlabel.h>
 #include <QtWidgets/qprogressbar.h>
 #include <QtWidgets/qpushbutton.h>
@@ -7,19 +8,25 @@
 namespace novelty {
 DownloadProgress::DownloadProgress(QVBoxLayout *footer, const QString &title, const QString &action)
     : QWidget(footer->parentWidget()), title_(title) {
-    auto row = new QHBoxLayout(this);
-    row->setContentsMargins(0, 0, 0, 0);
-    label_ = new QLabel(this);
+    auto outer = new QHBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    auto card = new QFrame(this);
+    card->setProperty("sectionCard", true);
+    auto row = new QHBoxLayout(card);
+    row->setContentsMargins(12, 8, 12, 8);
+    row->setSpacing(12);
+    label_ = new QLabel(card);
     label_->setTextFormat(Qt::PlainText);
     label_->setWordWrap(true);
     row->addWidget(label_, 1);
-    bar_ = new QProgressBar(this);
+    bar_ = new QProgressBar(card);
     bar_->setObjectName("downloadProgress");
     bar_->setAccessibleName(title);
     row->addWidget(bar_, 1);
-    button = new QPushButton(action, this);
+    button = new QPushButton(action, card);
     button->setVisible(!action.isEmpty());
     row->addWidget(button);
+    outer->addWidget(card);
     footer->addWidget(this);
     updateProgress({});
 }

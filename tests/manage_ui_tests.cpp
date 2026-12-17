@@ -128,7 +128,7 @@ int main(int argc, char **argv) {
         inspect(window, [&](QDialog &dialog) { control<QPushButton>(dialog, "addSaveLocation")->click(); editPath(dialog, "ExtraData"); save(dialog)->click(); });
         check(loadSaveConfig(library, game.id).mappings.size() == 3, "Add failed to preserve existing roots");
         inspect(window, [&](QDialog &dialog) {
-            preview(dialog, 3, "manage-b-saves");
+            preview(dialog, 2, "manage-b-saves");
             const auto row = control<QListWidget>(dialog, "saveSnapshots")->item(0);
             const auto newest = listSaveSnapshots(library, game.id).first();
             check(row && row->text().contains(QLocale().toString(QDateTime::fromString(newest.created, Qt::ISODateWithMs).toLocalTime(), QLocale::ShortFormat)) &&
@@ -182,7 +182,7 @@ int main(int argc, char **argv) {
         check(game.recipeId == "recipe-b" && game.locale.isEmpty() && game.winetricks.isEmpty(), "recipe change replaced intentional empty overrides");
         inspect(window, [&](QDialog &dialog) {
             check(control<QLabel>(dialog, "localeOrigin")->text() == "Custom", "custom locale indicator missing");
-            preview(dialog, 4, "manage-b-compatibility-custom"); control<QToolButton>(dialog, "reset_locale")->click();
+            preview(dialog, 3, "manage-b-compatibility-custom"); control<QToolButton>(dialog, "reset_locale")->click();
             check(control<QComboBox>(dialog, "gameLocale")->currentText() == "en_US.UTF-8" && control<QLabel>(dialog, "localeOrigin")->text() == "Recipe", "Reset did not restore inherited locale");
         });
         check(library.game(game.id).locale.isEmpty(), "Cancel persisted Reset");
@@ -192,7 +192,7 @@ int main(int argc, char **argv) {
         game = library.game(game.id);
         check(game.locale == "en_US.UTF-8" && !game.recipeOverrides.contains("locale") && game.winetricks == QStringList{"corefonts"} && !game.recipeOverrides.contains("winetricks"), "Reset failed to remove overrides");
         check(bytes(recipeAPath) == recipeA && bytes(recipeBPath) == recipeB, "ordinary Manage edits modified a recipe file");
-        inspect(window, [&](QDialog &dialog) { preview(dialog, 4, "manage-b-compatibility-inherited"); });
+        inspect(window, [&](QDialog &dialog) { preview(dialog, 3, "manage-b-compatibility-inherited"); });
         inspect(window, [&](QDialog &dialog) {
             control<QLineEdit>(dialog, "gameName")->setText("Unsaved export name");
             confirm(dialog, QMessageBox::Cancel, [&] { control<QPushButton>(dialog, "exportGameRecipe")->click(); }, "Unsaved changes");
@@ -237,7 +237,7 @@ int main(int argc, char **argv) {
                 "backend switch cannot clear incompatible component requests");
             const auto requested = components->text(); components->clear();
             check(!components->isEnabled(), "irrelevant empty component setting remains enabled");
-            preview(dialog, 4, "manage-c-native-compatibility");
+            preview(dialog, 3, "manage-c-native-compatibility");
             backend->setCurrentIndex(backend->findData("steam"));
             check(!control<QComboBox>(dialog, "gameLocale")->isEnabled() && !control<QPlainTextEdit>(dialog, "gameArguments")->isEnabled() &&
                 control<QLineEdit>(dialog, "gameSteamId")->isEnabled(), "Steam controls are misleading");
@@ -245,10 +245,10 @@ int main(int argc, char **argv) {
             components->setText(requested);
             check(proton->isEnabled() && !control<QLineEdit>(dialog, "gameSteamId")->isEnabled(), "Proton controls did not recover");
             auto details = control<QToolButton>(dialog, "diagnosticDetailsToggle");
-            control<QTabWidget>(dialog, "manageTabs")->setCurrentIndex(6);
+            control<QTabWidget>(dialog, "manageTabs")->setCurrentIndex(5);
             auto log = control<QPlainTextEdit>(dialog, "launchLog");
             check(log->isVisible() && log->isReadOnly() && log->lineWrapMode() == QPlainTextEdit::NoWrap && !details->isChecked(), "diagnostics logs not readily selectable");
-            details->click(); preview(dialog, 6, "manage-c-diagnostics-details");
+            details->click(); preview(dialog, 5, "manage-c-diagnostics-details");
             const auto path = temporary.path() + '/' + QString("long-path-segment/").repeated(12) + "game.exe";
             control<QLineEdit>(dialog, "gameExecutable")->setText(path);
             preview(dialog, 1, "manage-c-long-setup");
@@ -272,11 +272,11 @@ int main(int argc, char **argv) {
         inspect(active, [&](QDialog &dialog) {
             auto tabs = control<QTabWidget>(dialog, "manageTabs");
             check(!save(dialog)->isEnabled() && !control<QPushButton>(dialog, "removeGameButton")->isEnabled() &&
-                !tabs->widget(1)->isEnabled() && !tabs->widget(4)->isEnabled() && !tabs->widget(5)->isEnabled(), "running configuration mutations enabled");
-            check(tabs->widget(0)->isEnabled() && tabs->widget(2)->isEnabled() && tabs->widget(6)->isEnabled() &&
+                !tabs->widget(1)->isEnabled() && !tabs->widget(3)->isEnabled() && !tabs->widget(4)->isEnabled(), "running configuration mutations enabled");
+            check(tabs->widget(0)->isEnabled() && tabs->widget(2)->isEnabled() && tabs->widget(5)->isEnabled() &&
                 !control<QPushButton>(dialog, "restoreSaveSnapshot")->isEnabled() && control<QLineEdit>(dialog, "saveLocation")->isReadOnly(), "read-only inspection/save guards incorrect");
             check(control<QLabel>(dialog, "manageEditingStatus")->text().contains("inspection only"), "running notice missing");
-            preview(dialog, 0, "manage-b-running"); preview(dialog, 6, "manage-b-running-diagnostics");
+            preview(dialog, 0, "manage-b-running"); preview(dialog, 5, "manage-b-running-diagnostics");
             QFile log(running.gamePath(native.id, "launch.log")); check(log.open(QIODevice::Append), "open running log"); log.write("live-log-check\n"); log.close();
             check(waitFor([&] { return control<QPlainTextEdit>(dialog, "launchLog")->toPlainText().contains("live-log-check"); }, 2500), "diagnostics did not refresh during gameplay");
         });

@@ -56,13 +56,12 @@ bool waitFor(const std::function<bool()> &check, int limit = 7000) {
 }
 QString inspectManageLayout(QDialog *dialog) {
     auto tabs = dialog->findChild<QTabWidget *>("manageTabs");
-    const QStringList titles{"Overview", "Setup", "Playtime", "Saves", "Compatibility", "Advanced", "Diagnostics"};
-    if (!tabs || tabs->count() != titles.size()) return "Manage must have seven tabs";
+    const QStringList titles{"Overview", "Setup", "Saves", "Compatibility", "Advanced", "Diagnostics"};
+    if (!tabs || tabs->count() != titles.size()) return "Manage must have six tabs";
     for (int i = 0; i < titles.size(); ++i) if (tabs->tabText(i) != titles[i]) return "Manage tab order changed";
     const QList<QStringList> controls{
-        {"editMetadataButton", "manageTitle", "manageStatus"},
+        {"editMetadataButton", "openStatsButton", "manageTitle", "manageStatus"},
         {"gameName", "matchingRecipes", "applyMatchedRecipe", "gameExecutable", "gameWorkingDirectory", "relinkFolderButton", "addToSteamButton", "runExtraButton"},
-        {"statisticsTotal", "statisticsOpened", "statisticsFirstPlay", "statisticsLastPlayed", "statisticsCount", "statisticsHistory", "playtimeChart", "playtimeHeatmap"},
         {"saveLocation", "saveLocationCandidates", "saveSnapshots", "restoreSaveSnapshot", "syncSavesFromPeer", "undoPeerSaveTransfer", "resolveServerSaves", "serverGameKey"},
         {"gameBackend", "gameRunner", "gameLocale", "requestedWinetricks", "effectiveSetup", "prepareGameButton"},
         {"gameArguments", "gameEnvironment", "gameUmuLauncher", "gameUmuGameId", "gameStore", "gameSteamId", "winecfgButton", "regeditButton", "exportGameRecipe", "debugLaunchButton"},
@@ -426,7 +425,7 @@ int main(int argc, char **argv) {
                         error = inspectManageLayout(dialog);
                         if (!error.isEmpty()) { dialog->reject(); return; }
                     }
-                    tabs->setCurrentIndex(4);
+                    tabs->setCurrentIndex(3);
                     if (pass == 0) {
                         auto debug = window.findChild<QPushButton *>("debugLaunchButton");
                         auto exportButton = window.findChild<QPushButton *>("exportDiagnosticButton");

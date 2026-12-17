@@ -5,16 +5,19 @@
 namespace novelty {
 void Window::runExecutable(QDialog *manageDialog) {
     const auto g = selected(); if (!library_ || g.id.isEmpty() || model_->remoteGames.contains(g.id)) return;
-    QDialog dialog(manageDialog); dialog.setObjectName("extraLaunchDialog"); dialog.setWindowTitle("Apply patch — " + g.name); dialog.resize(720, 470);
-    auto layout = new QVBoxLayout(&dialog);
+    QDialog dialog(manageDialog); dialog.setObjectName("extraLaunchDialog"); dialog.setWindowTitle("Apply patch — " + g.name); dialog.resize(720, 490);
+    auto layout = new QVBoxLayout(&dialog); layout->setContentsMargins(18, 16, 18, 16); layout->setSpacing(12);
     auto note = new QLabel("Run a patch or installer with this game's saved settings. Changes made by the program persist.", &dialog);
-    note->setWordWrap(true); layout->addWidget(note);
+    note->setProperty("muted", true); note->setWordWrap(true); layout->addWidget(note);
+    QVBoxLayout *patchCardBody = nullptr;
+    layout->addWidget(sectionCard("Patch configuration", &dialog, &patchCardBody));
     auto form = new QFormLayout;
-    form->setFormAlignment(Qt::AlignTop);
+    form->setFormAlignment(Qt::AlignTop); form->setHorizontalSpacing(16); form->setVerticalSpacing(11);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     auto executable = new QLineEdit(&dialog); executable->setObjectName("extraExecutable");
     auto cwd = new QLineEdit(&dialog); cwd->setObjectName("extraCwd"); cwd->setPlaceholderText("Blank = executable's folder");
     auto arguments = new QPlainTextEdit(&dialog); arguments->setObjectName("extraArguments");
-    arguments->setPlaceholderText("One argument per line. Spaces within each line are preserved."); arguments->setMaximumHeight(120);
+    arguments->setPlaceholderText("One argument per line. Spaces within each line are preserved."); arguments->setMaximumHeight(110);
     auto locale = new QComboBox(&dialog); locale->setObjectName("extraLocale");
     locale->addItem("Game default (" + (g.locale.isEmpty() ? QString("System default") : g.locale) + ')');
     locale->addItem("System default", QString()); locale->addItem("ja_JP.UTF-8", "ja_JP.UTF-8"); locale->addItem("en_US.UTF-8", "en_US.UTF-8");
@@ -22,10 +25,12 @@ void Window::runExecutable(QDialog *manageDialog) {
     form->addRow("Patch", pathField(executable, &dialog, false, "Choose a patch or installer .exe"));
     form->addRow("Locale", locale);
     form->addRow("Working directory", pathField(cwd, &dialog, true, "Choose working directory"));
-    form->addRow("Arguments", arguments); layout->addLayout(form);
-    auto status = new QLabel(&dialog); status->setObjectName("extraLaunchStatus"); status->setTextFormat(Qt::PlainText); status->setWordWrap(true); layout->addWidget(status, 1);
+    form->addRow("Arguments", arguments); patchCardBody->addLayout(form);
+    auto status = new QLabel(&dialog); status->setObjectName("extraLaunchStatus"); status->setTextFormat(Qt::PlainText); status->setWordWrap(true);
+    status->setStyleSheet("background: #0f1e33; border: 1px solid #203550; border-radius: 6px; padding: 8px 10px; color: #b7cce3;");
+    layout->addWidget(status); layout->addStretch();
     auto buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
-    auto run = buttons->addButton("Apply patch", QDialogButtonBox::AcceptRole); run->setObjectName("confirmExtraLaunch"); layout->addWidget(buttons);
+    auto run = buttons->addButton("Apply patch", QDialogButtonBox::AcceptRole); run->setObjectName("confirmExtraLaunch"); markPrimary(run); layout->addWidget(buttons);
     auto request = [&] {
         ExtraLaunch extra{executable->text().trimmed(), cwd->text().trimmed(), arguments->toPlainText().split('\n', Qt::SkipEmptyParts)};
         if (locale->currentIndex() > 0) extra.locale = locale->currentData().toString();
