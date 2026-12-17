@@ -2,6 +2,7 @@
 #include "default_config.h"
 #include <QtCore/qdatetime.h>
 #include <QtCore/qregularexpression.h>
+#include <iconv.h>
 
 namespace novelty {
 namespace save_detail {
@@ -223,6 +224,22 @@ QList<SaveMapping> resolvedManifestMappings(const Library &lib, const Game &game
     if (present.size() == 1) return present.first();
     return {};
 }
+std::optional<QString> decodeSiglusIni(const QByteArray &raw) {
+    if (raw.isValidUtf8()) return QString::fromUtf8(raw);
+    iconv_t cd = ::iconv_open("UTF-8", "CP932");
+    if (cd == reinterpret_cast<iconv_t>(-1)) return std::nullopt;
+    QByteArray out(raw.size() * 4 + 16, '\0');
+    char *inPtr = const_cast<char *>(raw.constData());
+    size_t inLeft = size_t(raw.size());
+    char *outPtr = out.data();
+    size_t outLeft = size_t(out.size());
+    const size_t rc = ::iconv(cd, &inPtr, &inLeft, &outPtr, &outLeft);
+    ::iconv_close(cd);
+    if (rc == static_cast<size_t>(-1) || inLeft != 0) return std::nullopt;
+    out.resize(qsizetype(out.size() - outLeft));
+    if (!out.isValidUtf8()) return std::nullopt;
+    return QString::fromUtf8(out);
+}
 QList<SaveMapping> engineConfirmedMappings(const Library &lib, const Game &game) {
     QStringList bases{game.folder};
     const auto exeDir = QFileInfo(game.executable).absolutePath();
@@ -240,8 +257,10 @@ QList<SaveMapping> engineConfirmedMappings(const Library &lib, const Game &game)
         if (!info.isFile() || info.isSymbolicLink()) continue;
         if (!f.open(QIODevice::ReadOnly)) return {};
         const auto raw = f.read(65537);
-        if (raw.size() > 65536 || f.error() != QFile::NoError || !raw.isValidUtf8()) return {};
-        const auto text = QString::fromUtf8(raw);
+        if (raw.size() > 65536 || f.error() != QFile::NoError) return {};
+        const auto decoded = decodeSiglusIni(raw);
+        if (!decoded) return {};
+        const auto &text = *decoded;
         auto matches = regExpr.globalMatch(text);
         while (matches.hasNext()) {
             const auto match = matches.next();

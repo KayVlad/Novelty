@@ -915,6 +915,24 @@ void testSaveDiscovery(const QString &base) {
     require(exact.discoverySource == "engine" && exact.mappings.size() == 1 &&
             exact.mappings.first().scope == "documents" && exact.mappings.first().path == "Studio/TitleB",
             "only the declared nonempty title directory is identified");
+    // Real Japanese SiglusEngine reg.ini files use Shift-JIS (CP932) while preserving exact studio/title matching.
+    touch(sigRoot + "/HoshiSjis/SiglusEngine.exe");
+    touch(sigRoot + "/HoshiSjis/reg.ini",
+          QByteArray("#REGNAME = \"toneworks\\\x90\xaf\x90\x44\x83\x86\x83\x81\x83\x7e\x83\x89\x83\x43 Perfect Edition\"\r\n"));
+    sig.import({inspect(sigRoot + "/HoshiSjis")}, {});
+    Game sjisGame;
+    for (const auto &g : sig.games()) if (g.folder.endsWith("/HoshiSjis")) sjisGame = g;
+    const auto sjisStudio = saveMappingRoot(sig, sjisGame, "documents") + "/toneworks";
+    touch(sjisStudio + "/OtherGame/slot.sav", "sibling");
+    refreshSaveDiscovery(sig, sjisGame);
+    require(loadSaveConfig(sig, sjisGame.id).mappings.isEmpty(), "Shift-JIS reg.ini still rejects sibling folders");
+    touch(sjisStudio + QString::fromUtf8("/星織ユメミライ Perfect Edition/savedata.dat"), "siglus");
+    refreshSaveDiscovery(sig, sjisGame);
+    const auto sjisCfg = loadSaveConfig(sig, sjisGame.id);
+    require(sjisCfg.discoverySource == "engine" && sjisCfg.mappings.size() == 1 &&
+            sjisCfg.mappings.first().scope == "documents" &&
+            sjisCfg.mappings.first().path == QString::fromUtf8("toneworks/星織ユメミライ Perfect Edition"),
+            "Shift-JIS SiglusEngine reg.ini decodes CP932 and locks the exact title directory");
 
     touch(obsRoot + "/ObservedAmbiguous/game.exe");
     obsLib.import({inspect(obsRoot + "/ObservedAmbiguous")}, {});
