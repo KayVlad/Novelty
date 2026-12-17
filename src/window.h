@@ -78,6 +78,7 @@ public:
     void recipes();
     void devices();
     void syncSavesFromPeer(const QString &gameId, QWidget *parent);
+    void addToSteam(const QString &gameId, QWidget *parent = nullptr);
     void installFromPeer();
     void refreshPeerGames();
     void addGame();
@@ -135,7 +136,7 @@ private:
     QLabel *synopsisHeading_, *tagsHeading_;
     QPushButton *scanButton_, *detailPrimaryAction_, *detailManageAction_;
     QToolButton *detailMoreAction_;
-    QAction *listHook_, *listPlay_, *listManage_, *listStats_, *listSyncSaves_, *listInstall_, *listForceClose_, *listOpenDirectory_, *listOpenPrefix_;
+    QAction *listHook_, *listPlay_, *listManage_, *listStats_, *listSyncSaves_, *listAddToSteam_, *listInstall_, *listForceClose_, *listOpenDirectory_, *listOpenPrefix_;
     QLineEdit *search_;
     QFileSystemWatcher watcher_;
     QTimer scanDelay_, scanPoll_, launchPoll_, syncTimer_, playtimeTimer_;

@@ -74,10 +74,12 @@ void commit(const QString &path, const QByteArray &original, const QByteArray &m
 } // namespace
 
 SteamShortcutResult addSteamShortcut(const Library &lib, const Game &game, const QString &shortcutFile,
-                                     const QString &noveltyExecutable) {
+                                     const QString &noveltyExecutable, const QString &iconPath) {
     if (game.id.isEmpty() || lib.game(game.id).json() != game.json()) fail("Refresh this game before adding it to Steam.");
     if (!QFileInfo(noveltyExecutable).isFile() || !QFileInfo(noveltyExecutable).isExecutable())
         fail("Novelty's executable is unavailable for the Steam shortcut.");
+    if (!iconPath.isEmpty() && (iconPath.contains(QChar::Null) || iconPath.contains('\n') || iconPath.contains('\r')))
+        fail("Steam shortcut icon path is invalid.");
     const QFileInfo output(shortcutFile);
     if (output.fileName() != "shortcuts.vdf" || output.dir().dirName() != "config" ||
         !QFileInfo(output.dir().absolutePath()).isDir() || output.isSymbolicLink())
@@ -90,6 +92,10 @@ SteamShortcutResult addSteamShortcut(const Library &lib, const Game &game, const
     } else original = QByteArray("\0shortcuts\0", 11) + char(8);
     Reader reader{original};
     if (reader.byte() != 0 || reader.string() != "shortcuts") fail("Steam shortcuts have an unexpected root.");
+    const auto displayName = game.metadata["title"].toString().trimmed().isEmpty()
+        ? game.name : game.metadata["title"].toString().trimmed();
+    const auto newAppName = displayName.toUtf8();
+    const auto newIcon = iconPath.toUtf8();
     const auto newExe = quoted(QFileInfo(noveltyExecutable).absoluteFilePath());
     const auto newStartDir = quoted(QFileInfo(noveltyExecutable).absolutePath());
     const auto newOptions = "--root " + quoted(lib.root()) + " --run " + game.id.toUtf8() +
@@ -129,6 +135,8 @@ SteamShortcutResult addSteamShortcut(const Library &lib, const Game &game, const
         QList<QPair<QPair<qsizetype, qsizetype>, QByteArray>> replacements{
             {existingSpans["exe"], newExe}, {existingSpans["StartDir"], newStartDir},
             {existingSpans["LaunchOptions"], newOptions}};
+        if (existingSpans.contains("appname")) replacements.append({existingSpans["appname"], newAppName});
+        if (!newIcon.isEmpty() && existingSpans.contains("icon")) replacements.append({existingSpans["icon"], newIcon});
         std::sort(replacements.begin(), replacements.end(), [](const auto &a, const auto &b) { return a.first.first > b.first.first; });
         for (const auto &replacement : replacements) {
             auto value = replacement.second; value.append('\0');
@@ -145,16 +153,20 @@ SteamShortcutResult addSteamShortcut(const Library &lib, const Game &game, const
     while (appIds.contains(appId)) appId = (appId + 1u) | 0x80000000u;
     QByteArray entry; key(entry, 0, QByteArray::number(nextIndex));
     integer(entry, "appid", appId);
-    string(entry, "appname", game.name.toUtf8());
+    string(entry, "appname", newAppName);
     string(entry, "exe", newExe);
     string(entry, "StartDir", newStartDir);
-    string(entry, "icon", QByteArray());
+    string(entry, "icon", newIcon);
     string(entry, "ShortcutPath", QByteArray());
     string(entry, "LaunchOptions", newOptions);
     for (const auto &field : {"IsHidden", "AllowDesktopConfig", "AllowOverlay", "OpenVR", "Devkit"})
         integer(entry, field, QByteArray(field) == "AllowOverlay" ? 1 : 0);
     string(entry, "DevkitGameID", QByteArray()); string(entry, "FlatpakAppID", QByteArray());
-    key(entry, 0, "tags"); entry.append(char(8)); entry.append(char(8));
+    key(entry, 0, "tags");
+    string(entry, "0", "Novelty");
+    if (game.category == "visual_novel" || !game.metadata.isEmpty())
+        string(entry, "1", "Visual Novel");
+    entry.append(char(8)); entry.append(char(8));
     QByteArray modified = original; modified.insert(rootEnd, entry);
     commit(shortcutFile, original, modified);
     return {true, appId};

@@ -6,6 +6,7 @@
 #include "runtime.h"
 #include "library_setup.h"
 #include "window_internal.h"
+#include <QtGui/qpainter.h>
 #include <QtWidgets/qapplication.h>
 
 namespace novelty {
@@ -216,6 +217,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     listStats_ = new QAction(uiIcon("stats"), "Stats…", table_); listStats_->setObjectName("listStatsAction");
     listSyncSaves_ = new QAction(uiIcon("rescan"), "Sync saves…", table_); listSyncSaves_->setObjectName("listSyncSavesAction");
     listSyncSaves_->setVisible(false);
+    listAddToSteam_ = new QAction(uiIcon("plus"), "Add to Steam…", table_); listAddToSteam_->setObjectName("listAddToSteamAction");
     listInstall_ = new QAction(uiIcon("plus"), "Install", table_); listInstall_->setObjectName("listInstallAction");
     listInstall_->setVisible(false); table_->addAction(listInstall_);
     connect(listInstall_, &QAction::triggered, this, [this] { installFromPeer(); });
@@ -223,7 +225,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     listHook_ = new QAction(uiIcon("hook"), "Play with hook", table_); listHook_->setObjectName("listHookAction");
     listHook_->setShortcut(QKeySequence("Ctrl+Shift+P")); listHook_->setShortcutContext(Qt::WindowShortcut);
     connect(listHook_, &QAction::triggered, this, &Window::playWithHook);
-    table_->addAction(listPlay_); table_->addAction(listHook_); table_->addAction(listSyncSaves_); table_->addAction(listStats_); table_->addAction(listManage_); table_->setContextMenuPolicy(Qt::ActionsContextMenu);
+    table_->addAction(listPlay_); table_->addAction(listHook_); table_->addAction(listSyncSaves_); table_->addAction(listAddToSteam_); table_->addAction(listStats_); table_->addAction(listManage_); table_->setContextMenuPolicy(Qt::ActionsContextMenu);
     listForceClose_ = new QAction("Force close", table_); listForceClose_->setObjectName("listForceCloseAction");
     listOpenDirectory_ = new QAction(uiIcon("folder"), "Open directory", table_); listOpenDirectory_->setObjectName("listOpenDirectoryAction");
     listOpenPrefix_ = new QAction(uiIcon("folder"), "Open Prefix", table_); listOpenPrefix_->setObjectName("listOpenPrefixAction");
@@ -234,6 +236,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     table_->setToolTip("Double-click to play. Right-click for Play, Stats and Manage, or press Ctrl+M to manage the selected game.");
     connect(listPlay_, &QAction::triggered, this, [this] { launch(); });
     connect(listSyncSaves_, &QAction::triggered, this, [this] { syncSavesAction(selected().id); });
+    connect(listAddToSteam_, &QAction::triggered, this, [this] { addToSteam(selected().id, this); });
     connect(listStats_, &QAction::triggered, this, [this] { stats(selected().id, false); });
     connect(listManage_, &QAction::triggered, this, [this] { manage(); });
     grid_ = new GameGrid(this); grid_->setModel(proxy_); grid_->setSelectionModel(table_->selectionModel());
@@ -262,6 +265,11 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
             auto syncAction = menu->addAction(uiIcon("rescan"), "Sync saves…"); syncAction->setObjectName("cardSyncSavesAction");
             syncAction->setEnabled(model_->actionsAllowed && library_ && !library_->busy(id));
             connect(syncAction, &QAction::triggered, this, [this, id] { syncSavesAction(id); });
+        }
+        if (library_ && selected().backend != "steam") {
+            auto steamAction = menu->addAction(uiIcon("plus"), "Add to Steam…"); steamAction->setObjectName("cardAddToSteamAction");
+            steamAction->setEnabled(!selected().executable.isEmpty() && !selected().installPending);
+            connect(steamAction, &QAction::triggered, this, [this, id] { addToSteam(id, this); });
         }
         auto statsAction = menu->addAction(uiIcon("stats"), "Stats…"); statsAction->setObjectName("cardStatsAction");
         connect(statsAction, &QAction::triggered, this, [this, id] { stats(id, false); });
@@ -344,6 +352,11 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
             auto syncAction = menu.addAction(uiIcon("rescan"), "Sync saves…");
             syncAction->setEnabled(model_->actionsAllowed && !library_->busy(g.id));
             connect(syncAction, &QAction::triggered, this, [this, id = g.id] { syncSavesAction(id); });
+        }
+        if (g.backend != "steam") {
+            auto steamAction = menu.addAction(uiIcon("plus"), "Add to Steam…");
+            steamAction->setEnabled(!g.executable.isEmpty() && !g.installPending);
+            connect(steamAction, &QAction::triggered, this, [this, id = g.id] { addToSteam(id, this); });
         }
         auto statsAction = menu.addAction(uiIcon("stats"), "Stats…");
         connect(statsAction, &QAction::triggered, this, [this, id = g.id] { stats(id, false); });
@@ -941,6 +954,8 @@ void Window::selectGame() {
     const bool showPeerSync = valid && canSyncSavesWithPeer(g.id);
     listSyncSaves_->setVisible(showPeerSync);
     listSyncSaves_->setEnabled(showPeerSync && model_->actionsAllowed && !library_->busy(g.id));
+    listAddToSteam_->setVisible(valid && !remote && g.backend != "steam");
+    listAddToSteam_->setEnabled(valid && accessible && !remote && g.backend != "steam" && !g.executable.isEmpty() && !g.installPending);
     listStats_->setEnabled(valid && accessible && !remote);
     listForceClose_->setVisible(valid && accessible && !remote && canForceCloseGame(*library_, g.id));
     listOpenDirectory_->setVisible(!remote); listOpenPrefix_->setVisible(!remote);
@@ -1341,5 +1356,100 @@ void Window::syncSavesAction(const QString &id) {
     if (!canSyncSavesWithPeer(id)) return;
     try { syncSavesFromPeer(id, this); refresh(); }
     catch (const std::exception &e) { QMessageBox::information(this, "Sync saves", QString::fromUtf8(e.what())); }
+}
+namespace {
+QImage composeSteamArtwork(const QImage &cover, const QSize &target, bool fillDirectly = false) {
+    QImage canvas(target, QImage::Format_ARGB32_Premultiplied);
+    canvas.fill(QColor("#0b1626"));
+    QPainter painter(&canvas);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    if (fillDirectly) {
+        const auto scaled = cover.scaled(target, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+        const int x = (target.width() - scaled.width()) / 2;
+        const int y = std::min(0, (target.height() - scaled.height()) / 5); // Slight top bias preserves portraits.
+        painter.drawImage(x, y, scaled);
+        return canvas;
+    }
+    // Softly darkened zoomed cover backdrop + crisp centered artwork.
+    const auto smallBg = cover.scaled(QSize(std::max(32, target.width() / 16), std::max(32, target.height() / 16)),
+                                      Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+    const auto backdrop = smallBg.scaled(target, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+    painter.drawImage((target.width() - backdrop.width()) / 2, (target.height() - backdrop.height()) / 2, backdrop);
+    painter.fillRect(canvas.rect(), QColor(10, 20, 36, 155));
+    const int margin = std::max(12, target.height() / 16);
+    const auto foreground = cover.scaled(target - QSize(margin * 2, margin * 2), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    const QRect dst((target.width() - foreground.width()) / 2, (target.height() - foreground.height()) / 2,
+                    foreground.width(), foreground.height());
+    painter.fillRect(dst.adjusted(-4, -4, 4, 4), QColor(0, 0, 0, 95));
+    painter.drawImage(dst.topLeft(), foreground);
+    return canvas;
+}
+QString installSteamGridArtwork(const QString &configDir, quint32 appId, const QImage &cover) {
+    if (cover.isNull() || appId == 0) return {};
+    const auto gridDir = configDir + "/grid";
+    if (!QDir().mkpath(gridDir)) return {};
+    const auto id = QString::number(appId);
+    const bool portraitCover = cover.height() >= cover.width();
+    composeSteamArtwork(cover, QSize(600, 900), portraitCover).save(gridDir + '/' + id + "p.png", "PNG");
+    composeSteamArtwork(cover, QSize(920, 430), false).save(gridDir + '/' + id + ".png", "PNG");
+    composeSteamArtwork(cover, QSize(1920, 620), false).save(gridDir + '/' + id + "_hero.png", "PNG");
+    const auto iconPath = gridDir + '/' + id + "_icon.png";
+    if (composeSteamArtwork(cover, QSize(256, 256), true).save(iconPath, "PNG")) return iconPath;
+    return {};
+}
+}
+void Window::addToSteam(const QString &gameId, QWidget *parent) {
+    QWidget *owner = parent ? parent : this;
+    if (!library_ || !rootAvailable() || gameId.isEmpty() || model_->remoteGames.contains(gameId)) return;
+    try {
+        const auto game = library_->game(gameId);
+        if (game.backend == "steam" || game.executable.isEmpty() || game.installPending)
+            throw std::runtime_error("Choose an executable for this game before adding it to Steam.");
+        QString userdata = QDir::homePath() + "/.local/share/Steam/userdata";
+        if (!QFileInfo(userdata).isDir()) userdata = QDir::homePath() + "/.steam/steam/userdata";
+        QStringList accounts;
+        for (const auto &account : QDir(userdata).entryInfoList(QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot, QDir::Name)) {
+            bool numeric = !account.fileName().isEmpty();
+            for (const auto ch : account.fileName()) numeric &= ch.isDigit();
+            if (numeric && QFileInfo(account.absoluteFilePath() + "/config").isDir()) accounts.append(account.fileName());
+        }
+        if (accounts.isEmpty()) throw std::runtime_error("No Steam user profile was found. Sign in to Steam once, then retry.");
+        QString account = accounts.first();
+        if (accounts.size() > 1) {
+            QDialog choose(owner);
+            choose.setWindowTitle("Steam account");
+            auto *select = new QVBoxLayout(&choose);
+            select->addWidget(new QLabel("Add this shortcut to which Steam account?", &choose));
+            auto *choices = new QComboBox(&choose);
+            choices->addItems(accounts);
+            select->addWidget(choices);
+            auto *actions = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &choose);
+            select->addWidget(actions);
+            connect(actions, &QDialogButtonBox::accepted, &choose, &QDialog::accept);
+            connect(actions, &QDialogButtonBox::rejected, &choose, &QDialog::reject);
+            if (choose.exec() != QDialog::Accepted) return;
+            account = choices->currentText();
+        }
+        const auto configDir = userdata + '/' + account + "/config";
+        const auto shortcutPath = configDir + "/shortcuts.vdf";
+        const auto packagedLauncher = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../Novelty");
+        const auto launcher = QFileInfo(packagedLauncher).isFile() && QFileInfo(packagedLauncher).isExecutable()
+            ? canonicalPath(packagedLauncher) : QCoreApplication::applicationFilePath();
+        auto result = addSteamShortcut(*library_, game, shortcutPath, launcher);
+        const auto cover = cachedCover(metadataCoverPath(library_->dataRoot(), game.id));
+        const auto iconPath = installSteamGridArtwork(configDir, result.appId, cover);
+        if (!iconPath.isEmpty()) {
+            const auto iconUpdate = addSteamShortcut(*library_, game, shortcutPath, launcher, iconPath);
+            result.added = result.added || iconUpdate.added;
+        }
+        const auto title = game.metadata["title"].toString().trimmed().isEmpty()
+            ? game.name : game.metadata["title"].toString().trimmed();
+        const QString artNote = iconPath.isEmpty() ? QString() : " with cover artwork and metadata";
+        QMessageBox::information(owner, "Add to Steam", result.added
+            ? ("Added \"" + title + "\" to Steam" + artNote + ". Restart Steam to load the new shortcut.")
+            : ("Updated \"" + title + "\" in Steam" + artNote + ". Restart Steam if artwork changed."));
+    } catch (const std::exception &e) {
+        QMessageBox::warning(owner, "Cannot add to Steam", QString::fromUtf8(e.what()));
+    }
 }
 }

@@ -984,12 +984,24 @@ void testSteamShortcut(const QString &base) {
     QDir().mkpath(QFileInfo(account).absolutePath());
     const auto executable = QCoreApplication::applicationFilePath();
     const auto added = addSteamShortcut(lib, game, account, executable);
-    require(added.added && added.appId != 0 && contents(account).contains("--novelty-shortcut"),
-            "Steam shortcut invokes Novelty's managed launch");
+    require(added.added && added.appId != 0 && contents(account).contains("--novelty-shortcut") &&
+            contents(account).contains("Novelty"),
+            "Steam shortcut invokes Novelty's managed launch with collection tag");
     const auto original = contents(account);
     const auto again = addSteamShortcut(lib, game, account, executable);
     require(!again.added && again.appId == added.appId && contents(account) == original,
             "repeated Add to Steam does not duplicate or rewrite the shortcut");
+    lib.setMetadata(game.id, {{"title", "VNDB Display Title"}});
+    const auto titledGame = lib.game(game.id);
+    const auto iconPath = base + "/Steam account/config/grid/icon.png";
+    const auto metaUpdated = addSteamShortcut(lib, titledGame, account, executable, iconPath);
+    require(metaUpdated.added && metaUpdated.appId == added.appId &&
+            contents(account).contains("VNDB Display Title") &&
+            contents(account).contains(iconPath.toUtf8()),
+            "Add to Steam updates shortcut title and icon from metadata");
+    lib.setMetadata(game.id, {});
+    const auto resetGame = lib.game(game.id);
+    addSteamShortcut(lib, resetGame, account, executable);
     touch(root + "/Another/other.exe"); lib.import({inspect(root + "/Another")}, {});
     const auto other = lib.games().first().id == game.id ? lib.games().last() : lib.games().first();
     require(addSteamShortcut(lib, other, account, executable).added &&

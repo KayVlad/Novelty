@@ -119,8 +119,8 @@ public:
         // Cross-tab actions placed in Setup once both Advanced/Compatibility buttons exist.
         addToSteam_ = new QPushButton("Add to Steam", this);
         addToSteam_->setObjectName("addToSteamButton");
-        addToSteam_->setEnabled(g_.backend == "umu" && !g_.executable.isEmpty() && !g_.installPending);
-        addToSteam_->setToolTip("Add a non-Steam shortcut that launches this saved game through Novelty.");
+        addToSteam_->setEnabled(g_.backend != "steam" && !g_.executable.isEmpty() && !g_.installPending);
+        addToSteam_->setToolTip("Add a non-Steam shortcut with cover artwork and metadata that launches through Novelty.");
         connect(addToSteam_, &QPushButton::clicked, this, [this] { addToSteamAction(); });
         setupForm_->addRow("", manageActions(setupWidget, {runExtra_, addToSteam_}));
 
@@ -1608,47 +1608,12 @@ private:
         runExtra_->setEnabled(proton);
         for (auto *action : tools_->findChildren<QPushButton *>())
             action->setEnabled(proton && (action != debug_ || (!g_.installPending && QFileInfo(exe_->text()).isFile())));
-        addToSteam_->setEnabled(proton && !exe_->text().isEmpty() && !g_.installPending);
+        addToSteam_->setEnabled(!steam && !exe_->text().isEmpty() && !g_.installPending);
     }
 
     void addToSteamAction() {
         if (!ensureSaved()) return;
-        try {
-            const auto userdata = QDir::homePath() + "/.local/share/Steam/userdata";
-            QStringList accounts;
-            for (const auto &account : QDir(userdata).entryInfoList(QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot, QDir::Name)) {
-                bool numeric = !account.fileName().isEmpty();
-                for (const auto ch : account.fileName()) numeric &= ch.isDigit();
-                if (numeric && QFileInfo(account.absoluteFilePath() + "/config").isDir()) accounts.append(account.fileName());
-            }
-            if (accounts.isEmpty()) throw std::runtime_error("No Steam user profile was found. Sign in to Steam once, then retry.");
-            QString account = accounts.first();
-            if (accounts.size() > 1) {
-                QDialog choose(this);
-                choose.setWindowTitle("Steam account");
-                auto *select = new QVBoxLayout(&choose);
-                select->addWidget(new QLabel("Add this shortcut to which Steam account?", &choose));
-                auto *choices = new QComboBox(&choose);
-                choices->addItems(accounts);
-                select->addWidget(choices);
-                auto *actions = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &choose);
-                select->addWidget(actions);
-                connect(actions, &QDialogButtonBox::accepted, &choose, &QDialog::accept);
-                connect(actions, &QDialogButtonBox::rejected, &choose, &QDialog::reject);
-                if (choose.exec() != QDialog::Accepted) return;
-                account = choices->currentText();
-            }
-            const auto path = userdata + '/' + account + "/config/shortcuts.vdf";
-            const auto packagedLauncher = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../Novelty");
-            const auto launcher = QFileInfo(packagedLauncher).isFile() && QFileInfo(packagedLauncher).isExecutable() ?
-                                  canonicalPath(packagedLauncher) : QCoreApplication::applicationFilePath();
-            const auto result = addSteamShortcut(lib(), lib().game(g_.id), path, launcher);
-            QMessageBox::information(this, "Steam shortcut", result.added ?
-                "Added to Steam. Restart Steam to load the new shortcut. It will launch this game through Novelty's saved settings." :
-                "This game already has a Novelty shortcut in that Steam account.");
-        } catch (const std::exception &e) {
-            QMessageBox::warning(this, "Cannot add to Steam", QString::fromUtf8(e.what()));
-        }
+        window_.addToSteam(g_.id, this);
     }
 
     QByteArray formState() const {
