@@ -175,6 +175,9 @@ if(BUILD_TESTING)
   target_link_libraries(novelty_removal_driver PRIVATE novelty_core)
   add_test(NAME removal_recovery COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/removal_recovery.py $<TARGET_FILE:novelty> $<TARGET_FILE:novelty_removal_driver>)
   set_tests_properties(removal_recovery PROPERTIES TIMEOUT 30)
+  # Exercise the actual install rules on clean CI checkouts, including the hook guide.
+  add_test(NAME install_smoke COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}"
+           --prefix "${CMAKE_BINARY_DIR}/install-smoke" --config "$<CONFIG>")
   add_test(NAME installers COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_SOURCE_DIR}/tests -p test_*.py)
   set_tests_properties(installers PROPERTIES TIMEOUT 30)
 endif()

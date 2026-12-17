@@ -9,6 +9,7 @@
 /Novelty/
 # Maintained contracts are tracked; local planning notes stay local.
 /docs/*
+!/docs/lunahook.md
 !/docs/novelty_sync_rfc_v0.4.md
 !/docs/reliability-hardening.md
 /Novelty.desktop

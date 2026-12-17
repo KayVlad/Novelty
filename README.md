@@ -67,7 +67,7 @@ It binds to `127.0.0.1:42428` by default and generates an owner-only `access.tok
 
 ## Building & Testing
 
-Requirements: CMake, Ninja, a C++20 compiler, Qt 6 (Core, Gui, Widgets, Sql, Network, DBus), OpenSSL, Python 3, and `dbus-run-session`.
+For a clean Linux build, install CMake 3.24+, Ninja, a C++20 compiler, Qt 6.5+ (Core, Gui, Widgets, Sql, Network, DBus), OpenSSL, Python 3.12 and `dbus-run-session`. The Windows text companion also needs `x86_64-w64-mingw32-g++` (Ubuntu package `g++-mingw-w64-x86-64`).
 
 ```sh
 bash scripts/build.sh
@@ -79,7 +79,7 @@ bash scripts/build.sh
 Useful scripts and headless flags:
 
 - `python3 scripts/install-umu.py /path/to/Games` — install pinned `umu` into a library from the terminal.
-- `python3 scripts/package-portable.py` — assemble a portable Linux tarball.
+- `python3 scripts/package-portable.py --output dist/Novelty` — assemble a portable Linux directory after building. Use Python 3.12+ and a new output directory. The packager needs `qmake6` and the matching Qt plugins.
 - `./build/novelty --help` — list headless CLI flags (`--root`, `--list`, `--run`, `--prepare`, `--install`, `--prefix-tool`, `--extra-exe`, `--debug-wine`, `--sync-server-game`).
 - `python3 tests/kwin_playtime_acceptance.py build/novelty build/novelty_kwin_window_fixture` — opt-in live KDE Plasma 6 / KWin window focus acceptance check.
 
