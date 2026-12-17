@@ -147,7 +147,7 @@ bool Window::prepareLaunchRuntime(Game &g, std::function<void()> resume) {
         runtimeJob_ = job;
         model_->preparingGame = g.id;
         selectGame();
-        connect(job, &QDialog::finished, this, [this, job, prepared, resume, originalRunner, originalSelector, originalUmu](int result) {
+        connect(job, &QDialog::finished, this, [this, job, prepared, resume, originalRunner, originalSelector, originalUmu, geVersionToInstall](int result) {
             job->deleteLater();
             runtimeJob_ = nullptr;
             model_->preparingGame.clear();
@@ -166,6 +166,10 @@ bool Window::prepareLaunchRuntime(Game &g, std::function<void()> resume) {
                 current.runnerRevision = runnerVersion(current.runner);
                 current.umuResolved = prepared->umuResolved;
                 library_->save(current);
+                if (!geVersionToInstall.isEmpty()) {
+                    try { purgeOrphanedManagedRunners(*library_, QFileInfo(current.runner).fileName()); }
+                    catch (const std::exception &) {}
+                }
                 refresh();
                 if (pendingLaunch_.isEmpty()) resume();
                 else message(current.name + (current.installPending ? " is ready. Run the installer from Manage → Setup." :

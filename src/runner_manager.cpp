@@ -45,8 +45,10 @@ QString issue(const Library &lib, const QString &version, bool checkBusy) {
     const auto path = pathFor(lib, version);
     if (!verified(path, version)) return "This managed GE build is missing or fails its install receipt checks.";
     const auto settings = lib.settings();
-    if (settings["runner"] == path || settings["runner"] == version ||
-        resolveRunnerSelector(lib.root(), settings["runner"].toString()) == path)
+    const auto configuredRunner = settings["runner"].toString();
+    const auto effectiveDefault = configuredRunner.isEmpty() ? QString("ge-proton-latest") : configuredRunner;
+    if (configuredRunner == path || configuredRunner == version ||
+        resolveRunnerSelector(lib.root(), effectiveDefault) == path)
         return "This build is the library's selected default runner.";
     if (readJson(lib.dataRoot() + "/ge-proton.json")["version"] == version)
         return "This build is the library's GE-Proton pin.";
@@ -234,6 +236,28 @@ void syncGeProvisioningPolicy(const Library &lib, const QString &selectedRunner)
     writeJson(policyPath, policy);
 }
 QString managedRunnerRemovalIssue(const Library &lib, const QString &version) { return issue(lib, version, true); }
+QStringList orphanedManagedRunners(const Library &lib, const QString &keepVersion) {
+    QStringList unused;
+    for (const auto &entry : managedGeRunners(lib)) {
+        if (!entry.verified || entry.version == keepVersion) continue;
+        if (geInstallInProgress(lib.root(), entry.version)) continue;
+        if (issue(lib, entry.version, true).isEmpty()) unused.append(entry.version);
+    }
+    std::sort(unused.begin(), unused.end(), newerGeVersion);
+    return unused;
+}
+QStringList purgeOrphanedManagedRunners(Library &lib, const QString &keepVersion) {
+    QStringList purged;
+    for (const auto &version : orphanedManagedRunners(lib, keepVersion)) {
+        try {
+            removeManagedRunner(lib, version);
+            purged.append(version);
+        } catch (const std::exception &) {
+            // Skip runners that became busy or locked concurrently; remaining orphans still clean up.
+        }
+    }
+    return purged;
+}
 void removeManagedRunner(Library &lib, const QString &version) {
     if (!validVersion(version)) fail("Choose an exact GE-Proton version.");
     QLockFile mutation(lib.dataRoot() + "/mutation.lock"); mutation.setStaleLockTime(0);

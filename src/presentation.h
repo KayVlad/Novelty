@@ -18,7 +18,7 @@ struct GameMetadata {
     std::optional<QString> playtime;
     bool remote = false;
 };
-enum GameRole { EngineRole = Qt::UserRole + 1, StatusRole, LaunchableRole, ManageableRole, CoverRole, SetupPendingRole, RemoteRole };
+enum GameRole { EngineRole = Qt::UserRole + 1, StatusRole, LaunchableRole, ManageableRole, CoverRole, SetupPendingRole, RemoteRole, DeveloperRole };
 QImage cachedCover(const QString &path);
 void invalidateCover(const QString &path);
 QIcon uiIcon(const QString &name);

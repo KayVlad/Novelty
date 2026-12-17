@@ -62,9 +62,15 @@ private:
         QRectF rect;
         int sliceIndex = 0;
     };
+    struct MonthlyAxis {
+        double maxUnits = 4.0;
+        double unitMs = 3600000.0;
+        bool minutes = false;
+        double maxMs() const { return maxUnits * unitMs; }
+    };
     QRectF plotArea() const;
-    double maxPercent() const;
-    QList<SegmentHit> monthSegments(int monthIndex, const QRectF &plot, double maxPct) const;
+    MonthlyAxis axisScale() const;
+    QList<SegmentHit> monthSegments(int monthIndex, const QRectF &plot, double maxMs) const;
     int year_ = QDate::currentDate().year();
     qint64 yearTotalMs_ = 0;
     QList<MonthlyBarDisplay> months_;

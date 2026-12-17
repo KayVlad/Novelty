@@ -38,17 +38,27 @@ GeUpdateManager::GeUpdateManager(const QString &root, QObject *parent, QUrl endp
     });
     const auto finished = [this](bool success) {
         output_ += process_.readAllStandardOutput(); errors_ += process_.readAllStandardError();
-        const auto path = root_ + "/.novelty/runners/" + installing_;
+        const auto installedVersion = installing_;
+        const auto path = root_ + "/.novelty/runners/" + installedVersion;
         success = success && QString::fromUtf8(output_).trimmed() == path && runnerInstallationReady(root_, path);
         QString errorDetail;
         for (const auto &raw : QString::fromUtf8(errors_).split('\n', Qt::SkipEmptyParts)) {
             const auto line = raw.trimmed();
             if (!line.isEmpty() && !line.startsWith("NOVELTY_PROGRESS ")) errorDetail = line;
         }
-        status_ = success ? "Installed " + installing_ + ". Existing versions were kept." :
-            cancelled_ ? "Cancelled installing " + installing_ + "." :
-            "Could not install " + installing_ + ": " + (errorDetail.isEmpty() ? process_.errorString() : errorDetail);
         QFile::remove(request_); request_.clear(); installing_.clear(); cancelled_ = false; operation_.reset();
+        QStringList purged;
+        if (success) {
+            try {
+                Library lib(root_);
+                purged = purgeOrphanedManagedRunners(lib, installedVersion);
+            } catch (const std::exception &) { /* Cleanup is best-effort after a verified install. */ }
+        }
+        status_ = success ? ("Installed " + installedVersion + "." +
+            (purged.isEmpty() ? QString(" Existing versions in use were kept.") :
+                                QString(" Cleaned up unused: ") + purged.join(", ") + ".")) :
+            cancelled_ ? "Cancelled installing " + installedVersion + "." :
+            "Could not install " + installedVersion + ": " + (errorDetail.isEmpty() ? process_.errorString() : errorDetail);
         if (installChanged) installChanged();
     };
     connect(&process_, &QProcess::errorOccurred, this, [finished](QProcess::ProcessError error) { if (error == QProcess::FailedToStart) finished(false); });
@@ -195,6 +205,9 @@ QString manageProton(QWidget *parent, Library &library, GeUpdateManager &updates
     auto catalogActions = new QHBoxLayout; catalogActions->setSpacing(8);
     auto refresh = new QPushButton("Refresh catalog", ge); refresh->setObjectName("refreshGeCatalog"); refresh->setProperty("primary", true); catalogActions->addWidget(refresh);
     auto older = new QPushButton("Load older releases", ge); older->setObjectName("olderGeReleases"); catalogActions->addWidget(older);
+    auto cleanup = new QPushButton("Clean up unused…", ge); cleanup->setObjectName("cleanupUnusedGe");
+    cleanup->setToolTip("Remove verified Novelty-managed GE-Proton versions not referenced by any game, recipe, or library default.");
+    catalogActions->addWidget(cleanup);
     catalogActions->addStretch();
     body->addLayout(catalogActions);
     auto external = new QWidget(tabs); auto externalLayout = new QVBoxLayout(external); externalLayout->setContentsMargins(14, 14, 14, 14); externalLayout->setSpacing(10); tabs->addTab(external, "External Proton");
@@ -241,6 +254,17 @@ QString manageProton(QWidget *parent, Library &library, GeUpdateManager &updates
             status->setText(localStatus.isEmpty() ? updates.status() : localStatus);
             older->setEnabled(updates.hasOlderReleases() && !updates.checking());
             refresh->setEnabled(!updates.checking() && updates.installingVersion().isEmpty());
+            const auto unusedVersions = [&] {
+                QStringList list;
+                for (const auto &v : orphanedManagedRunners(library)) {
+                    const auto candidate = library.dataRoot() + "/runners/" + v;
+                    if (unsavedRunner == candidate || resolveRunnerSelector(library.root(), unsavedRunner) == candidate) continue;
+                    list.append(v);
+                }
+                return list;
+            }();
+            cleanup->setEnabled(!unusedVersions.isEmpty() && !installing && updates.installingVersion().isEmpty());
+            cleanup->setText(unusedVersions.isEmpty() ? "Clean up unused…" : QString("Clean up unused (%1)…").arg(unusedVersions.size()));
             if (next == signature) return;
             signature = next;
             const auto scroll = installed->verticalScrollBar()->value();
@@ -302,6 +326,29 @@ QString manageProton(QWidget *parent, Library &library, GeUpdateManager &updates
     });
     QObject::connect(refresh, &QPushButton::clicked, &dialog, [&] { localStatus.clear(); updates.refreshCatalog(); render(); });
     QObject::connect(older, &QPushButton::clicked, &dialog, [&] { localStatus.clear(); updates.refreshCatalog(false, true); render(); });
+    QObject::connect(cleanup, &QPushButton::clicked, &dialog, [&] {
+        try {
+            QStringList candidates;
+            for (const auto &v : orphanedManagedRunners(library)) {
+                const auto candidate = library.dataRoot() + "/runners/" + v;
+                if (unsavedRunner == candidate || resolveRunnerSelector(library.root(), unsavedRunner) == candidate) continue;
+                candidates.append(v);
+            }
+            if (candidates.isEmpty()) { localStatus = "No unused managed GE-Proton versions found."; render(); return; }
+            if (QMessageBox::question(&dialog, "Clean up unused GE-Proton?",
+                    "Remove these unused Novelty-managed GE-Proton builds?\n\n" + candidates.join("\n") +
+                    "\n\nVersions used by any game, recipe, or library default will be kept.",
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+            QStringList removed;
+            for (const auto &v : candidates) {
+                try { removeManagedRunner(library, v); removed.append(v); } catch (const std::exception &) {}
+            }
+            localStatus = removed.isEmpty() ? "Could not remove unused GE-Proton versions while games are active." :
+                "Cleaned up unused GE-Proton: " + removed.join(", ") + ".";
+            signature.clear();
+        } catch (const std::exception &error) { localStatus = QString::fromUtf8(error.what()); }
+        render();
+    });
     QObject::connect(add, &QPushButton::clicked, &dialog, [&] {
         try { addExternalProtonLocation(path->text()); path->clear(); localStatus = "External location registered."; signature.clear(); }
         catch (const std::exception &error) { localStatus = QString::fromUtf8(error.what()); }

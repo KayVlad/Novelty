@@ -36,13 +36,15 @@ SetupHint setupHint(const Library &lib, const Game &game, const QString &status)
 QVariant GameModel::data(const QModelIndex &i, int role) const {
     if (!i.isValid() || i.row() < 0 || i.row() >= games.size() || i.column() < 0 || i.column() >= 3) return {};
     const auto &g = games[i.row()];
+    const auto developerText = metadataStrings(g.metadata["developers"]).join(" · ");
     if (role == Qt::DisplayRole) {
-        switch (i.column()) { case 0: return g.name; case 1: return g.engine; default: return states.value(i.row()); }
+        switch (i.column()) { case 0: return g.name; case 1: return developerText.isEmpty() ? QStringLiteral("—") : developerText; default: return states.value(i.row()); }
     }
     if (role == Qt::TextAlignmentRole) return int(Qt::AlignLeft | Qt::AlignVCenter);
     if (role == Qt::ForegroundRole && i.column() == 2)
         return statusColor(states.value(i.row()), setupPending.value(i.row()));
     if (role == EngineRole) return g.engine;
+    if (role == DeveloperRole) return developerText;
     if (role == StatusRole) return states.value(i.row());
     if (role == SetupPendingRole) return setupPending.value(i.row());
     const bool preparing = g.id == peerDownload || g.id == preparingGame;
@@ -55,11 +57,11 @@ QVariant GameModel::data(const QModelIndex &i, int role) const {
     if (role == CoverRole && remoteGames.contains(g.id)) return remoteGames.value(g.id).cover;
     if (role == CoverRole) return games[i.row()].metadata.isEmpty() ? QString() :
         metadataCoverPath(coverDataRoot, games[i.row()].id);
-    if (role == Qt::ToolTipRole) return i.column() == 1 ? g.evidence : g.folder;
+    if (role == Qt::ToolTipRole) return i.column() == 1 ? (developerText.isEmpty() ? g.folder : developerText) : g.folder;
     return {};
 }
 QVariant GameModel::headerData(int section, Qt::Orientation o, int role) const {
-    if (o == Qt::Horizontal && role == Qt::DisplayRole) return QStringList{"Game", "Engine", "Status"}.value(section);
+    if (o == Qt::Horizontal && role == Qt::DisplayRole) return QStringList{"Game", "Developer", "Status"}.value(section);
     return {};
 }
 void GameModel::load(const Library &lib, const QList<PeerGame> &peers) {
@@ -131,7 +133,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     top->addWidget(libraryCount_);
     top->addSpacing(8);
 
-    search_ = new QLineEdit(headerBar); search_->setObjectName("librarySearch"); search_->setPlaceholderText("Search titles, engines, status…");
+    search_ = new QLineEdit(headerBar); search_->setObjectName("librarySearch"); search_->setPlaceholderText("Search titles, developers, status…");
     search_->addAction(uiIcon("search"), QLineEdit::LeadingPosition); search_->setClearButtonEnabled(true);
     top->addWidget(search_, 1);
 
@@ -1021,7 +1023,7 @@ void Window::addGame() {
     auto folderTabLayout = new QVBoxLayout(folderTab); folderTabLayout->setContentsMargins(14, 14, 14, 14); folderTabLayout->setSpacing(12);
     QVBoxLayout *folderCardBody = nullptr;
     folderTabLayout->addWidget(sectionCard("Import existing folder", folderTab, &folderCardBody));
-    auto folderNote = new QLabel("Move a game folder into Games, then detect its engine and executable. If it is already directly inside Games, Novelty scans it in place.", &dialog);
+    auto folderNote = new QLabel("Move a game folder into Games and detect its executable. If it is already directly inside Games, Novelty scans it in place.", &dialog);
     folderNote->setProperty("muted", true); folderNote->setWordWrap(true);
     folderCardBody->addWidget(folderNote);
     auto folderForm = new QFormLayout; folderForm->setHorizontalSpacing(16); folderForm->setVerticalSpacing(12);

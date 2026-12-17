@@ -255,25 +255,39 @@ QRectF MonthlyPlaytimeChart::plotArea() const {
     return QRectF(56, 52, std::max(1, width() - 78), std::max(1, height() - 96));
 }
 
-double MonthlyPlaytimeChart::maxPercent() const {
-    if (yearTotalMs_ <= 0) return 100.0;
-    double highest = 0.0;
-    for (const auto &m : months_) {
-        highest = std::max(highest, 100.0 * double(m.totalMs) / double(yearTotalMs_));
+MonthlyPlaytimeChart::MonthlyAxis MonthlyPlaytimeChart::axisScale() const {
+    qint64 highest = 0;
+    for (const auto &m : months_) highest = std::max(highest, m.totalMs);
+    if (highest <= 0) return {4.0, hourMs, false};
+    if (highest < qint64(hourMs)) {
+        const double mins = std::max(4.0, double(highest) / 60000.0);
+        double step = 1.0;
+        if (mins > 40.0) step = 15.0;
+        else if (mins > 20.0) step = 10.0;
+        else if (mins > 12.0) step = 5.0;
+        else if (mins > 8.0) step = 3.0;
+        else if (mins > 4.0) step = 2.0;
+        const double maxUnits = std::ceil(mins / (step * 4.0)) * step * 4.0;
+        return {std::max(4.0, maxUnits), 60000.0, true};
     }
-    if (highest <= 12.0) return 16.0;
-    if (highest <= 20.0) return 24.0;
-    if (highest <= 28.0) return 32.0;
-    if (highest <= 36.0) return 40.0;
-    if (highest <= 48.0) return 52.0;
-    if (highest <= 60.0) return 64.0;
-    if (highest <= 80.0) return 80.0;
-    return 100.0;
+    const double hours = double(highest) / hourMs;
+    double step = 1.0;
+    if (hours > 200.0) step = 50.0;
+    else if (hours > 100.0) step = 25.0;
+    else if (hours > 60.0) step = 20.0;
+    else if (hours > 40.0) step = 15.0;
+    else if (hours > 24.0) step = 10.0;
+    else if (hours > 16.0) step = 5.0;
+    else if (hours > 12.0) step = 4.0;
+    else if (hours > 8.0) step = 3.0;
+    else if (hours > 4.0) step = 2.0;
+    const double maxUnits = std::ceil(hours / (step * 4.0)) * step * 4.0;
+    return {std::max(4.0, maxUnits), hourMs, false};
 }
 
-QList<MonthlyPlaytimeChart::SegmentHit> MonthlyPlaytimeChart::monthSegments(int monthIndex, const QRectF &plot, double maxPct) const {
+QList<MonthlyPlaytimeChart::SegmentHit> MonthlyPlaytimeChart::monthSegments(int monthIndex, const QRectF &plot, double maxMs) const {
     QList<SegmentHit> hits;
-    if (yearTotalMs_ <= 0 || monthIndex < 0 || monthIndex >= months_.size()) return hits;
+    if (maxMs <= 0.0 || monthIndex < 0 || monthIndex >= months_.size()) return hits;
     const auto &bar = months_[monthIndex];
     if (bar.totalMs <= 0) return hits;
     const double colW = plot.width() / 12.0;
@@ -281,8 +295,7 @@ QList<MonthlyPlaytimeChart::SegmentHit> MonthlyPlaytimeChart::monthSegments(int 
     const double x = plot.left() + colW * (monthIndex + 0.5) - barW * 0.5;
     double yCursor = plot.bottom();
     for (int s = 0; s < bar.slices.size(); ++s) {
-        const double pct = 100.0 * double(bar.slices[s].ms) / double(yearTotalMs_);
-        const double h = std::max(2.0, plot.height() * (pct / maxPct));
+        const double h = std::max(2.0, plot.height() * (double(bar.slices[s].ms) / maxMs));
         const double top = std::max(plot.top(), yCursor - h);
         const double actualH = yCursor - top;
         if (actualH > 0.5) hits.append({QRectF(x, top, barW, actualH), s});
@@ -312,10 +325,11 @@ void MonthlyPlaytimeChart::paintEvent(QPaintEvent *) {
     p.drawText(QRectF(width() - 180, 12, 164, 20), Qt::AlignVCenter | Qt::AlignRight, yearBadge);
 
     const QRectF plot = plotArea();
-    const double maxPct = maxPercent();
+    const auto axis = axisScale();
+    const double maxMs = axis.maxMs();
     const double colW = plot.width() / 12.0;
 
-    // Horizontal grid & Y-axis percentage labels
+    // Horizontal grid & Y-axis hours/minutes labels
     QFont axisFont = p.font(); axisFont.setPixelSize(11);
     p.setFont(axisFont);
     for (int tick = 0; tick <= 4; ++tick) {
@@ -323,8 +337,8 @@ void MonthlyPlaytimeChart::paintEvent(QPaintEvent *) {
         p.setPen(QPen(tick == 0 ? QColor(138, 163, 190, 82) : gridLine, 1, tick == 0 ? Qt::SolidLine : Qt::DashLine));
         p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
         p.setPen(inkMuted);
-        const QString tickLabel = tick == 0 ? "<1%" : QString("%1%").arg(qRound(maxPct * tick / 4.0));
-        p.drawText(QRectF(8, y - 9, 42, 18), Qt::AlignRight | Qt::AlignVCenter, tickLabel);
+        const QString tickLabel = QString::number(qRound(axis.maxUnits * tick / 4.0)) + (axis.minutes ? "m" : "h");
+        p.drawText(QRectF(6, y - 9, 44, 18), Qt::AlignRight | Qt::AlignVCenter, tickLabel);
     }
 
     // Hover vertical column backdrop (Steam Replay style)
@@ -342,7 +356,7 @@ void MonthlyPlaytimeChart::paintEvent(QPaintEvent *) {
 
     // Draw 12 stacked monthly bars + rotated month labels
     for (int m = 0; m < 12; ++m) {
-        const auto hits = monthSegments(m, plot, maxPct);
+        const auto hits = monthSegments(m, plot, maxMs);
         const bool isHoveredMonth = (m == hoveredMonth_);
         for (int idx = 0; idx < hits.size(); ++idx) {
             const auto &hit = hits[idx];
@@ -458,11 +472,11 @@ void MonthlyPlaytimeChart::paintEvent(QPaintEvent *) {
         p.setPen(QPen(QColor("#3c6087"), 1.2));
         p.drawRoundedRect(popRect, 8, 8);
 
-        // Header text
+        // Header text (hours first + % of year context)
         QFont popHead = p.font(); popHead.setPixelSize(11.5); popHead.setWeight(QFont::DemiBold);
         p.setFont(popHead); p.setPen(QColor("#eef5ff"));
-        const QString heading = QString("%1 of %2's playtime was in %3")
-            .arg(formatPercent(monthPct)).arg(year_).arg(fullMonths[hoveredMonth_]);
+        const QString heading = QString("%1 in %2 · %3 of %4")
+            .arg(formatTrackedTime(bar.totalMs), fullMonths[hoveredMonth_], formatPercent(monthPct)).arg(year_);
         p.drawText(QRectF(popRect.left() + 10, popRect.top(), popRect.width() - 20, headerH),
                    Qt::AlignVCenter | Qt::AlignLeft,
                    p.fontMetrics().elidedText(heading, Qt::ElideRight, int(popRect.width()) - 20));
@@ -477,7 +491,7 @@ void MonthlyPlaytimeChart::paintEvent(QPaintEvent *) {
         QFont capFont = p.font(); capFont.setPixelSize(11); capFont.setWeight(QFont::Normal);
         p.setFont(capFont); p.setPen(inkMuted);
         p.drawText(QRectF(listX, popRect.top() + headerH + 7, listW, 18), Qt::AlignLeft | Qt::AlignVCenter,
-                   "Of that time (" + formatTrackedTime(bar.totalMs) + "):");
+                   "Breakdown:");
 
         double ry = popRect.top() + headerH + 27;
         for (const auto &row : rows) {
@@ -494,7 +508,7 @@ void MonthlyPlaytimeChart::paintEvent(QPaintEvent *) {
             }
             QFont pctFont = p.font(); pctFont.setPixelSize(11.5); pctFont.setWeight(QFont::Bold);
             p.setFont(pctFont); p.setPen(row.active ? QColor("#ffffff") : QColor("#dce6f3"));
-            const QString lineText = row.pctText + " in " + row.title;
+            const QString lineText = row.dur + " · " + row.title;
             p.drawText(rowRect.adjusted(13, 0, -4, 0), Qt::AlignLeft | Qt::AlignVCenter,
                        p.fontMetrics().elidedText(lineText, Qt::ElideRight, int(rowRect.width()) - 17));
             ry += rowH;
@@ -510,7 +524,7 @@ void MonthlyPlaytimeChart::mouseMoveEvent(QMouseEvent *event) {
     }
     const int m = std::clamp(int((event->pos().x() - plot.left()) / plot.width() * 12.0), 0, 11);
     int slice = 0;
-    const auto hits = monthSegments(m, plot, maxPercent());
+    const auto hits = monthSegments(m, plot, axisScale().maxMs());
     for (const auto &hit : hits) {
         if (hit.rect.contains(event->pos())) { slice = hit.sliceIndex; break; }
     }

@@ -18,5 +18,7 @@ QList<GeRelease> parseGeCatalog(const QByteArray &);
 QList<ManagedRunner> managedGeRunners(const Library &);
 void syncGeProvisioningPolicy(const Library &, const QString &selectedRunner);
 QString managedRunnerRemovalIssue(const Library &, const QString &version);
+QStringList orphanedManagedRunners(const Library &, const QString &keepVersion = {});
+QStringList purgeOrphanedManagedRunners(Library &, const QString &keepVersion = {});
 void removeManagedRunner(Library &, const QString &version);
 }

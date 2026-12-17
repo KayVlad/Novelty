@@ -199,13 +199,15 @@ AllGamesPlaytimeStats readAllPlaytime(const QString &root, int year, QDate today
     }
     if (!database.db.transaction()) fail(database.db.lastError().text());
     const bool hasFocus = database.hasTable("play_focus");
+    const bool hasGames = database.hasTable("games");
+    const QString gamesJoin = hasGames ? QString(" INNER JOIN games g ON g.id=s.game_id ") : QString(" ");
     const auto boot = currentBoot(); const auto now = monotonicMs();
     QHash<QString, GamePlaytimeSummary> summaries;
     QSqlQuery query(database.db);
     query.prepare("SELECT s.game_id,s.state,s.started_utc,s.elapsed_ms,"
                   "s.start_monotonic_ms,s.boot_id,s.owner_pid,s.owner_start_ticks," +
-                  (hasFocus ? QString("f.foreground_ms,f.observed_ms FROM play_sessions s LEFT JOIN play_focus f ON f.session_id=s.session_id") :
-                              QString("NULL,NULL FROM play_sessions s")));
+                  (hasFocus ? QString("f.foreground_ms,f.observed_ms FROM play_sessions s" + gamesJoin + "LEFT JOIN play_focus f ON f.session_id=s.session_id") :
+                              QString("NULL,NULL FROM play_sessions s" + gamesJoin)));
     execute(query);
     while (query.next()) {
         const auto gameId = query.value(0).toString();
@@ -235,7 +237,8 @@ AllGamesPlaytimeStats readAllPlaytime(const QString &root, int year, QDate today
     query.finish();
     if (database.hasTable("play_focus_days")) {
         query.prepare("SELECT s.game_id,d.local_day,SUM(d.elapsed_ms) FROM play_focus_days d "
-                      "JOIN play_sessions s ON s.session_id=d.session_id GROUP BY s.game_id,d.local_day ORDER BY d.local_day");
+                      "JOIN play_sessions s ON s.session_id=d.session_id" + gamesJoin +
+                      "GROUP BY s.game_id,d.local_day ORDER BY d.local_day");
         execute(query);
         QMap<QDate, qint64> dailyTotals;
         QHash<QString, qint64> monthByGame[12];

@@ -135,7 +135,6 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
     auto gameKpiRow = new QHBoxLayout;
     gameKpiRow->setSpacing(8);
     auto statisticsTotal = makeKpiTile(gameKpiRow, gameTab, "Playtime", "statisticsTotal");
-    auto statisticsOpened = makeKpiTile(gameKpiRow, gameTab, "Opened time", "statisticsOpened");
     auto statisticsCount = makeKpiTile(gameKpiRow, gameTab, "Sessions", "statisticsCount");
     auto statisticsFirst = makeKpiTile(gameKpiRow, gameTab, "First play", "statisticsFirstPlay");
     auto statisticsLast = makeKpiTile(gameKpiRow, gameTab, "Last played", "statisticsLastPlayed");
@@ -198,7 +197,6 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
     auto allKpiRow = new QHBoxLayout;
     allKpiRow->setSpacing(8);
     auto allTotal = makeKpiTile(allKpiRow, allTab, "Total playtime", "allStatsTotal");
-    auto allOpened = makeKpiTile(allKpiRow, allTab, "Opened time", "allStatsOpened");
     auto allTitles = makeKpiTile(allKpiRow, allTab, "Titles played", "allStatsTitles");
     auto allSessions = makeKpiTile(allKpiRow, allTab, "Sessions", "allStatsSessions");
     auto allActiveDays = makeKpiTile(allKpiRow, allTab, "Active days", "allStatsActiveDays");
@@ -252,7 +250,7 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
             coverThumb->clear();
             coverThumb->setText("—");
             gameMeta->setText("No local games in this library.");
-            for (auto *lbl : {statisticsTotal, statisticsOpened, statisticsFirst, statisticsLast, statisticsCount}) lbl->setText("—");
+            for (auto *lbl : {statisticsTotal, statisticsFirst, statisticsLast, statisticsCount}) lbl->setText("—");
             statisticsNotice->setText("No recorded sessions.");
             statisticsNotice->show();
             chart->hide(); heatmap->hide(); recentHeading->hide(); history->hide();
@@ -267,27 +265,28 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
             coverThumb->setPixmap({});
             coverThumb->setText(g.name.isEmpty() ? "N" : g.name.left(1).toUpper());
         }
-        gameMeta->setText(g.engine + " · " + library_->status(g));
+        const auto dev = metadataStrings(g.metadata["developers"]).join(" · ");
+        const auto statusText = library_->status(g);
+        gameMeta->setText(dev.isEmpty() ? statusText : dev + " · " + statusText);
         try {
             const auto stats = readPlaytime(library_->root(), g.id);
             statisticsTotal->setText(formatTrackedTime(stats.foregroundMs));
-            statisticsOpened->setText(formatTrackedTime(stats.totalMs));
             statisticsFirst->setText(stats.firstPlay.isValid() ? stats.firstPlay.toLocalTime().date().toString("dd-MM-yyyy") : "—");
-            statisticsFirst->setToolTip("Earliest recorded session with opened time strictly greater than five minutes.");
+            statisticsFirst->setToolTip("Earliest recorded session longer than five minutes.");
             statisticsCount->setText(QString::number(stats.sessions));
             statisticsLast->setText(formatLastPlayed(stats.lastPlayed));
             QString hint;
             if (g.backend == "steam") hint = "Tracking is unavailable for Steam shortcuts.";
             else if (gamescopeSession()) hint = "Foreground tracking is unavailable in Steam Deck Game Mode.";
             else if (stats.active) hint = stats.focusStatus;
-            if (stats.incompleteForeground) hint += (hint.isEmpty() ? "" : "\n") + QString("Some history has no foreground measurements; its opened time is preserved.");
+            if (stats.incompleteForeground) hint += (hint.isEmpty() ? "" : "\n") + QString("Some sessions have no foreground measurements.");
             statisticsTotal->setToolTip(hint);
             const bool hasSessions = stats.sessions > 0;
             const bool unmeasured = hasSessions && stats.incompleteForeground && stats.foregroundMs == 0;
             if (unmeasured) statisticsTotal->setText("Unmeasured");
             statisticsNotice->setText(!hasSessions ? "No recorded sessions." :
-                unmeasured ? "Foreground playtime is unavailable. Opened time is still recorded." :
-                stats.incompleteForeground ? "Some sessions have no foreground measurements. Opened time is preserved." : QString());
+                unmeasured ? "Foreground playtime is unavailable for these sessions." :
+                stats.incompleteForeground ? "Some sessions have no foreground measurements." : QString());
             statisticsNotice->setVisible(!statisticsNotice->text().isEmpty());
             statisticsNotice->setToolTip(hint);
             chart->setVisible(hasSessions && !unmeasured);
@@ -300,14 +299,13 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
             for (const auto &session : stats.recent)
                 lines.append(QLocale().toString(session.started.toLocalTime(), QLocale::ShortFormat) + " · Playtime " +
                     (session.foregroundRecorded ? formatTrackedTime(session.foregroundMs, true) : "unmeasured") +
-                    " · Opened " + formatTrackedTime(session.durationMs, true) +
                     (session.state == "completed" ? QString() : " · " + session.state));
             if (lines.isEmpty()) lines.append("No recorded sessions yet.");
             QStringList previous;
             for (int i = 0; i < history->count(); ++i) previous.append(history->item(i)->text());
             if (previous != lines) { history->clear(); history->addItems(lines); }
         } catch (const std::exception &error) {
-            statisticsTotal->setText("Unavailable"); statisticsOpened->setText("Unavailable");
+            statisticsTotal->setText("Unavailable");
             statisticsTotal->setToolTip(QString::fromUtf8(error.what()));
             chart->hide(); heatmap->hide(); recentHeading->hide(); history->hide();
             statisticsNotice->setText("Activity could not be loaded.");
@@ -335,7 +333,6 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
             const bool hasSessions = all.sessions > 0;
             const bool unmeasured = hasSessions && all.incompleteForeground && all.foregroundMs == 0;
             allTotal->setText(unmeasured ? "Unmeasured" : formatTrackedTime(all.foregroundMs));
-            allOpened->setText(formatTrackedTime(all.totalMs));
             int playedTitles = 0;
             for (const auto &entry : all.perGame) if (entry.sessions > 0) ++playedTitles;
             allTitles->setText(QString("%1 / %2").arg(playedTitles).arg(games.size()));
@@ -343,8 +340,8 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
             allActiveDays->setText(QString::number(all.activeDays));
 
             allNotice->setText(!hasSessions ? "No recorded sessions across your library yet." :
-                unmeasured ? "Foreground playtime is unavailable. Opened time is still recorded." :
-                all.incompleteForeground ? "Some sessions have no foreground measurements. Opened time is preserved." : QString());
+                unmeasured ? "Foreground playtime is unavailable for these sessions." :
+                all.incompleteForeground ? "Some sessions have no foreground measurements." : QString());
             allNotice->setVisible(!allNotice->text().isEmpty());
 
             // Rank games for consistent colors across all 12 months
@@ -357,12 +354,12 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
                 MonthlyBarDisplay bar;
                 bar.month = m + 1;
                 for (const auto &slice : all.months[m]) {
-                    bar.totalMs += slice.foregroundMs;
                     const auto it = gamesById.find(slice.gameId);
-                    const QString title = it != gamesById.end() ? it->name : slice.gameId;
-                    const QImage cover = it != gamesById.end() ? cachedCover(metadataCoverPath(library_->dataRoot(), slice.gameId)) : QImage();
+                    if (it == gamesById.end()) continue;
+                    bar.totalMs += slice.foregroundMs;
+                    const QImage cover = cachedCover(metadataCoverPath(library_->dataRoot(), slice.gameId));
                     const int rank = rankByGame.value(slice.gameId, -1);
-                    bar.slices.append({slice.gameId, title, slice.foregroundMs, gameChartColor(rank, slice.gameId), cover});
+                    bar.slices.append({slice.gameId, it->name, slice.foregroundMs, gameChartColor(rank, slice.gameId), cover});
                 }
                 monthBars.append(bar);
             }
@@ -377,14 +374,14 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
             QStringList topIds;
             for (const auto &entry : all.perGame) {
                 const auto it = gamesById.find(entry.gameId);
-                const QString title = it != gamesById.end() ? it->name : entry.gameId;
+                if (it == gamesById.end()) continue;
+                const QString title = it->name;
                 const double share = all.foregroundMs > 0 ? (100.0 * double(entry.foregroundMs) / double(all.foregroundMs)) : 0.0;
                 const QString shareText = all.foregroundMs > 0 ? QString(" (%1%)").arg(qRound(share)) : QString();
-                topLines.append(QString("%1  —  %2%3 · Opened %4 · %5 %6")
+                topLines.append(QString("%1  —  %2%3 · %4 %5")
                     .arg(title,
                          entry.foregroundMs > 0 ? formatTrackedTime(entry.foregroundMs) : "0m",
-                         shareText,
-                         formatTrackedTime(entry.totalMs))
+                         shareText)
                     .arg(entry.sessions)
                     .arg(entry.sessions == 1 ? "session" : "sessions"));
                 topIds.append(entry.gameId);
@@ -400,7 +397,6 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
             }
         } catch (const std::exception &error) {
             allTotal->setText("Unavailable");
-            allOpened->setText("Unavailable");
             allNotice->setText("Library statistics could not be loaded.");
             allNotice->setToolTip(QString::fromUtf8(error.what()));
             allNotice->show();

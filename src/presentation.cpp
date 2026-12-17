@@ -325,10 +325,11 @@ void CardDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o, const
     else p.setPen(QPen(QColor("#243954"), 1.0));
     p.drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0);
 
-    // Title + engine/remote subtitle
+    // Title + developer/status subtitle (never showing abandoned "Generic" engine)
+    const QString developer = i.data(DeveloperRole).toString();
+    const QString subtitle = (remote || developer.isEmpty()) ? i.data(StatusRole).toString() : developer;
     textLine(p, QRect(r.left() + 12, r.bottom() - 63, r.width() - 24, 26), i.data().toString(), QColor("#f2f7fd"), QFont::DemiBold, 15);
-    textLine(p, QRect(r.left() + 12, r.bottom() - 37, r.width() - 46, 20),
-             remote ? i.data(StatusRole).toString() : i.data(EngineRole).toString(), QColor("#9cb3cc"), QFont::Normal, 12);
+    textLine(p, QRect(r.left() + 12, r.bottom() - 37, r.width() - 46, 20), subtitle, QColor("#9cb3cc"), QFont::Normal, 12);
 
     // Status indicator dot centered at (r.right() - 18, r.bottom() - 27) with exact statusColor fill
     const QColor dotColor = statusColor(i.data(StatusRole).toString(), i.data(SetupPendingRole).toBool());
@@ -403,14 +404,19 @@ void LibraryRowDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
         f.setPixelSize(12);
         f.setWeight(QFont::Medium);
         p.setFont(f);
-        const int textW = p.fontMetrics().horizontalAdvance(text);
-        const QRectF pill(r.left() + 8, r.center().y() - 11, std::min<qreal>(r.width() - 16, textW + 18), 22);
-        p.setPen(QPen(selected ? QColor("#3d658f") : QColor("#253c59"), 1));
-        p.setBrush(selected ? QColor("#23476d") : QColor("#162942"));
-        p.drawRoundedRect(pill, 5, 5);
-        p.setPen(selected ? QColor("#d6e7f8") : QColor("#9db4ce"));
-        p.drawText(pill.adjusted(8, 0, -8, 0), Qt::AlignLeft | Qt::AlignVCenter,
-                   p.fontMetrics().elidedText(text, Qt::ElideRight, int(pill.width()) - 16));
+        if (text.isEmpty() || text == "—") {
+            p.setPen(QColor("#69809b"));
+            p.drawText(r.adjusted(10, 0, -10, 0), Qt::AlignLeft | Qt::AlignVCenter, "—");
+        } else {
+            const int textW = p.fontMetrics().horizontalAdvance(text);
+            const QRectF pill(r.left() + 8, r.center().y() - 11, std::min<qreal>(r.width() - 16, textW + 18), 22);
+            p.setPen(QPen(selected ? QColor("#3d658f") : QColor("#253c59"), 1));
+            p.setBrush(selected ? QColor("#23476d") : QColor("#162942"));
+            p.drawRoundedRect(pill, 5, 5);
+            p.setPen(selected ? QColor("#d6e7f8") : QColor("#9db4ce"));
+            p.drawText(pill.adjusted(8, 0, -8, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                       p.fontMetrics().elidedText(text, Qt::ElideRight, int(pill.width()) - 16));
+        }
     } else {
         const QColor dotColor = statusColor(index.data(StatusRole).toString(), index.data(SetupPendingRole).toBool());
         const QPointF dotCenter(r.left() + 14, r.center().y());

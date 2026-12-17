@@ -166,13 +166,15 @@ int main(int argc, char **argv) {
                 addDay("m9", gameC, 10, 9, 7200000);
                 addDay("m10", gameC, 11, 12, 9000000);
                 addDay("m11", gameC, 12, 5, 11000000);
+                // Orphaned session for a removed game ID must not leak raw IDs into All Games stats.
+                addDay("m_orphan", "99999999", 8, 20, 18000000);
                 q.finish(); db.close();
             }
             QSqlDatabase::removeDatabase("monthly-fixture");
 
             const auto all = readAllPlaytime(multiRoot, QDate::currentDate().year());
-            require(all.months.size() == 12 && all.months[6].size() == 3 && all.months[7].size() == 2 && all.yearForegroundMs > 100000000,
-                    "readAllPlaytime monthly aggregation incorrect");
+            require(all.months.size() == 12 && all.months[6].size() == 3 && all.months[7].size() == 2 && all.perGame.size() == 3 && all.yearForegroundMs > 100000000,
+                    "readAllPlaytime monthly aggregation or orphan filtering incorrect");
 
             Window multi(multiRoot, QString::fromLocal8Bit(argv[1])); multi.show();
             bool verifiedStats = false;

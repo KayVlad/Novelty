@@ -256,6 +256,35 @@ void interruptedUpdates(const QString &base) {
                 "interrupted update closes installation locks and removes its temporary request");
     }
 }
+void orphanedCleanup(const QString &base) {
+    const auto root = base + "/OrphanCleanup"; QDir().mkpath(root); Library library(root);
+    const auto orphan = library.dataRoot() + "/runners/GE-Proton91-1";
+    const auto pinned = library.dataRoot() + "/runners/GE-Proton91-2";
+    const auto latest = library.dataRoot() + "/runners/GE-Proton91-3";
+    managedRunnerFixture(orphan); managedRunnerFixture(pinned);
+    put(root + "/Floating/game.exe"); put(root + "/Pinned/game.exe");
+    library.import({inspect(root + "/Floating"), inspect(root + "/Pinned")}, {});
+    auto games = library.games(); auto floating = games.first(), pinnedGame = games.last();
+    floating.selectRunner("ge-proton-latest"); pinnedGame.selectRunner(pinned);
+    library.save(floating); library.save(pinnedGame);
+    library.setSettings({{"runner", "ge-proton-latest"}});
+    const auto script = base + "/install-fixture.py", catalog = base + "/cleanup-catalog.json";
+    put(script, helper);
+    QJsonArray entries;
+    for (const auto &version : {QString("GE-Proton91-3"), QString("GE-Proton91-2"), QString("GE-Proton91-1")})
+        entries.append(QJsonObject{{"tag_name", version}, {"assets", QJsonArray{
+            QJsonObject{{"name", version + ".tar.gz"}, {"size", 1}}, QJsonObject{{"name", version + ".sha512sum"}}}}});
+    put(catalog, QJsonDocument(entries).toJson());
+    setAppSetting("autoGeUpdates", true);
+    GeUpdateManager updates(root, nullptr, QUrl::fromLocalFile(catalog), script);
+    put(library.dataRoot() + "/release-update");
+    updates.checkAtStartup();
+    require(waitFor([&] { return runnerInstallationReady(root, latest) && updates.installingVersion().isEmpty(); }), "cleanup fixture install completed");
+    require(!QFileInfo::exists(orphan), "orphaned GE-Proton was not purged automatically after downloading a newer version");
+    require(QFileInfo::exists(pinned + "/proton") && QFileInfo::exists(latest + "/proton"),
+            "pinned and newly installed GE-Proton versions must be retained during cleanup");
+    require(orphanedManagedRunners(library).isEmpty(), "no orphaned managed runners should remain");
+}
 }
 int main(int argc, char **argv) {
     QApplication app(argc, argv); QCoreApplication::setApplicationName("NoveltyProtonTests");
@@ -263,6 +292,6 @@ int main(int argc, char **argv) {
     qputenv("HOME", QFile::encodeName(temp.path() + "/home"));
     qputenv("NOVELTY_TEST_APP_DATA_DIR", QFile::encodeName(temp.path() + "/app"));
     QTimer watchdog; watchdog.setSingleShot(true); QObject::connect(&watchdog, &QTimer::timeout, &app, [] { std::fprintf(stderr, "FAIL: Proton Manager fixture stalled\n"); std::_Exit(2); }); watchdog.start(20000);
-    try { externalLocations(temp.path()); externalOwnership(temp.path()); releaseListScrolling(temp.path()); jsonRunnerDefault(temp.path()); updatesAndPlay(temp.path()); interruptedUpdates(temp.path()); std::puts("PASS: Proton Manager inventory, background updates and immediate launch"); return 0; }
+    try { externalLocations(temp.path()); externalOwnership(temp.path()); releaseListScrolling(temp.path()); jsonRunnerDefault(temp.path()); updatesAndPlay(temp.path()); interruptedUpdates(temp.path()); orphanedCleanup(temp.path()); std::puts("PASS: Proton Manager inventory, background updates, orphaned cleanup and immediate launch"); return 0; }
     catch (const std::exception &error) { std::fprintf(stderr, "FAIL: %s\n", error.what()); return 1; }
 }
