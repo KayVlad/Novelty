@@ -214,6 +214,8 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     listPlay_ = new QAction(uiIcon("play"), "Play", table_); listPlay_->setObjectName("listPlayAction");
     listManage_ = new QAction(uiIcon("manage"), "Manage…", table_); listManage_->setObjectName("listManageAction");
     listStats_ = new QAction(uiIcon("stats"), "Stats…", table_); listStats_->setObjectName("listStatsAction");
+    listSyncSaves_ = new QAction(uiIcon("rescan"), "Sync saves…", table_); listSyncSaves_->setObjectName("listSyncSavesAction");
+    listSyncSaves_->setVisible(false);
     listInstall_ = new QAction(uiIcon("plus"), "Install", table_); listInstall_->setObjectName("listInstallAction");
     listInstall_->setVisible(false); table_->addAction(listInstall_);
     connect(listInstall_, &QAction::triggered, this, [this] { installFromPeer(); });
@@ -221,7 +223,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     listHook_ = new QAction(uiIcon("hook"), "Play with hook", table_); listHook_->setObjectName("listHookAction");
     listHook_->setShortcut(QKeySequence("Ctrl+Shift+P")); listHook_->setShortcutContext(Qt::WindowShortcut);
     connect(listHook_, &QAction::triggered, this, &Window::playWithHook);
-    table_->addAction(listPlay_); table_->addAction(listHook_); table_->addAction(listStats_); table_->addAction(listManage_); table_->setContextMenuPolicy(Qt::ActionsContextMenu);
+    table_->addAction(listPlay_); table_->addAction(listHook_); table_->addAction(listSyncSaves_); table_->addAction(listStats_); table_->addAction(listManage_); table_->setContextMenuPolicy(Qt::ActionsContextMenu);
     listForceClose_ = new QAction("Force close", table_); listForceClose_->setObjectName("listForceCloseAction");
     listOpenDirectory_ = new QAction(uiIcon("folder"), "Open directory", table_); listOpenDirectory_->setObjectName("listOpenDirectoryAction");
     listOpenPrefix_ = new QAction(uiIcon("folder"), "Open Prefix", table_); listOpenPrefix_->setObjectName("listOpenPrefixAction");
@@ -231,6 +233,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     connect(listOpenPrefix_, &QAction::triggered, this, [this] { openGameDirectory(true); });
     table_->setToolTip("Double-click to play. Right-click for Play, Stats and Manage, or press Ctrl+M to manage the selected game.");
     connect(listPlay_, &QAction::triggered, this, [this] { launch(); });
+    connect(listSyncSaves_, &QAction::triggered, this, [this] { syncSavesAction(selected().id); });
     connect(listStats_, &QAction::triggered, this, [this] { stats(selected().id, false); });
     connect(listManage_, &QAction::triggered, this, [this] { manage(); });
     grid_ = new GameGrid(this); grid_->setModel(proxy_); grid_->setSelectionModel(table_->selectionModel());
@@ -255,6 +258,11 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         connect(directory, &QAction::triggered, this, [this] { openGameDirectory(false); });
         connect(prefix, &QAction::triggered, this, [this] { openGameDirectory(true); });
         menu->addSeparator();
+        if (canSyncSavesWithPeer(id)) {
+            auto syncAction = menu->addAction(uiIcon("rescan"), "Sync saves…"); syncAction->setObjectName("cardSyncSavesAction");
+            syncAction->setEnabled(model_->actionsAllowed && library_ && !library_->busy(id));
+            connect(syncAction, &QAction::triggered, this, [this, id] { syncSavesAction(id); });
+        }
         auto statsAction = menu->addAction(uiIcon("stats"), "Stats…"); statsAction->setObjectName("cardStatsAction");
         connect(statsAction, &QAction::triggered, this, [this, id] { stats(id, false); });
         auto manageAction = menu->addAction(uiIcon("manage"), "Manage…"); manageAction->setObjectName("cardManageAction");
@@ -332,6 +340,11 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         if (!library_ || g.id.isEmpty() || model_->remoteGames.contains(g.id)) return;
         QMenu menu(this);
         if (listHook_->isVisible()) menu.addAction(listHook_);
+        if (canSyncSavesWithPeer(g.id)) {
+            auto syncAction = menu.addAction(uiIcon("rescan"), "Sync saves…");
+            syncAction->setEnabled(model_->actionsAllowed && !library_->busy(g.id));
+            connect(syncAction, &QAction::triggered, this, [this, id = g.id] { syncSavesAction(id); });
+        }
         auto statsAction = menu.addAction(uiIcon("stats"), "Stats…");
         connect(statsAction, &QAction::triggered, this, [this, id = g.id] { stats(id, false); });
         if (canForceCloseGame(*library_, g.id)) {
@@ -738,6 +751,10 @@ Window::~Window() {
     peerDiscovery_.reset();
     for (auto connection : catalogueConnections_) { connection->close(); delete connection; }
     catalogueConnections_.clear();
+    cataloguePeers_.clear();
+    onlinePeers_.clear();
+    peerGames_.clear();
+    peerLastAttempt_.clear();
     saveListener_.reset();
 }
 void Window::retryPendingServerSaves() {
@@ -921,6 +938,9 @@ void Window::selectGame() {
     listHook_->setVisible(valid && accessible && !remote && hookGameEligible(g));
     listHook_->setEnabled(canLaunch && hookRequest_.isEmpty());
     listPlay_->setVisible(!remote); listStats_->setVisible(!remote); listManage_->setVisible(!remote); listInstall_->setVisible(remote);
+    const bool showPeerSync = valid && canSyncSavesWithPeer(g.id);
+    listSyncSaves_->setVisible(showPeerSync);
+    listSyncSaves_->setEnabled(showPeerSync && model_->actionsAllowed && !library_->busy(g.id));
     listStats_->setEnabled(valid && accessible && !remote);
     listForceClose_->setVisible(valid && accessible && !remote && canForceCloseGame(*library_, g.id));
     listOpenDirectory_->setVisible(!remote); listOpenPrefix_->setVisible(!remote);
@@ -1310,5 +1330,16 @@ void Window::openGameDirectory(bool prefix) {
     const auto path = prefix ? library_->prefix(game.id) : game.folder;
     if (!QFileInfo(path).isDir()) { message("Directory unavailable: " + path); return; }
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path))) message("Could not open directory: " + path);
+}
+bool Window::canSyncSavesWithPeer(const QString &id) const {
+    if (!library_ || !rootAvailable() || id.isEmpty() || model_->remoteGames.contains(id) || onlinePeers_.isEmpty())
+        return false;
+    try { return !loadSaveServerConfig(*library_).enabled; }
+    catch (const std::exception &) { return false; }
+}
+void Window::syncSavesAction(const QString &id) {
+    if (!canSyncSavesWithPeer(id)) return;
+    try { syncSavesFromPeer(id, this); refresh(); }
+    catch (const std::exception &e) { QMessageBox::information(this, "Sync saves", QString::fromUtf8(e.what())); }
 }
 }

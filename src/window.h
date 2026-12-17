@@ -107,6 +107,8 @@ private:
     QDialog *umuJob_ = nullptr;
     void queueAutomaticMetadata(const QString &id);
     void startNextAutomaticMetadata();
+    bool canSyncSavesWithPeer(const QString &id) const;
+    void syncSavesAction(const QString &id);
     void retryPendingServerSaves();
     Game selected() const;
     void queryPeerGames(const TrustedPeer &);
@@ -116,6 +118,7 @@ private:
     std::unique_ptr<LanDiscovery> peerDiscovery_;
     QSet<LanConnection *> catalogueConnections_;
     QSet<QString> cataloguePeers_;
+    QSet<QString> onlinePeers_;
     QHash<QString, QList<PeerGame>> peerGames_;
     QHash<QString, qint64> peerLastAttempt_;
     QString lanListenIssue_;
@@ -132,7 +135,7 @@ private:
     QLabel *synopsisHeading_, *tagsHeading_;
     QPushButton *scanButton_, *detailPrimaryAction_, *detailManageAction_;
     QToolButton *detailMoreAction_;
-    QAction *listHook_, *listPlay_, *listManage_, *listStats_, *listInstall_, *listForceClose_, *listOpenDirectory_, *listOpenPrefix_;
+    QAction *listHook_, *listPlay_, *listManage_, *listStats_, *listSyncSaves_, *listInstall_, *listForceClose_, *listOpenDirectory_, *listOpenPrefix_;
     QLineEdit *search_;
     QFileSystemWatcher watcher_;
     QTimer scanDelay_, scanPoll_, launchPoll_, syncTimer_, playtimeTimer_;

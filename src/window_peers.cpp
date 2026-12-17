@@ -10,7 +10,10 @@ void Window::refreshPeerGames() {
         for (const auto &peer : peers) trusted.insert(peer.fingerprint);
         bool changed = false;
         for (const auto &fingerprint : peerGames_.keys()) if (!trusted.contains(fingerprint)) {
-            peerGames_.remove(fingerprint); peerLastAttempt_.remove(fingerprint); changed = true;
+            peerGames_.remove(fingerprint); peerLastAttempt_.remove(fingerprint); onlinePeers_.remove(fingerprint); changed = true;
+        }
+        for (const auto &fingerprint : onlinePeers_.values()) if (!trusted.contains(fingerprint)) {
+            onlinePeers_.remove(fingerprint); changed = true;
         }
         if (changed) refresh();
         for (const auto &peer : peers) queryPeerGames(peer);
@@ -32,11 +35,14 @@ void Window::queryPeerGames(const TrustedPeer &peer) {
         cataloguePeers_.remove(peer.fingerprint);
         connection->close(); connection->deleteLater();
         if (!error.isEmpty()) {
-            bool changed = false;
+            bool changed = onlinePeers_.remove(peer.fingerprint);
             for (auto &game : peerGames_[peer.fingerprint]) if (game.online) { game.online = false; changed = true; }
             if (changed) refresh();
             message(peer.name + " is unavailable: " + error + " Retrying automatically.");
-        } else peerLastAttempt_[peer.fingerprint] = QDateTime::currentMSecsSinceEpoch() + 25000;
+        } else {
+            peerLastAttempt_[peer.fingerprint] = QDateTime::currentMSecsSinceEpoch() + 25000;
+            if (!onlinePeers_.contains(peer.fingerprint)) { onlinePeers_.insert(peer.fingerprint); selectGame(); }
+        }
         // Immediately drain any remaining trusted peers that were waiting on the concurrency cap.
         QTimer::singleShot(0, this, [this] {
             if (!rootAvailable() || importing_ || removing_) return;
@@ -213,13 +219,21 @@ void Window::syncSavesFromPeer(const QString &gameId, QWidget *parent) {
         if (peers.isEmpty()) return;
     }
     QStringList choices;
-    for (const auto &peer : peers)
+    int firstOnline = -1;
+    for (int i = 0; i < peers.size(); ++i) {
+        const auto &peer = peers[i];
+        const bool isOnline = onlinePeers_.contains(peer.fingerprint);
+        if (isOnline && firstOnline < 0) firstOnline = i;
         choices.append(peer.name + " · " + peer.fingerprint.left(12) +
-                       (peer.address.isEmpty() || peer.port == 0 ? " · no remembered address" : QString()));
-    QDialog chooser(parent); chooser.setWindowTitle("Transfer saves");
+                       (peer.address.isEmpty() || peer.port == 0 ? " · no remembered address" :
+                        isOnline ? " · online" : QString()));
+    }
+    QDialog chooser(parent); chooser.setWindowTitle("Sync saves");
     auto chooserLayout = new QVBoxLayout(&chooser);
     chooserLayout->addWidget(new QLabel("Choose the source device:", &chooser));
-    auto source = new QComboBox(&chooser); source->addItems(choices); chooserLayout->addWidget(source);
+    auto source = new QComboBox(&chooser); source->addItems(choices);
+    if (firstOnline >= 0) source->setCurrentIndex(firstOnline);
+    chooserLayout->addWidget(source);
     auto chooserButtons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &chooser);
     chooserLayout->addWidget(chooserButtons);
     connect(chooserButtons, &QDialogButtonBox::accepted, &chooser, &QDialog::accept);
