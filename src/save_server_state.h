@@ -18,6 +18,7 @@ enum class ServerSaveAction { Play, Download, Upload, AcceptEmpty, Conflict };
 
 QString defaultServerGameKey(const Library &, const QString &gameId);
 AcceptedServerSave loadAcceptedServerSave(const Library &, const QString &gameId);
+QJsonObject validatedServerSaveRecord(const QString &gameId, const AcceptedServerSave &);
 void saveAcceptedServerSave(const Library &, const QString &gameId, const AcceptedServerSave &);
 ServerSaveAction chooseServerSaveAction(const AcceptedServerSave &, const RemoteSaveRevision &,
                                         const QJsonObject &verifiedLive);

@@ -14,8 +14,6 @@
 
 namespace novelty {
 namespace {
-constexpr qint64 maxPayload = 512LL * 1024 * 1024;
-constexpr quint32 maxManifest = 1024 * 1024;
 constexpr qint64 chunkSize = 1024 * 1024;
 [[noreturn]] void fail(const QString &message) { throw std::runtime_error(message.toStdString()); }
 bool exists(const QString &path) {
@@ -60,7 +58,7 @@ ArchiveIndex index(const QJsonObject &manifest) {
             else if (entry["type"] == "file") {
                 const double sizeValue = entry["size"].toDouble(-1);
                 const auto hash = entry["sha256"].toString().toLatin1();
-                if (sizeValue < 0 || sizeValue > maxPayload - result.bytes ||
+                if (sizeValue < 0 || sizeValue > save_limits::payload - result.bytes ||
                     static_cast<qint64>(sizeValue) != sizeValue || hash.size() != 64)
                     fail("Save archive file size or hash is invalid.");
                 for (const auto byte : hash) if (!((byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f')))
@@ -116,7 +114,7 @@ void writePortableSaveArchive(const QString &bundleDirectory, const QString &arc
     const auto manifest = verifyPortableSaveBundle(bundleDirectory);
     const auto files = index(manifest).files;
     const auto metadata = QJsonDocument(manifest).toJson(QJsonDocument::Compact);
-    if (metadata.isEmpty() || metadata.size() > maxManifest) fail("Save archive manifest is too large.");
+    if (metadata.isEmpty() || metadata.size() > save_limits::manifest) fail("Save archive manifest is too large.");
     noLinks(archivePath);
     QSaveFile output(archivePath);
     if (!output.open(QIODevice::WriteOnly)) fail("Cannot create save archive.");
@@ -139,11 +137,11 @@ void extractPortableSaveArchive(const QString &archivePath, const QString &desti
     if (exists(destinationDirectory)) fail("Save archive destination already exists.");
     QFile input(archivePath);
     if (!input.open(QIODevice::ReadOnly) || input.size() < 12 ||
-        input.size() > maxPayload + maxManifest + 12) fail("Save archive is unavailable or too large.");
+        input.size() > save_limits::archive) fail("Save archive is unavailable or too large.");
     const auto prefix = readExact(input, 12);
     const auto length = (quint32(quint8(prefix[8])) << 24) | (quint32(quint8(prefix[9])) << 16) |
                         (quint32(quint8(prefix[10])) << 8) | quint32(quint8(prefix[11]));
-    if (prefix.left(8) != QByteArray("NVSB\0\1\0\0", 8) || length == 0 || length > maxManifest ||
+    if (prefix.left(8) != QByteArray("NVSB\0\1\0\0", 8) || length == 0 || length > save_limits::manifest ||
         input.size() < 12 + length) fail("Save archive header is invalid.");
     QJsonParseError error;
     const auto document = QJsonDocument::fromJson(readExact(input, length), &error);

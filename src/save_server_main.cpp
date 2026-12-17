@@ -29,7 +29,6 @@
 
 using namespace novelty;
 namespace {
-constexpr qint64 maxArchive = 512LL * 1024 * 1024 + 1024 * 1024 + 12;
 [[noreturn]] void fail(const QString &message) { throw std::runtime_error(message.toStdString()); }
 QByteArray tokenFor(const QString &root) {
     const auto path = QFileInfo(root).absoluteFilePath() + "/access.token";
@@ -229,7 +228,7 @@ private:
             bool sizeOk = false, revisionOk = false;
             remaining_ = headers.value("content-length").toLongLong(&sizeOk);
             expected_ = headers.value("x-expected-revision").toInt(&revisionOk);
-            if (!sizeOk || remaining_ < 12 || remaining_ > maxArchive || !revisionOk || expected_ < 0) {
+            if (!sizeOk || remaining_ < 12 || remaining_ > save_limits::archive || !revisionOk || expected_ < 0) {
                 error(413, "Content Too Large", "bad_upload_size_or_revision"); return false;
             }
             if (headers.contains("x-novelty-reconcile")) {

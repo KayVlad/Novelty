@@ -1,3 +1,4 @@
+#include "save_bundle_archive.h"
 #include "filesystem_checks.h"
 #include "filesystem_durability.h"
 #include "save_internal.h"
@@ -198,7 +199,7 @@ SaveSnapshot snapshotLocked(Library &lib, const Game &game, const SaveConfig &co
                                    {"save_compatibility", config.saveCompatibility}, {"parent_ids", parent.isEmpty() ? QJsonArray{} : QJsonArray{parent}},
                                    {"author_device", author},
                                    {"items", items}, {"files", result.files}, {"bytes", static_cast<double>(result.bytes)}};
-        if (QJsonDocument(manifest).toJson().size() > 1024 * 1024)
+        if (QJsonDocument(manifest).toJson().size() > save_limits::manifest)
             fail("Save backup metadata exceeds the portable snapshot limit. Choose a more specific save location.");
         writeJson(stage + "/manifest.json", manifest);
         verifySnapshot(stage, manifest);
@@ -297,7 +298,7 @@ QJsonObject verifyPortableSaveBundle(const QString &bundleDirectory) {
     noLinks(source);
     const QFileInfo root(source), metadata(source + "/manifest.json");
     noLinks(metadata.absoluteFilePath());
-    if (!root.isDir() || metadata.size() < 1 || metadata.size() > 1024 * 1024)
+    if (!root.isDir() || metadata.size() < 1 || metadata.size() > save_limits::manifest)
         fail("Portable save bundle or its manifest is unavailable.");
     const auto manifest = readJson(metadata.absoluteFilePath());
     if (manifest["schema"].toInt() != 2 || !validToken(manifest["id"].toString()) ||
@@ -306,7 +307,7 @@ QJsonObject verifyPortableSaveBundle(const QString &bundleDirectory) {
         fail("Portable save bundle identity or version is invalid.");
     const auto items = manifest["items"].toArray();
     if (items.isEmpty() || items.size() > 32 || manifest["files"].toInt(-1) < 0 ||
-        manifest["bytes"].toDouble(-1) < 0 || manifest["bytes"].toDouble() > 512.0 * 1024 * 1024)
+        manifest["bytes"].toDouble(-1) < 0 || manifest["bytes"].toDouble() > save_limits::payload)
         fail("Portable save bundle exceeds the server transfer limit.");
     QSet<QString> paths;
     qsizetype entries = 0;
@@ -337,7 +338,7 @@ QJsonObject inspectVerifiedLiveSaveState(const Library &lib, const QString &game
         for (const auto &value : entries) if (value.toObject()["type"] == "file") ++files;
         items.append(QJsonObject{{"scope", mapping.scope}, {"path", mapping.path}, {"entries", entries}});
     }
-    if (budget.bytes > 512LL * 1024 * 1024)
+    if (budget.bytes > save_limits::payload)
         fail("Mapped saves exceed the 512 MiB server transfer limit.");
     return {{"items", items}, {"files", files}, {"bytes", static_cast<double>(budget.bytes)},
             {"game_identity", config.gameIdentity}, {"release_identity", config.releaseIdentity},
@@ -453,7 +454,7 @@ SaveImportResult importSaveSnapshotLocked(Library &lib, const QString &gameId, c
     if (config.mappings.isEmpty()) fail("Choose this game's save location before syncing.");
     const auto source = QDir::cleanPath(bundleDirectory);
     noLinks(source);
-    if (!QFileInfo(source).isDir() || QFileInfo(source + "/manifest.json").size() > 1024 * 1024)
+    if (!QFileInfo(source).isDir() || QFileInfo(source + "/manifest.json").size() > save_limits::manifest)
         fail("Save bundle is missing or its manifest is too large.");
     const auto manifest = readJson(source + "/manifest.json");
     const auto id = manifest["id"].toString();

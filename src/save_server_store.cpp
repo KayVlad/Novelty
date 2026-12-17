@@ -1,3 +1,4 @@
+#include "save_bundle_archive.h"
 #include "filesystem_checks.h"
 #include "filesystem_durability.h"
 #include "save_server_store.h"
@@ -37,18 +38,19 @@ QString revisionFolder(const QString &game, int revision, const QString &id) {
     return game + "/revisions/" + QString::number(revision) + '-' + id;
 }
 QString freshId() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
-void copyTree(const QString &source, const QString &destination, qint64 &bytes, int &entries) {
+void copyTree(const QString &source, const QString &destination, save_limits::CopyBudget &budget,
+              int &entries, int depth = 0) {
     noLinks(source); noLinks(destination);
     const QFileInfo info(source);
-    if (info.isSymbolicLink() || ++entries > 20000) fail("Save bundle has an unsafe link or too many entries.");
+    // The verified inventory excludes the bundle root, items/ and manifest.json.
+    if (info.isSymbolicLink() || ++entries > 20000 + 3) fail("Save bundle has an unsafe link or too many entries.");
     if (info.isDir()) {
         if (!QDir().mkpath(destination)) fail("Cannot stage server save directory.");
         for (const auto &child : checkedDirectoryEntries(source))
-            copyTree(child.absoluteFilePath(), destination + '/' + child.fileName(), bytes, entries);
+            copyTree(child.absoluteFilePath(), destination + '/' + child.fileName(), budget, entries, depth + 1);
     } else if (info.isFile()) {
-        if (info.size() < 0 || info.size() > 512LL * 1024 * 1024 - bytes)
-            fail("Save bundle exceeds the 512 MiB server transfer limit.");
-        bytes += info.size();
+        if (!budget.consume(info.size(), depth == 1 && info.fileName() == "manifest.json"))
+            fail("Save payload or manifest exceeds the server transfer limit.");
         if (!QDir().mkpath(QFileInfo(destination).absolutePath()) || !QFile::copy(source, destination))
             fail("Cannot stage server save file.");
     } else fail("Save bundle contains an unsupported entry.");
@@ -271,8 +273,9 @@ ServerSaveRevision SaveServerStore::put(const QString &gameKey, int expectedRevi
         {"snapshot_id", source["id"].toString()}, {"storage_id", nonce}, {"phase", "copying"}};
     writeDurableJson(intent, publication); // establishes ownership before any copy is staged
     try {
-        qint64 bytes = 0; int entries = 0;
-        copyTree(bundleDirectory, stage, bytes, entries);
+        save_limits::CopyBudget budget;
+        int entries = 0;
+        copyTree(bundleDirectory, stage, budget, entries);
         const auto staged = verifyPortableSaveBundle(stage);
         if (staged != source) fail("Save bundle changed while staging the server revision.");
         persistTree(stage); persistParent(stage);

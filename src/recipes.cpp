@@ -492,9 +492,11 @@ QJsonObject applyLibraryPreset(const QJsonObject &current, const QJsonObject &do
     }
     if (settings.contains("default_backend")) result["backend"] = settings["default_backend"];
     if (settings.contains("default_runner")) {
-        const auto runner = resolveRunnerSelector(libraryRoot, settings["default_runner"].toString());
-        if (runner.isEmpty()) fail("Library preset runner is not installed: " + settings["default_runner"].toString());
-        result["runner"] = isRunnerAlias(settings["default_runner"].toString()) ? settings["default_runner"] : QJsonValue(runner);
+        const auto selector = settings["default_runner"].toString();
+        // Preserve portable aliases until launch, just like the Settings picker.
+        const auto runner = isRunnerAlias(selector) ? selector : resolveRunnerSelector(libraryRoot, selector);
+        if (runner.isEmpty()) fail("Library preset runner is not installed: " + selector);
+        result["runner"] = runner;
     }
     return result;
 }

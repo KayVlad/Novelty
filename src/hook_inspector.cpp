@@ -569,7 +569,8 @@ bool HookInspector::eventLine(const QByteArray &line) {
     case Kind::Stopped: stop("Text session stopped."); return true;
     case Kind::Ignore: return true;
     case Kind::StreamRemoved: {
-        pendingSince_.remove(key);
+        // Dispatch the last buffered line while the selected stream still exists.
+        flushStream(key);
         for (int i = 0; i < streams_->count(); ++i) if (streams_->item(i)->data(Qt::UserRole) == key) {
             const bool selected = streams_->currentRow() == i;
             autoSelected_ = true;

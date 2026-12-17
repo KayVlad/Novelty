@@ -20,7 +20,6 @@
 
 namespace novelty {
 namespace {
-constexpr qint64 maxArchive = 512LL * 1024 * 1024 + 1024 * 1024 + 12;
 [[noreturn]] void fail(const QString &message) { throw std::runtime_error(message.toStdString()); }
 bool validKey(const QString &key) {
     if (key.isEmpty() || key.toUtf8().size() > 256) return false;
@@ -59,7 +58,7 @@ void await(QNetworkReply &reply, int timeoutMs, QFile *download = nullptr, bool 
             const auto data = reply.read(1024 * 1024);
             if (data.isEmpty()) break;
             received += data.size();
-            if (received > maxArchive) { writeFailed = true; reply.abort(); return; }
+            if (received > save_limits::archive) { writeFailed = true; reply.abort(); return; }
             if (download) {
                 qsizetype written = 0;
                 while (written < data.size()) {

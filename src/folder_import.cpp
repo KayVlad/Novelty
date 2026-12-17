@@ -11,7 +11,7 @@
 #include <QtCore/qjsondocument.h>
 #include <QtCore/qlockfile.h>
 #include <QtCore/qprocess.h>
-#include <QtCore/qstandardpaths.h>
+#include "protected_folders.h"
 #include <QtCore/quuid.h>
 #include <stdexcept>
 #include <fcntl.h>
@@ -94,10 +94,7 @@ FolderImportResult Library::addFolder(const QString &chosen, const QString &nati
         fail("Select a game's own folder, outside Novelty's library data.");
     if (source != destination && within(source, root()))
         fail("Select a direct child of Games, or a game folder outside Games.");
-    QStringList protectedFolders{QDir::homePath(), "/tmp", "/var", "/usr", "/etc", "/opt", "/home", "/run", "/media", "/mnt"};
-    for (auto location : {QStandardPaths::DesktopLocation, QStandardPaths::DocumentsLocation, QStandardPaths::DownloadLocation})
-        protectedFolders.append(QStandardPaths::standardLocations(location));
-    for (const auto &protectedPath : protectedFolders) if (source == canonicalPath(protectedPath))
+    if (containsProtectedFolder(source))
         fail("Select a game's own folder, not a personal or system directory.");
     struct stat sourceStat{}, parentStat{};
     if (stat(QFile::encodeName(source).constData(), &sourceStat) ||

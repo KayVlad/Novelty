@@ -1,3 +1,4 @@
+#include "save_bundle_archive.h"
 #include "save_server_state.h"
 #include "saves.h"
 #include <QtCore/qcryptographichash.h>
@@ -9,6 +10,9 @@
 namespace novelty {
 namespace {
 [[noreturn]] void fail(const QString &message) { throw std::runtime_error(message.toStdString()); }
+// Indenting the inventory under live_fingerprint makes previously valid records
+// larger than their source manifest. Keep schema 1 readable and bound both paths.
+constexpr qint64 maxAcceptedBytes = 2LL * save_limits::manifest;
 bool validFingerprint(const QJsonObject &value) {
     return value["items"].isArray() && value["files"].isDouble() && value["bytes"].isDouble() &&
            value["game_identity"].isString() && value["release_identity"].isString() &&
@@ -38,7 +42,7 @@ QString defaultServerGameKey(const Library &library, const QString &gameId) {
 AcceptedServerSave loadAcceptedServerSave(const Library &library, const QString &gameId) {
     const auto path = library.gamePath(gameId, "server-accepted.json");
     if (!QFileInfo::exists(path)) return {};
-    if (QFileInfo(path).isSymbolicLink() || QFileInfo(path).size() > 1024 * 1024)
+    if (QFileInfo(path).isSymbolicLink() || QFileInfo(path).size() > maxAcceptedBytes)
         fail("Accepted server save record is invalid.");
     const auto object = readJson(path);
     AcceptedServerSave result;
@@ -57,16 +61,21 @@ AcceptedServerSave loadAcceptedServerSave(const Library &library, const QString 
         fail("Accepted server save record is invalid.");
     return result;
 }
-void saveAcceptedServerSave(const Library &library, const QString &gameId, const AcceptedServerSave &state) {
+QJsonObject validatedServerSaveRecord(const QString &gameId, const AcceptedServerSave &state) {
     if (!state.present || state.gameKey.isEmpty() || QUuid(state.serverId).isNull() ||
         state.revision < 0 || (state.revision > 0 && QUuid(state.snapshotId).isNull()) ||
         (state.revision == 0 && !state.snapshotId.isEmpty()) || !validFingerprint(state.liveFingerprint))
         fail("Cannot accept an invalid server save state.");
-    writeJson(library.gamePath(gameId, "server-accepted.json"),
-              {{"schema", 1}, {"game_id", gameId}, {"game_key", state.gameKey},
-               {"server_id", state.serverId}, {"revision", state.revision},
-               {"snapshot_id", state.snapshotId}, {"live_fingerprint", state.liveFingerprint},
-               {"fingerprint_sha256", fingerprintHash(state.liveFingerprint)}});
+    const QJsonObject record{{"schema", 1}, {"game_id", gameId}, {"game_key", state.gameKey},
+                             {"server_id", state.serverId}, {"revision", state.revision},
+                             {"snapshot_id", state.snapshotId}, {"live_fingerprint", state.liveFingerprint},
+                             {"fingerprint_sha256", fingerprintHash(state.liveFingerprint)}};
+    if (QJsonDocument(record).toJson().size() > maxAcceptedBytes)
+        fail("Accepted server save record exceeds the metadata limit.");
+    return record;
+}
+void saveAcceptedServerSave(const Library &library, const QString &gameId, const AcceptedServerSave &state) {
+    writeJson(library.gamePath(gameId, "server-accepted.json"), validatedServerSaveRecord(gameId, state));
 }
 ServerSaveAction chooseServerSaveAction(const AcceptedServerSave &accepted,
                                         const RemoteSaveRevision &remote,

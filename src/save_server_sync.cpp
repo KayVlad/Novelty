@@ -6,6 +6,7 @@
 #include <QtCore/qtemporarydir.h>
 #include <QtCore/qlockfile.h>
 #include <stdexcept>
+#include <limits>
 
 namespace novelty {
 namespace {
@@ -14,6 +15,13 @@ QJsonObject fingerprint(const QJsonObject &manifest) {
     return {{"items", manifest["items"]}, {"files", manifest["files"]}, {"bytes", manifest["bytes"]},
             {"game_identity", manifest["game_identity"]}, {"release_identity", manifest["release_identity"]},
             {"save_compatibility", manifest["save_compatibility"]}};
+}
+// Check the projected baseline before changing the server or replacing local files.
+void preflightAcceptance(const QString &gameId, const QString &key, const RemoteSaveRevision &remote,
+                         const QJsonObject &manifest, bool uploading) {
+    if (uploading && remote.revision == std::numeric_limits<int>::max()) fail("Server revision limit reached.");
+    validatedServerSaveRecord(gameId, {true, key, remote.serverId, remote.revision + (uploading ? 1 : 0),
+                                       manifest["id"].toString(), fingerprint(manifest)});
 }
 void accept(const Library &library, const QString &gameId, const QString &key,
             const RemoteSaveRevision &remote, const QJsonObject &live) {
@@ -57,6 +65,7 @@ ServerSyncResult operate(Library &library, const QString &gameId, const SaveServ
                 received.snapshotId != remote.snapshotId || received.files != remote.files)
                 fail("Server revision changed during download. Local saves were preserved.");
             const auto manifest = verifyPortableSaveBundle(bundle);
+            preflightAcceptance(gameId, key, received, manifest, false);
             importSaveSnapshotDuringLaunch(library, gameId, bundle);
             restoreSaveSnapshotDuringLaunch(library, gameId, received.snapshotId);
             const auto applied = inspectVerifiedLiveSaveState(library, gameId);
@@ -70,6 +79,7 @@ ServerSyncResult operate(Library &library, const QString &gameId, const SaveServ
         const auto manifest = verifyPortableSaveBundle(bundle);
         if (fingerprint(manifest) != live)
             fail("Local saves changed while preparing the server upload.");
+        preflightAcceptance(gameId, key, remote, manifest, true);
         const auto uploaded = client.upload(key, remote.revision, bundle);
         if (uploaded.serverId != remote.serverId) fail("Save server identity changed during upload.");
         accept(library, gameId, key, uploaded, live);
@@ -161,8 +171,10 @@ void resolveServerSaveConflict(Library &library, const QString &gameId, const Sa
     if (chooseLocal) {
         const auto snapshot = captureVerifiedSaveStateDuringLaunch(library, gameId, "before conflict resolution");
         const auto bundle = verifiedSaveSnapshotBundle(library, gameId, snapshot.id);
-        if (fingerprint(verifyPortableSaveBundle(bundle)) != live)
+        const auto manifest = verifyPortableSaveBundle(bundle);
+        if (fingerprint(manifest) != live)
             fail("Local saves changed while preparing the upload. Review them again.");
+        preflightAcceptance(gameId, key, remote, manifest, true);
         accepted = client.upload(key, remote.revision, bundle, 30000, remote.serverId);
         applied = live;
     } else {
@@ -177,6 +189,7 @@ void resolveServerSaveConflict(Library &library, const QString &gameId, const Sa
             accepted.snapshotId != remote.snapshotId || accepted.files != remote.files)
             fail("Server saves changed during download. Review them again.");
         const auto manifest = verifyPortableSaveBundle(bundle);
+        preflightAcceptance(gameId, key, accepted, manifest, false);
         importSaveSnapshotDuringLaunch(library, gameId, bundle);
         restoreSaveSnapshotDuringLaunch(library, gameId, accepted.snapshotId);
         applied = inspectVerifiedLiveSaveState(library, gameId);
