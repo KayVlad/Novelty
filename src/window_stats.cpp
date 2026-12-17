@@ -111,6 +111,8 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
     pickerCol->addWidget(pickerHeading);
     auto gameSelector = new QComboBox(selectorCard);
     gameSelector->setObjectName("statsGameSelector");
+    gameSelector->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    gameSelector->setMinimumContentsLength(22);
     gameSelector->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     for (const auto &item : games) gameSelector->addItem(item.name, item.id);
     pickerCol->addWidget(gameSelector);

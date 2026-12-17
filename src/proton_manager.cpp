@@ -295,19 +295,22 @@ QString manageProton(QWidget *parent, Library &library, GeUpdateManager &updates
                     needsReview ? "Unavailable, receipt needs review" : "Available";
                 auto item = new QListWidgetItem(installed); item->setData(Qt::UserRole, version);
                 item->setToolTip(found.isEmpty() ? managedVersions.value(version).path : found);
-                auto widget = new QWidget(installed); auto line = new QHBoxLayout(widget); line->setContentsMargins(5, 2, 5, 2);
+                auto widget = new QWidget(installed); auto line = new QHBoxLayout(widget); line->setContentsMargins(6, 4, 6, 4);
                 auto label = new QLabel(version + " · " + state, widget); label->setTextFormat(Qt::PlainText); line->addWidget(label, 1);
                 // Only catalog releases can be installed, and existing directories are never overwritten.
                 if (managedVersions.contains(version)) {
                     auto button = new QPushButton("Remove", widget); button->setObjectName("removeGe_" + version);
+                    button->setStyleSheet("padding: 4px 12px; min-height: 24px;");
                     button->setEnabled(managedVersions.value(version).verified && !active); line->addWidget(button);
                     QObject::connect(button, &QPushButton::clicked, &dialog, [&, version] { removeVersion(version); });
                 } else if (std::any_of(updates.catalog().cbegin(), updates.catalog().cend(), [&](const auto &release) { return release.version == version; })) {
                     auto button = new QPushButton("Install", widget); button->setObjectName("installGe_" + version);
+                    button->setStyleSheet("padding: 4px 12px; min-height: 24px;");
                     button->setEnabled(!active && found.isEmpty() && !needsReview && !installing && updates.installingVersion().isEmpty() && !updates.checking()); line->addWidget(button);
                     QObject::connect(button, &QPushButton::clicked, &dialog, [&, version] { localStatus.clear(); updates.install(version); signature.clear(); });
                 }
-                item->setSizeHint(widget->sizeHint()); installed->setItemWidget(item, widget);
+                const auto hint = widget->sizeHint();
+                item->setSizeHint(QSize(hint.width(), std::max(48, hint.height() + 12))); installed->setItemWidget(item, widget);
                 if (version == current) installed->setCurrentItem(item);
             }
             installed->doItemsLayout();

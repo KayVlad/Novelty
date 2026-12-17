@@ -477,12 +477,12 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
 
         QCheckBox { spacing: 8px; color: #dce6f3; background: transparent; }
         QCheckBox:disabled { color: #6c819a; }
-        QCheckBox::indicator { width: 16px; height: 16px; border-radius: 4px; background: #13243a; border: 1px solid #3d5a7c; }
-        QCheckBox::indicator:hover { background: #1c324e; border-color: #62a4dc; }
-        QCheckBox::indicator:checked { background: #2d5e8a; border-color: #5b97cb; image: url("%1"); }
-        QCheckBox::indicator:checked:hover { background: #3971a3; border-color: #71b0e0; }
-        QCheckBox::indicator:disabled { background: #0e1b2d; border-color: #24364d; }
-        QCheckBox::indicator:checked:disabled { background: #1a334d; border-color: #2c4a6b; image: url("%2"); }
+        QCheckBox::indicator, QAbstractItemView::indicator { width: 16px; height: 16px; border-radius: 4px; background: #13243a; border: 1px solid #3d5a7c; }
+        QCheckBox::indicator:hover, QAbstractItemView::indicator:hover { background: #1c324e; border-color: #62a4dc; }
+        QCheckBox::indicator:checked, QAbstractItemView::indicator:checked { background: #2d5e8a; border-color: #5b97cb; image: url("%1"); }
+        QCheckBox::indicator:checked:hover, QAbstractItemView::indicator:checked:hover { background: #3971a3; border-color: #71b0e0; }
+        QCheckBox::indicator:disabled, QAbstractItemView::indicator:disabled { background: #0e1b2d; border-color: #24364d; }
+        QCheckBox::indicator:checked:disabled, QAbstractItemView::indicator:checked:disabled { background: #1a334d; border-color: #2c4a6b; image: url("%2"); }
 
         QListView#gameGrid { background: transparent; border: none; outline: none; }
         QListWidget { background: #0d1a2c; border: 1px solid #243a56; border-radius: 6px; padding: 3px; outline: none; }

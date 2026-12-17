@@ -30,41 +30,54 @@ bool openLibraryHygieneDialog(QWidget *parent, Library &library) {
     layout->setContentsMargins(18, 16, 18, 16);
     layout->setSpacing(12);
 
-    auto *summary = new QLabel(&dialog);
+    auto *scroll = new QScrollArea(&dialog);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *scrollContent = new QWidget(scroll);
+    auto *body = new QVBoxLayout(scrollContent);
+    body->setContentsMargins(0, 0, 2, 0);
+    body->setSpacing(12);
+
+    auto *summary = new QLabel(scrollContent);
     summary->setObjectName("hygieneSummary");
     summary->setTextFormat(Qt::PlainText);
     summary->setWordWrap(true);
-    layout->addWidget(summary);
+    body->addWidget(summary);
 
     QVBoxLayout *safeCardBody = nullptr;
-    layout->addWidget(sectionCard("Database & internal storage", &dialog, &safeCardBody));
-    auto *cleanDb = new QCheckBox(&dialog); cleanDb->setObjectName("hygieneCleanDb");
-    auto *cleanFiles = new QCheckBox(&dialog); cleanFiles->setObjectName("hygieneCleanFiles");
-    auto *cleanProton = new QCheckBox(&dialog); cleanProton->setObjectName("hygieneCleanProton");
-    auto *vacuumDb = new QCheckBox(&dialog); vacuumDb->setObjectName("hygieneVacuumDb");
+    body->addWidget(sectionCard("Database & internal storage", scrollContent, &safeCardBody));
+    auto *cleanDb = new QCheckBox(scrollContent); cleanDb->setObjectName("hygieneCleanDb");
+    auto *cleanFiles = new QCheckBox(scrollContent); cleanFiles->setObjectName("hygieneCleanFiles");
+    auto *cleanProton = new QCheckBox(scrollContent); cleanProton->setObjectName("hygieneCleanProton");
+    auto *vacuumDb = new QCheckBox(scrollContent); vacuumDb->setObjectName("hygieneVacuumDb");
     safeCardBody->addWidget(cleanDb);
     safeCardBody->addWidget(cleanFiles);
     safeCardBody->addWidget(cleanProton);
     safeCardBody->addWidget(vacuumDb);
 
     QVBoxLayout *missingCardBody = nullptr;
-    layout->addWidget(sectionCard("Missing game folders", &dialog, &missingCardBody), 1);
+    body->addWidget(sectionCard("Missing game folders", scrollContent, &missingCardBody), 1);
     auto *missingNote = new QLabel(
         "Games whose folder no longer exists on disk are kept in case a drive is disconnected or a folder was renamed. "
-        "Check any game you deleted externally to remove its library entry, playtime history, prefix, and local saves.", &dialog);
+        "Check any game you deleted externally to remove its library entry, playtime history, prefix, and local saves.", scrollContent);
     missingNote->setProperty("muted", true);
     missingNote->setWordWrap(true);
+    missingNote->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     missingCardBody->addWidget(missingNote);
 
-    auto *missingList = new QListWidget(&dialog);
+    auto *missingList = new QListWidget(scrollContent);
     missingList->setObjectName("hygieneMissingList");
-    missingList->setMinimumHeight(110);
+    missingList->setMinimumHeight(88);
     missingCardBody->addWidget(missingList, 1);
 
-    auto *missingEmpty = new QLabel("All registered game folders are present on disk.", &dialog);
+    auto *missingEmpty = new QLabel("All registered game folders are present on disk.", scrollContent);
     missingEmpty->setObjectName("hygieneMissingEmpty");
     missingEmpty->setProperty("muted", true);
     missingCardBody->addWidget(missingEmpty);
+
+    scroll->setWidget(scrollContent);
+    layout->addWidget(scroll, 1);
 
     auto *status = new QLabel(&dialog);
     status->setObjectName("hygieneStatus");
@@ -130,10 +143,10 @@ bool openLibraryHygieneDialog(QWidget *parent, Library &library) {
         const int fileCount = current.totalOrphanedPaths();
         const bool filesSafe = !current.pendingRecovery && !current.activeOperations;
         cleanFiles->setText(fileCount > 0
-            ? QString("Orphaned internal folders & temp files — %1 %2 (%3)")
+            ? QString("Orphaned internal folders && temp files — %1 %2 (%3)")
                 .arg(fileCount).arg(fileCount == 1 ? "item" : "items")
                 .arg(formatDiskSize(current.totalOrphanedBytes()))
-            : "Orphaned internal folders & temp files — none found");
+            : "Orphaned internal folders && temp files — none found");
         cleanFiles->setEnabled(fileCount > 0 && filesSafe);
         cleanFiles->setChecked(fileCount > 0 && filesSafe);
 
