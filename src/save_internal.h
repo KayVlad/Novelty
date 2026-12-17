@@ -55,7 +55,7 @@ QList<SaveMapping> recipeMappings(const Library &lib, const SaveConfig &config);
 void resolveDeclaredSavePaths(Library &lib, const Game &game, SaveConfig &config);
 QString saveNameKey(const QString &name);
 QList<SaveMapping> heuristicSaveMappings(const Library &lib, const Game &game);
-void discoverSavePaths(Library &lib, const Game &game);
+void discoverSavePaths(Library &lib, const Game &game, qint64 sessionStartMs = 0);
 
 struct SnapshotBudget { qint64 bytes = 0; int entries = 0; };
 QJsonArray inventory(const QString &path, SnapshotBudget *budget = nullptr, bool hashes = true);

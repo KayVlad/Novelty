@@ -339,6 +339,7 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
         lib.recordStatus(id, extra || !tool.isEmpty() ? "Configuring" : "Running",
             extra ? "Running another executable" : debugWine ? "Wine debug enabled for this launch" : tool.isEmpty() ? QString() : "Prefix tool: " + tool);
         const bool ordinaryPlay = !extra && tool.isEmpty();
+        const qint64 sessionStartMs = QDateTime::currentMSecsSinceEpoch();
         QString discoveryIssue, snapshotIssue;
         if (ordinaryPlay) {
             try { finishPostExitSaveSnapshot(lib, g); }
@@ -355,7 +356,7 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
                 log.write(("Save capture blocked by recovery: " + issue + "\n").toUtf8());
                 return;
             }
-            try { finishSaveObservation(lib, g); discoveryIssue.clear(); }
+            try { finishSaveObservation(lib, g, sessionStartMs); discoveryIssue.clear(); }
             catch (const std::exception &e) { discoveryIssue = QString::fromUtf8(e.what()); log.write(("Save discovery needs attention: " + discoveryIssue + "\n").toUtf8()); }
             try { queuePostExitSaveSnapshot(lib, g); finishPostExitSaveSnapshot(lib, g); snapshotIssue.clear(); }
             catch (const std::exception &e) { snapshotIssue = QString::fromUtf8(e.what()); log.write(("Save snapshot pending: " + snapshotIssue + "\n").toUtf8()); }

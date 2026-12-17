@@ -456,6 +456,9 @@ private:
                 metadataResults_->hide();
                 linkMetadata_->hide();
                 invalidateCover(path);
+                try { refreshSaveDiscovery(lib(), lib().game(g_.id)); }
+                catch (const std::exception &) {}
+                renderSaveStatus();
                 updateMetadata();
                 window_.refresh();
                 if (metadataStatus_->text().isEmpty() || metadataStatus_->text() == "Fetching VNDB metadata…")
@@ -889,6 +892,14 @@ private:
         });
         connect(saveCandidates_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item) {
             if (!item) return;
+            if (!draftMappings_.isEmpty()) {
+                confirmedLocations_->blockSignals(true);
+                confirmedLocations_->setCurrentRow(-1);
+                confirmedLocations_->blockSignals(false);
+                editingMapping_ = -1;
+                editLocation_->setEnabled(false);
+                removeLocation_->setEnabled(false);
+            }
             mappingPath_->setText(item->text());
             mappingPath_->setModified(true);
             saveMessage_->clear();
@@ -996,15 +1007,26 @@ private:
         editLocation_->setEnabled(editingMapping_ >= 0);
         removeLocation_->setEnabled(editingMapping_ >= 0);
         saveCandidates_->clear();
-        const auto candidates = draftMappings_.isEmpty() ? saveDiscoveryCandidates(lib(), g_.id) : QList<SaveMapping>{};
+        const auto candidates = draftMappings_.isEmpty()
+            ? saveDiscoveryCandidates(lib(), g_.id)
+            : additionalSaveCandidates(lib(), g_.id, draftMappings_);
+        candidateLabel_->setText(draftMappings_.isEmpty()
+            ? "Possible save locations"
+            : "Additional save locations detected (click to add)");
         candidateLabel_->setVisible(!candidates.isEmpty());
         saveCandidates_->setVisible(!candidates.isEmpty());
         for (const auto &candidate : candidates)
             new QListWidgetItem(displaySaveLocation(candidate), saveCandidates_);
+        QString sourceSuffix;
+        if (config.discoverySource == "manifest") sourceSuffix = " (matched via VNDB manifest)";
+        else if (config.discoverySource == "observed") sourceSuffix = " (detected after play)";
+        else if (config.discoverySource == "engine") sourceSuffix = " (detected from engine)";
+        else if (config.discoverySource == "recipe") sourceSuffix = " (from save recipe)";
         discoveryStatus_->setText(draftMappings_.isEmpty() ? (candidates.isEmpty() ?
             "Not found — select a save folder or file. Novelty will check again after Play." :
             "Possible save locations found. Select one below, then press Save to confirm.") :
-            QString::number(draftMappings_.size()) + " confirmed save locations");
+            QString::number(draftMappings_.size()) + (draftMappings_.size() == 1 ? " confirmed save location" : " confirmed save locations") +
+            (mappingsDirty() ? QString() : sourceSuffix));
     }
 
     void browseSaveLocationAction() {

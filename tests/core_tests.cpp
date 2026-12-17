@@ -813,6 +813,68 @@ void testSaveDiscovery(const QString &base) {
             hasCandidate("prefix", "drive_c/ProgramData/Softpal/GameZ") &&
             vnCandidates.size() == 6,
             "VN-specific save discovery catches studio/edition/public/programdata/root saves without Wine boilerplate");
+    // Additional candidates continue surfacing unmapped locations after a single-file mapping.
+    const auto extraAfterFile = additionalSaveCandidates(vnLib, vnGame.id, {{"game", "save0.dat"}});
+    require(extraAfterFile.size() == 5 &&
+            std::none_of(extraAfterFile.begin(), extraAfterFile.end(),
+                         [](const SaveMapping &m) { return m.scope == "game" && m.path == "save0.dat"; }),
+            "additionalSaveCandidates surfaces unmapped save folders without duplicating existing mappings");
+
+    // Tier 1 (100% confidence): VNDB save manifest auto-locks single-variant & disambiguated multi-variant titles.
+    const auto manifestRoot = base + "/VNDB manifest discovery";
+    touch(manifestRoot + "/Wanko/WANKO.EXE");
+    Library manifestLib(manifestRoot); manifestLib.import({inspect(manifestRoot + "/Wanko")}, {});
+    auto wanko = manifestLib.games().first();
+    wanko.metadata["id"] = "v812";
+    manifestLib.save(wanko);
+    refreshSaveDiscovery(manifestLib, manifestLib.game(wanko.id));
+    const auto wankoCfg = loadSaveConfig(manifestLib, wanko.id);
+    require(wankoCfg.discoveryState == "identified" && wankoCfg.discoverySource == "manifest" &&
+            wankoCfg.mappings.size() == 2 && wankoCfg.mappings[0].path == "save" &&
+            wankoCfg.mappings[1].path == "save0.dat",
+            "VNDB manifest auto-locks multi-path save mappings (Wanko save/ + save0.dat)");
+
+    touch(manifestRoot + "/Hoshi/toneworks/星織ユメミライ Perfect Edition/SiglusEngine.exe");
+    manifestLib.import({inspect(manifestRoot + "/Hoshi")}, {});
+    Game hoshi;
+    for (const auto &g : manifestLib.games()) if (g.folder.endsWith("/Hoshi")) hoshi = g;
+    hoshi.metadata["id"] = "v14265";
+    manifestLib.save(hoshi);
+    refreshSaveDiscovery(manifestLib, manifestLib.game(hoshi.id));
+    const auto hoshiCfg = loadSaveConfig(manifestLib, hoshi.id);
+    require(hoshiCfg.discoveryState == "identified" && hoshiCfg.discoverySource == "manifest" &&
+            hoshiCfg.mappings.size() == 1 && hoshiCfg.mappings.first().scope == "documents" &&
+            hoshiCfg.mappings.first().path == QString::fromUtf8("toneworks/星織ユメミライ Perfect Edition"),
+            "VNDB manifest disambiguates multi-variant titles from executable path");
+
+    // Tier 1 post-play mtime observation: unambiguous single prefix/save folder auto-locks; ambiguous writes stay suggestions.
+    const auto obsRoot = base + "/Post-play observed saves";
+    touch(obsRoot + "/ObservedSingle/game.exe");
+    Library obsLib(obsRoot); obsLib.import({inspect(obsRoot + "/ObservedSingle")}, {});
+    const auto obsSingle = obsLib.games().first();
+    const qint64 startedMs = QDateTime::currentMSecsSinceEpoch();
+    touch(obsLib.prefix(obsSingle.id) + "/drive_c/users/steamuser/AppData/Roaming/WeirdStudio/slot01.sav", "progress");
+    touch(obsLib.prefix(obsSingle.id) + "/drive_c/users/steamuser/AppData/Local/dxvk/shader.dxvk-cache", "noise");
+    finishSaveObservation(obsLib, obsSingle, startedMs);
+    const auto obsSingleCfg = loadSaveConfig(obsLib, obsSingle.id);
+    require(obsSingleCfg.discoveryState == "identified" && obsSingleCfg.discoverySource == "observed" &&
+            obsSingleCfg.mappings.size() == 1 && obsSingleCfg.mappings.first().scope == "appdata" &&
+            obsSingleCfg.mappings.first().path == "WeirdStudio",
+            "unambiguous single post-play prefix save folder auto-locks with discoverySource=observed");
+
+    touch(obsRoot + "/ObservedAmbiguous/game.exe");
+    obsLib.import({inspect(obsRoot + "/ObservedAmbiguous")}, {});
+    Game obsAmb;
+    for (const auto &g : obsLib.games()) if (g.folder.endsWith("/ObservedAmbiguous")) obsAmb = g;
+    const qint64 ambStartMs = QDateTime::currentMSecsSinceEpoch();
+    touch(obsAmb.folder + "/CustomSlot/s01.bin", "slot");
+    touch(obsAmb.folder + "/kaiso.dat", "flags");
+    finishSaveObservation(obsLib, obsAmb, ambStartMs);
+    const auto obsAmbCfg = loadSaveConfig(obsLib, obsAmb.id);
+    const auto obsAmbCands = saveDiscoveryCandidates(obsLib, obsAmb.id);
+    require(obsAmbCfg.discoveryState == "searching" && obsAmbCfg.mappings.isEmpty() &&
+            obsAmbCands.size() >= 2 && obsAmbCands[0].path == "CustomSlot" && obsAmbCands[1].path == "kaiso.dat",
+            "ambiguous post-play writes stay unconfirmed suggestions ranked first");
 
     const auto priorRoot = base + "/Legacy observation";
     touch(priorRoot + "/Game/game.exe");

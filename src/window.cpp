@@ -1212,6 +1212,8 @@ void Window::addGame() {
                                                 const auto path = metadataCoverPath(library_->dataRoot(), addedId);
                                                 if (saveMetadataCover(path, image)) invalidateCover(path);
                                             }
+                                            try { refreshSaveDiscovery(*library_, library_->game(addedId)); }
+                                            catch (const std::exception &) {}
                                         }
                                     } catch (const std::exception &) {}
                                     *metaDone = true;
@@ -1278,6 +1280,8 @@ void Window::startNextAutomaticMetadata() {
                             const auto path = metadataCoverPath(library_->dataRoot(), id);
                             if (saveMetadataCover(path, image)) invalidateCover(path);
                         }
+                        try { refreshSaveDiscovery(*library_, library_->game(id)); }
+                        catch (const std::exception &) {}
                         refresh();
                     }
                 } catch (const std::exception &) { /* Network and storage failures leave Play usable. */ }

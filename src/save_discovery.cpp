@@ -1,4 +1,6 @@
 #include "save_internal.h"
+#include "default_config.h"
+#include <QtCore/qdatetime.h>
 #include <QtCore/qregularexpression.h>
 
 namespace novelty {
@@ -168,16 +170,256 @@ QList<SaveMapping> recipeMappings(const Library &lib, const SaveConfig &config) 
     if (mappings.isEmpty()) fail("Save recipe declares no locations.");
     return mappings;
 }
-void resolveDeclaredSavePaths(Library &lib, const Game &game, SaveConfig &config) {
+QList<QList<SaveMapping>> manifestVariants(const Library &lib, const Game &game) {
+    const auto vndbId = game.metadata["id"].toString().trimmed();
+    if (vndbId.isEmpty()) return {};
+    static const QJsonObject embeddedGames = [] {
+        const auto doc = QJsonDocument::fromJson(defaults::saveManifest);
+        return doc.isObject() ? doc.object()["games"].toObject() : QJsonObject{};
+    }();
+    QJsonObject entry;
+    const auto customPath = lib.dataRoot() + "/save-manifest.json";
+    if (exists(customPath)) {
+        try {
+            noLinks(customPath);
+            const auto custom = readJson(customPath);
+            if (custom["schema"].toInt() == 1 && custom["games"].isObject() &&
+                custom["games"].toObject().contains(vndbId))
+                entry = custom["games"].toObject()[vndbId].toObject();
+        } catch (const std::exception &) { /* Ignore malformed optional user manifest. */ }
+    }
+    if (entry.isEmpty() && embeddedGames.contains(vndbId))
+        entry = embeddedGames[vndbId].toObject();
+    if (entry.isEmpty() || !entry["variants"].isArray()) return {};
+    QList<QList<SaveMapping>> result;
+    for (const auto &variantVal : entry["variants"].toArray()) {
+        if (!variantVal.isArray()) continue;
+        QList<SaveMapping> group;
+        bool ok = true;
+        for (const auto &itemVal : variantVal.toArray()) {
+            const auto item = itemVal.toObject();
+            SaveMapping m{item["scope"].toString(), item["path"].toString()};
+            try { targetPath(lib, game, m); group.append(m); }
+            catch (const std::exception &) { ok = false; break; }
+        }
+        if (ok && !group.isEmpty()) result.append(group);
+    }
+    return result;
+}
+QList<SaveMapping> resolvedManifestMappings(const Library &lib, const Game &game) {
+    const auto variants = manifestVariants(lib, game);
+    if (variants.isEmpty()) return {};
+    if (variants.size() == 1) return variants.first();
+    // Multiple release variants: lock automatically when exactly one exists on disk.
+    QList<QList<SaveMapping>> present;
+    for (const auto &group : variants) {
+        bool anyExists = false;
+        for (const auto &m : group) {
+            try { if (exists(targetPath(lib, game, m))) { anyExists = true; break; } }
+            catch (const std::exception &) {}
+        }
+        if (anyExists) present.append(group);
+    }
+    if (present.size() == 1) return present.first();
+    if (present.isEmpty()) {
+        // Before first play, disambiguate when the game folder/executable path uniquely matches a variant.
+        QList<QList<SaveMapping>> hinted;
+        const auto exeParts = QDir(game.folder).relativeFilePath(game.executable).split('/', Qt::SkipEmptyParts) +
+                              QDir(game.folder).relativeFilePath(game.workingDirectory).split('/', Qt::SkipEmptyParts);
+        for (const auto &group : variants) {
+            bool matches = false;
+            for (const auto &m : group) {
+                if (m.scope == "game" && m.path.contains('/')) {
+                    const auto parent = QFileInfo(m.path).path();
+                    if (QFileInfo(game.folder + '/' + parent).isDir()) matches = true;
+                } else if (!m.path.isEmpty()) {
+                    const auto leaf = QFileInfo(m.path).fileName();
+                    if (leaf.size() >= 4 && std::any_of(exeParts.cbegin(), exeParts.cend(), [&](const QString &p) {
+                        return p.compare(leaf, Qt::CaseInsensitive) == 0;
+                    })) matches = true;
+                }
+            }
+            if (matches) hinted.append(group);
+        }
+        if (hinted.size() == 1) return hinted.first();
+    }
+    return {};
+}
+QList<SaveMapping> engineConfirmedMappings(const Library &lib, const Game &game) {
+    QList<SaveMapping> confirmed;
+    QStringList bases{game.folder};
+    const auto exeDir = QFileInfo(game.executable).absolutePath();
+    if (exeDir.startsWith(game.folder + '/') && exeDir != game.folder) bases.append(exeDir);
+    // SiglusEngine: reg.ini (#REGNAME = "studio\\title") + existing non-empty Documents/<studio>/<leaf>.
+    for (const auto &base : bases) {
+        const auto regIni = base + "/reg.ini";
+        if (!QFileInfo(regIni).isFile() || QFileInfo(regIni).isSymbolicLink()) continue;
+        QFile f(regIni);
+        if (!f.open(QIODevice::ReadOnly)) continue;
+        const auto raw = f.read(4096);
+        static const QRegularExpression regExpr(R"(#REGNAME\s*=\s*"([^"\\]+)\\)");
+        const auto m = regExpr.match(QString::fromLatin1(raw));
+        if (!m.hasMatch()) continue;
+        const auto studio = m.captured(1).trimmed();
+        if (studio.isEmpty()) continue;
+        try {
+            const auto docsStudio = mappingRoot(lib, game, "documents") + '/' + studio;
+            if (!QFileInfo(docsStudio).isDir() || QFileInfo(docsStudio).isSymbolicLink()) continue;
+            const auto subs = QDir(docsStudio).entryInfoList(QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot, QDir::Name);
+            const auto candidate = subs.size() == 1 ? subs.first().absoluteFilePath() : docsStudio;
+            if (!QDir(candidate).entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::NoSort).isEmpty()) {
+                confirmed.append(saveMappingFromPath(lib, game, candidate));
+                return confirmed;
+            }
+        } catch (const std::exception &) {}
+    }
+    return confirmed;
+}
+bool isNoiseObservedFile(const QFileInfo &info) {
+    if (!info.isFile() || info.isSymbolicLink() || info.size() > 64LL * 1024 * 1024) return true;
+    const auto name = info.fileName().toLower();
+    static const QSet<QString> noiseNames{"output_log.txt", "player.log", "player-prev.log",
+                                          "crash.txt", "error.txt", "debug.txt", "reg.ini",
+                                          "system.reg", "user.reg", "userdef.reg", ".update-timestamp"};
+    if (noiseNames.contains(name)) return true;
+    static const QStringList noiseSuffixes{".log", ".tmp", ".bak", ".old", ".exe", ".dll", ".so",
+                                           ".pdb", ".dmp", ".mdmp", ".dxvk-cache", ".vkpipeline",
+                                           ".foz", ".lock", ".lck"};
+    for (const auto &s : noiseSuffixes) if (name.endsWith(s)) return true;
+    return false;
+}
+bool isConventionalSaveFolderName(const QString &path) {
+    static const QSet<QString> known{"save", "saves", "savedata", "save_data", "userdata", "user_data",
+                                     "saved", "sav", "game/saves", "game/save", "game/savedata",
+                                     "data/save", "data/saves", "data/savedata", "system/save", "www/save"};
+    const auto lower = path.toLower();
+    return known.contains(lower) || known.contains(QFileInfo(lower).fileName());
+}
+static const QSet<QString> &prefixBoilerplate() {
+    static const QSet<QString> boilerplate{
+        "microsoft", "dxvk", "temp", "tmp", "pictures", "music", "videos", "desktop", "downloads",
+        "mypictures", "mymusic", "myvideos", "cache", "caches", "logs", "shadercache", "crashdumps",
+        "d3dscache", "vulkan", "mesa", "nvidia", "amd", "intel", "steam", "openxr", "packages",
+        "packagecache", "low", "applicationdata", "localsettings", "templates", "favorites", "links",
+        "searches", "contacts", "savedgames", "documents", "startmenu", "sendto", "recent",
+        "nethood", "printhood", "cookies", "history", "inetcache", "windows", "wine",
+        "gstreamer10", "fontconfig", "directx", "opengl", "vkd3d"
+    };
+    return boilerplate;
+}
+QList<SaveMapping> observedSaveMappings(const Library &lib, const Game &game, qint64 sessionStartMs) {
+    if (sessionStartMs <= 0) return {};
+    const qint64 cutoffMs = sessionStartMs - 1000;
+    const auto &boilerplate = prefixBoilerplate();
+    QList<SaveMapping> found;
+    QSet<QString> paths;
+    const auto add = [&](const QString &absolute) {
+        if (QFileInfo(absolute).isSymbolicLink()) return;
+        try {
+            const auto mapping = saveMappingFromPath(lib, game, absolute);
+            if (!paths.contains(absolute)) { paths.insert(absolute); found.append(mapping); }
+        } catch (const std::exception &) {}
+    };
+    // 1. Scan isolated prefix user/common directories for files written during the session.
+    QStringList prefixRoots;
+    const auto prefixDir = lib.prefix(game.id);
+    const auto users = prefixDir + "/drive_c/users";
+    int userCount = 0;
+    for (const auto &user : QDir(users).entryInfoList(QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot, QDir::Name)) {
+        if (user.fileName().compare("Public", Qt::CaseInsensitive) == 0 || ++userCount > 4) continue;
+        for (const auto &rel : {"Saved Games", "Documents", "AppData/Roaming", "AppData/Local", "AppData/LocalLow"})
+            prefixRoots.append(user.absoluteFilePath() + '/' + rel);
+    }
+    prefixRoots.append(users + "/Public/Documents");
+    prefixRoots.append(prefixDir + "/drive_c/ProgramData");
+    for (const auto &root : prefixRoots) {
+        if (!QFileInfo(root).isDir() || QFileInfo(root).isSymbolicLink()) continue;
+        int budget = 512;
+        const auto walk = [&](auto &&self, const QString &dir, int depth) -> void {
+            if (depth > 4 || budget <= 0) return;
+            bool touchedHere = false;
+            for (const auto &entry : QDir(dir).entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Name)) {
+                if (--budget < 0) return;
+                if (!isNoiseObservedFile(entry) && entry.lastModified().toMSecsSinceEpoch() >= cutoffMs) {
+                    touchedHere = true; break;
+                }
+            }
+            if (touchedHere && dir != root) { add(dir); return; }
+            for (const auto &sub : QDir(dir).entryInfoList(QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot, QDir::Name)) {
+                if (--budget < 0) return;
+                if (boilerplate.contains(saveNameKey(sub.fileName()))) continue;
+                self(self, sub.absoluteFilePath(), depth + 1);
+            }
+        };
+        walk(walk, root, 1);
+    }
+    // 2. Scan top 2 levels of game folder & executable directory, rolling subdir writes up to their folder.
+    static const QSet<QString> skipAssetDirs{"bgm", "koe", "wav", "mov", "movie", "movies", "cg", "g00",
+                                             "gan", "voice", "voices", "sound", "audio", "music", "video",
+                                             "videos", "lib", "renpy"};
+    QStringList bases{game.folder};
+    const auto exeDir = QFileInfo(game.executable).absolutePath();
+    if (exeDir.startsWith(game.folder + '/') && exeDir != game.folder) bases.append(exeDir);
+    for (const auto &base : bases) {
+        if (!QFileInfo(base).isDir() || QFileInfo(base).isSymbolicLink()) continue;
+        int budget = 512;
+        for (const auto &sub : QDir(base).entryInfoList(QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot, QDir::Name)) {
+            if (--budget < 0) break;
+            if (sub.fileName().startsWith('.') || skipAssetDirs.contains(sub.fileName().toLower())) continue;
+            bool subTouched = false;
+            for (const auto &f : QDir(sub.absoluteFilePath()).entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Name)) {
+                if (--budget < 0) break;
+                if (!isNoiseObservedFile(f) && f.lastModified().toMSecsSinceEpoch() >= cutoffMs) { subTouched = true; break; }
+            }
+            if (subTouched) { add(sub.absoluteFilePath()); continue; }
+            for (const auto &sub2 : QDir(sub.absoluteFilePath()).entryInfoList(QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot, QDir::Name)) {
+                if (--budget < 0) break;
+                if (sub2.fileName().startsWith('.') || skipAssetDirs.contains(sub2.fileName().toLower())) continue;
+                for (const auto &f : QDir(sub2.absoluteFilePath()).entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Name)) {
+                    if (--budget < 0) break;
+                    if (!isNoiseObservedFile(f) && f.lastModified().toMSecsSinceEpoch() >= cutoffMs) { add(sub2.absoluteFilePath()); break; }
+                }
+            }
+        }
+        QStringList rootFiles;
+        for (const auto &f : QDir(base).entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Name)) {
+            if (--budget < 0) break;
+            if (!isNoiseObservedFile(f) && f.lastModified().toMSecsSinceEpoch() >= cutoffMs)
+                rootFiles.append(f.absoluteFilePath());
+            if (rootFiles.size() > 8) break;
+        }
+        if (rootFiles.size() <= 8) for (const auto &rf : rootFiles) add(rf);
+    }
+    return found;
+}
+void resolveDeclaredSavePaths(Library &lib, const Game &game, SaveConfig &config, qint64 sessionStartMs = 0) {
     if (config.discoveryState != "searching" || !config.mappings.isEmpty()) return;
-    // Only an exact game/edition save rule may establish mappings automatically.
-    // Ordinary preset paths are suggestions until the user confirms them.
+    // Tier 1 (100% confidence): exact save recipe -> verified VNDB manifest -> exact engine disk hit
+    // -> unambiguous single-folder write observed during a real Play session.
     auto recipe = recipeMappings(lib, config);
     if (!recipe.isEmpty()) {
         config.mappings = recipe; config.discoveryState = "identified"; config.discoverySource = "recipe";
+    } else if (auto manifest = resolvedManifestMappings(lib, game); !manifest.isEmpty()) {
+        config.mappings = manifest; config.discoveryState = "identified"; config.discoverySource = "manifest";
+    } else if (auto engine = engineConfirmedMappings(lib, game); !engine.isEmpty()) {
+        config.mappings = engine; config.discoveryState = "identified"; config.discoverySource = "engine";
+    } else if (sessionStartMs > 0) {
+        const auto observed = observedSaveMappings(lib, game, sessionStartMs);
+        if (observed.size() == 1) {
+            const auto &only = observed.first();
+            const auto target = targetPath(lib, game, only);
+            const bool isDir = QFileInfo(target).isDir();
+            const bool highConfidence = isDir && (only.scope != "game" || isConventionalSaveFolderName(only.path));
+            if (highConfidence) {
+                config.mappings = observed; config.discoveryState = "identified"; config.discoverySource = "observed";
+            }
+        }
     }
     validate(lib, game, config);
-    if (config.discoveryState == "identified") writeJson(configPath(lib, game.id), configJson(config));
+    if (config.discoveryState == "identified") {
+        config.candidates = {};
+        writeJson(configPath(lib, game.id), configJson(config));
+    }
 }
 QString saveNameKey(const QString &name) {
     QString key;
@@ -254,15 +496,7 @@ QList<SaveMapping> heuristicSaveMappings(const Library &lib, const Game &game) {
                                            "siglusengine", "bgi", "reallive", "kirikiri", "krkr"}.contains(stem))
         titles.insert(stem);
 
-    static const QSet<QString> boilerplate{
-        "microsoft", "dxvk", "temp", "tmp", "pictures", "music", "videos", "desktop", "downloads",
-        "mypictures", "mymusic", "myvideos", "cache", "caches", "logs", "shadercache", "crashdumps",
-        "d3dscache", "vulkan", "mesa", "nvidia", "amd", "intel", "steam", "openxr", "packages",
-        "packagecache", "low", "applicationdata", "localsettings", "templates", "favorites", "links",
-        "searches", "contacts", "savedgames", "documents", "startmenu", "sendto", "recent",
-        "nethood", "printhood", "cookies", "history", "inetcache", "windows", "wine",
-        "gstreamer10", "fontconfig", "directx", "opengl", "vkd3d"
-    };
+    const auto &boilerplate = prefixBoilerplate();
     const auto titleMatches = [&](const QString &key) {
         if (titles.contains(key)) return true;
         for (const auto &title : titles)
@@ -338,32 +572,45 @@ QList<SaveMapping> heuristicSaveMappings(const Library &lib, const Game &game) {
     }
     return found;
 }
-QList<SaveMapping> candidateSaveMappings(const Library &lib, const Game &game) {
+QList<SaveMapping> candidateSaveMappings(const Library &lib, const Game &game, qint64 sessionStartMs = 0) {
     QList<SaveMapping> candidates;
     QSet<QString> targets;
     const auto append = [&](const SaveMapping &mapping) {
-        const auto target = targetPath(lib, game, mapping);
-        if (!targets.contains(target)) { targets.insert(target); candidates.append(mapping); }
+        try {
+            const auto target = targetPath(lib, game, mapping);
+            if (!targets.contains(target)) { targets.insert(target); candidates.append(mapping); }
+        } catch (const std::exception &) {}
     };
+    // Priority order: observed post-play writes -> multi-variant manifest entries -> recipe hints -> heuristics.
+    if (sessionStartMs > 0)
+        for (const auto &m : observedSaveMappings(lib, game, sessionStartMs)) append(m);
+    for (const auto &group : manifestVariants(lib, game))
+        for (const auto &m : group) append(m);
     for (const auto &value : game.recipeSaves) {
         const auto item = value.toObject();
         append({item["scope"].toString(), item["path"].toString()});
     }
-    for (const auto &mapping : heuristicSaveMappings(lib, game)) append(mapping);
+    // Keep folder candidates ranked ahead of standalone root files.
+    const auto heuristic = heuristicSaveMappings(lib, game);
+    for (const auto &m : heuristic) {
+        try { if (QFileInfo(targetPath(lib, game, m)).isDir()) append(m); }
+        catch (const std::exception &) {}
+    }
+    for (const auto &m : heuristic) append(m);
     return candidates;
 }
-void discoverSavePaths(Library &lib, const Game &game) {
+void discoverSavePaths(Library &lib, const Game &game, qint64 sessionStartMs) {
     auto config = loadSaveConfig(lib, game.id);
     if (!config.mappings.isEmpty()) return;
     if (config.discoveryState == "unidentified") {
         config.discoveryState = "searching";
         config.discoverySource.clear();
     }
-    resolveDeclaredSavePaths(lib, game, config);
+    resolveDeclaredSavePaths(lib, game, config, sessionStartMs);
     if (config.discoveryState == "identified") return;
     config.candidates = {};
     config.discoverySource.clear();
-    for (const auto &mapping : candidateSaveMappings(lib, game))
+    for (const auto &mapping : candidateSaveMappings(lib, game, sessionStartMs))
         config.candidates.append(QJsonObject{{"scope", mapping.scope}, {"path", mapping.path}});
     validate(lib, game, config);
     writeJson(configPath(lib, game.id), configJson(config));
@@ -422,10 +669,58 @@ SaveMapping saveMappingFromPath(const Library &lib, const Game &game, const QStr
 void beginSaveObservation(Library &lib, const Game &game) {
     discoverSavePaths(lib, game);
 }
-void finishSaveObservation(Library &lib, const Game &game) { discoverSavePaths(lib, game); }
+void finishSaveObservation(Library &lib, const Game &game, qint64 sessionStartMs) {
+    discoverSavePaths(lib, game, sessionStartMs);
+}
+void refreshSaveDiscovery(Library &lib, const Game &game) {
+    discoverSavePaths(lib, game);
+}
 QList<SaveMapping> saveDiscoveryCandidates(const Library &lib, const QString &gameId) {
-    if (!loadSaveConfig(lib, gameId).mappings.isEmpty()) return {};
-    return candidateSaveMappings(lib, lib.game(gameId));
+    const auto config = loadSaveConfig(lib, gameId);
+    if (!config.mappings.isEmpty()) return {};
+    // Preserve any post-play observed candidates stored in saves.json ahead of live scan results.
+    const auto game = lib.game(gameId);
+    QList<SaveMapping> merged;
+    QSet<QString> targets;
+    const auto append = [&](const SaveMapping &m) {
+        try {
+            const auto target = targetPath(lib, game, m);
+            if (!targets.contains(target)) { targets.insert(target); merged.append(m); }
+        } catch (const std::exception &) {}
+    };
+    for (const auto &val : config.candidates) {
+        const auto obj = val.toObject();
+        SaveMapping m{obj["scope"].toString(), obj["path"].toString()};
+        try { if (exists(targetPath(lib, game, m))) append(m); }
+        catch (const std::exception &) {}
+    }
+    for (const auto &m : candidateSaveMappings(lib, game)) append(m);
+    return merged;
+}
+QList<SaveMapping> additionalSaveCandidates(const Library &lib, const QString &gameId,
+                                            const QList<SaveMapping> &existingMappings) {
+    const auto game = lib.game(gameId);
+    QStringList existingTargets;
+    for (const auto &m : existingMappings) {
+        try { existingTargets.append(targetPath(lib, game, m)); }
+        catch (const std::exception &) {}
+    }
+    const auto overlaps = [&](const QString &path) {
+        for (const auto &other : existingTargets)
+            if (path == other || path.startsWith(other + '/') || other.startsWith(path + '/')) return true;
+        return false;
+    };
+    QList<SaveMapping> extras;
+    QSet<QString> seen;
+    for (const auto &m : candidateSaveMappings(lib, game)) {
+        try {
+            const auto target = targetPath(lib, game, m);
+            if (seen.contains(target) || overlaps(target) || !exists(target)) continue;
+            seen.insert(target);
+            extras.append(m);
+        } catch (const std::exception &) {}
+    }
+    return extras;
 }
 QStringList unresolvedGameSaveLocations(const Library &lib, const QString &gameId) {
     const auto game = lib.game(gameId);

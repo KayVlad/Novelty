@@ -43,6 +43,8 @@ struct PeerTransferUndo { QString rollbackSnapshotId; QString installedSnapshotI
 SaveConfig loadSaveConfig(const Library &, const QString &gameId);
 // Recipe and heuristic suggestions for an unmapped game; each needs confirmation.
 QList<SaveMapping> saveDiscoveryCandidates(const Library &, const QString &gameId);
+QList<SaveMapping> additionalSaveCandidates(const Library &, const QString &gameId,
+                                            const QList<SaveMapping> &existingMappings);
 void saveSaveConfig(Library &, const QString &gameId, const SaveConfig &);
 // Validate and normalize without writing. The caller holds the library and game locks when committing.
 QJsonObject validatedSaveConfig(const Library &, const Game &, const SaveConfig &);
@@ -97,7 +99,8 @@ QString saveRecipePath(const Library &, const SaveConfig &);
 QString saveMappingRoot(const Library &, const Game &, const QString &scope);
 SaveMapping saveMappingFromPath(const Library &, const Game &, const QString &path);
 void beginSaveObservation(Library &, const Game &); // Called with launch.lock held.
-void finishSaveObservation(Library &, const Game &); // Called after the real game process exits.
+void finishSaveObservation(Library &, const Game &, qint64 sessionStartMs = 0); // Called after the real game process exits.
+void refreshSaveDiscovery(Library &, const Game &); // Re-run discovery (e.g. right after linking VNDB metadata).
 QStringList recoverSaveObservations(Library &);
 
 } // namespace novelty
