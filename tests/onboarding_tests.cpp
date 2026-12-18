@@ -109,10 +109,9 @@ void freshAndCancel(const QString &base, const QString &launcher, const QString 
     action.start(10); window.settings();
     require(retried && !window.findChild<QDialog *>("welcomeDialog"), "Settings did not restart setup after cancellation");
     Library library(root); assertStructure(library, "general-vn");
-    bool addGamesGuidance = false;
-    for (const auto label : window.findChildren<QLabel *>())
-        if (label->text() == "Use Add game to select a folder or run an installer.") addGamesGuidance = true;
-    require(addGamesGuidance, "configured empty library must point to Add game");
+    const auto addGame = window.findChild<QPushButton *>("emptyAction");
+    require(addGame && addGame->isVisible() && addGame->isEnabled() && addGame->text() == "Add game…",
+            "configured empty library must offer Add game");
     if (!shots.isEmpty()) {
         write(shots + "/verified-structure/application-settings.json", read(appSettingsPath()));
         write(shots + "/verified-structure/library-settings.json", read(library.dataRoot() + "/settings.json"));

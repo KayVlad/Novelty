@@ -13,6 +13,7 @@
 #include <QtWidgets/qplaintextedit.h>
 #include <QtGui/qevent.h>
 #include <QtGui/qpixmap.h>
+#include <QtGui/qpainter.h>
 #include <QtGui/qaction.h>
 #include <QtWidgets/qdialog.h>
 #include <QtWidgets/qcombobox.h>
@@ -328,7 +329,30 @@ int main(int argc, char **argv) {
             if (grid->model()->rowCount() != 1 || window.findChild<QLabel *>("gameTitle")->text() != "Copy") throw std::runtime_error("Search did not update selected details");
             search->setText("no matching title");
             if (grid->currentIndex().data(LaunchableRole).toBool() || window.findChild<QLabel *>("gameTitle")->text() != "-") throw std::runtime_error("Empty search left stale launch controls");
-            search->clear();
+            const auto previewDirectory = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
+            auto table = window.findChild<QTableView *>("gameList");
+            auto listManage = table->findChild<QAction *>("listManageAction");
+            auto emptyAction = window.findChild<QPushButton *>("emptyAction");
+            auto panel = window.findChild<QWidget *>("detailPanel");
+            if (!emptyAction || !emptyAction->isVisible() || panel->isVisible() || grid->isVisible())
+                throw std::runtime_error("Empty library still shows stale game details");
+            QCoreApplication::processEvents();
+            if (!previewDirectory.isEmpty()) window.grab().save(previewDirectory + "/empty-search.png");
+            window.findChild<QPushButton *>("libraryFilter2")->click();
+            emptyAction->click(); QCoreApplication::processEvents();
+            if (!search->text().isEmpty() || grid->model()->rowCount() != 2 || !grid->isVisible() || !panel->isVisible())
+                throw std::runtime_error("Clear filters did not restore the full library and details");
+            search->setText("Copy");
+            search->setFocus();
+            QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QCoreApplication::sendEvent(search, &enter);
+            if (!grid->hasFocus()) throw std::runtime_error("Enter did not move search focus to the grid");
+            QKeyEvent find(QEvent::KeyPress, Qt::Key_F, Qt::ControlModifier);
+            QCoreApplication::sendEvent(grid, &find);
+            if (!search->hasFocus() || search->selectedText() != "Copy") throw std::runtime_error("Ctrl+F did not select the query");
+            QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            QCoreApplication::sendEvent(search, &escape);
+            if (!search->text().isEmpty()) throw std::runtime_error("Escape did not clear the search");
             // Selecting a different cover updates both list selection and the detail pane.
             grid->setCurrentIndex(grid->model()->index(1, 0));
             auto title = window.findChild<QLabel *>("gameTitle");
@@ -350,14 +374,16 @@ int main(int argc, char **argv) {
             QCoreApplication::processEvents();
             auto menu = window.findChild<QMenu *>("cardMenu");
             if (!menu || !menu->isVisible() || !menu->findChild<QAction *>("cardDeleteAction")) throw std::runtime_error("Card menu missing Manage/Delete");
-            if (!menu->findChild<QAction *>("cardOpenDirectoryAction") || !menu->findChild<QAction *>("cardOpenPrefixAction") || !menu->findChild<QAction *>("cardForceCloseAction")) throw std::runtime_error("Card game directory and Force close actions missing");
-            auto cardManage = menu->findChild<QAction *>("cardManageAction"); menu->hide();
-            QTimer::singleShot(0, &window, checkCardManage); cardManage->trigger(); menu->deleteLater();
+            for (const auto name : {"listOpenDirectoryAction", "listOpenPrefixAction", "listForceCloseAction", "listManageAction", "listPlayAction"})
+                if (!menu->actions().contains(table->findChild<QAction *>(name)))
+                    throw std::runtime_error("Grid menu does not share library actions");
+            if (!previewDirectory.isEmpty()) menu->grab().save(previewDirectory + "/actions.png");
+            menu->hide();
+            QTimer::singleShot(0, &window, checkCardManage); listManage->trigger(); menu->deleteLater();
             if (!cardManageError.isEmpty()) throw std::runtime_error(cardManageError.toStdString());
             const QString disconnected = t.path() + "/Disconnected";
             if (!QDir().rename(root, disconnected)) throw std::runtime_error("Cannot simulate unavailable library");
             window.scan();
-            auto table = window.findChild<QTableView *>();
             if (!waitFor([&] { return table->model()->index(0, 2).data().toString() == "Unavailable"; })) throw std::runtime_error("Missing library not marked unavailable");
             if (grid->currentIndex().data(LaunchableRole).toBool() || table->model()->rowCount() != 2) throw std::runtime_error("Missing library not preserved safely");
             if (!QDir().rename(disconnected, root)) throw std::runtime_error("Cannot restore library");
@@ -783,6 +809,53 @@ int main(int argc, char **argv) {
             if (!waitFor([&] { return notice->text().contains("0 games"); })) throw std::runtime_error("Remembered library did not recover after reconnect");
         }
         {
+            const auto root = t.path() + "/PortraitLayout";
+            file(root + "/A/game.exe"); file(root + "/B/game.exe");
+            Library library(root); library.import(discover(root), t.path() + "/runner");
+            auto game = library.games().first();
+            game.name = "A Long Way Home — Letters from the Winter Observatory";
+            game.metadata = {{"original_title", "冬の天文台からの手紙"},
+                             {"developers", QJsonArray{"Northern Lights Studio and Winter Observatory Works"}},
+                             {"expected_play_time", "12 hours"}, {"tags", QJsonArray{"Mystery", "Winter"}},
+                             {"description", QString("Letters from a distant station arrive every winter. ").repeated(15)}};
+            library.save(game);
+            const auto path = metadataCoverPath(library.dataRoot(), game.id);
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            QImage art(300, 610, QImage::Format_RGB32);
+            { QPainter painter(&art); painter.setRenderHint(QPainter::Antialiasing);
+              paintCover(painter, art.rect(), game.name, {}); }
+            if (!art.save(path)) throw std::runtime_error("Cannot save portrait fixture");
+            Window window(root, launcher); window.resize(900, 620); window.show();
+            auto notice = window.findChild<QLabel *>("libraryNotice");
+            if (!waitFor([&] { return notice->text().contains("2 games"); })) throw std::runtime_error("Portrait fixture scan failed");
+            auto grid = window.findChild<QListView *>("gameGrid");
+            auto scroll = window.findChild<QScrollArea *>("detailScroll");
+            auto play = window.findChild<QPushButton *>("detailPrimaryAction");
+            auto manage = window.findChild<QPushButton *>("detailManageAction");
+            auto bar = scroll->verticalScrollBar();
+            const auto preview = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
+            if (window.size() != QSize(900, 620) || bar->maximum() <= 0 ||
+                grid->currentIndex().data().toString() != game.name) throw std::runtime_error("Portrait fixture geometry invalid");
+            const auto anchor = play->mapTo(&window, QPoint());
+            if (!preview.isEmpty()) window.grab().save(preview + "/portrait.png");
+            bar->setValue(bar->maximum()); QCoreApplication::processEvents();
+            if (!play->isVisible() || !manage->isVisible() || play->mapTo(&window, QPoint()) != anchor ||
+                !window.rect().contains(QRect(anchor, play->size())) || scroll->isAncestorOf(play))
+                throw std::runtime_error("Long game details pushed the launch controls out of reach");
+            if (!preview.isEmpty()) window.grab().save(preview + "/portrait-scrolled.png");
+            window.findChild<QToolButton *>("detailMoreAction")->click();
+            auto menu = window.findChild<QMenu *>("detailMenu");
+            if (!menu || !menu->isVisible()) throw std::runtime_error("More menu did not open");
+            grid->setCurrentIndex(grid->model()->index(1, 0));
+            if (menu->isVisible() || bar->value() != 0) throw std::runtime_error("New selection kept the previous scroll or actions");
+            window.findChild<QToolButton *>("listViewButton")->click(); QCoreApplication::processEvents();
+            auto table = window.findChild<QTableView *>("gameList");
+            if (table->columnWidth(0) < 160 || table->horizontalScrollBar()->isVisible())
+                throw std::runtime_error("Long developer name crowded out the game title");
+            if (!preview.isEmpty()) window.grab().save(preview + "/list-small.png");
+            window.findChild<QToolButton *>("gridViewButton")->click();
+        }
+        {
             const auto previewRoot = t.path() + "/GridLayout";
             for (int i = 0; i < 9; ++i) file(previewRoot + QString("/Story %1/game.exe").arg(i));
             Library gridLibrary(previewRoot); gridLibrary.import(discover(previewRoot), t.path() + "/runner");
@@ -803,6 +876,9 @@ int main(int argc, char **argv) {
                 window.findChild<QToolButton *>("listViewButton")->click(); QCoreApplication::processEvents();
                 window.grab().save(previewDirectory + "/layout-list-fixture.png");
                 window.findChild<QToolButton *>("gridViewButton")->click();
+                window.resize(1600, 900); QCoreApplication::processEvents();
+                window.grab().save(previewDirectory + "/layout-desktop.png");
+                window.resize(1280, 800); QCoreApplication::processEvents();
             }
             const auto last = grid->model()->index(8, 0); grid->scrollTo(last); QCoreApplication::processEvents();
             if (!grid->viewport()->rect().contains(grid->visualRect(last))) {

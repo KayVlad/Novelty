@@ -20,6 +20,7 @@ struct GameMetadata {
 };
 enum GameRole { StatusRole = Qt::UserRole + 1, LaunchableRole, ManageableRole, CoverRole, SetupPendingRole, RemoteRole, DeveloperRole };
 QImage cachedCover(const QString &path);
+void paintCover(QPainter &p, const QRectF &rect, const QString &name, const QImage &image, bool remote = false);
 void invalidateCover(const QString &path);
 QIcon uiIcon(const QString &name);
 QString uiAssetPath(const QString &name);

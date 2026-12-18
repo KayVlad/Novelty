@@ -7,6 +7,8 @@
 #include "library_setup.h"
 #include "window_internal.h"
 #include <QtGui/qpainter.h>
+#include <QtGui/qshortcut.h>
+#include <QtWidgets/qscrollbar.h>
 #include <QtWidgets/qapplication.h>
 #include <QtWidgets/qbuttongroup.h>
 
@@ -72,7 +74,7 @@ SetupHint setupHint(const Library &lib, const Game &game, const QString &status)
                         "No executable selected yet. Choose one on Play or in Manage → Setup.");
     try {
         if (loadSaveConfig(lib, game.id).mappings.isEmpty())
-            messages.append("No save folder found yet. Novelty checks again after Play; choose one in Manage → Saves if needed.");
+            messages.append("No save folder found yet. Novelty checks again after you play.");
     } catch (const std::exception &) {
         messages.append("Save settings need review in Manage → Saves.");
     }
@@ -102,7 +104,11 @@ QVariant GameModel::data(const QModelIndex &i, int role) const {
     if (role == CoverRole && remoteGames.contains(g.id)) return remoteGames.value(g.id).cover;
     if (role == CoverRole) return games[i.row()].metadata.isEmpty() ? QString() :
         metadataCoverPath(coverDataRoot, games[i.row()].id);
-    if (role == Qt::ToolTipRole) return i.column() == 1 ? (developerText.isEmpty() ? g.folder : developerText) : g.folder;
+    if (role == Qt::ToolTipRole) {
+        QStringList lines{g.name, developerText, states.value(i.row()), g.folder};
+        lines.removeAll(QString());
+        return "<qt>" + lines.join("\n").toHtmlEscaped().replace("\n", "<br>") + "</qt>";
+    }
     return {};
 }
 QVariant GameModel::headerData(int section, Qt::Orientation o, int role) const {
@@ -193,21 +199,30 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     auto central = new QWidget(this); setCentralWidget(central);
     auto rootLayout = new QVBoxLayout(central); rootLayout->setContentsMargins(0, 0, 0, 0); rootLayout->setSpacing(0);
 
-    // Unified single-row VNDB-inspired navigation bar
+    // Global actions stay separate from library filters and view options.
     auto headerBar = new QFrame(central); headerBar->setObjectName("topHeader");
     auto top = new QHBoxLayout(headerBar); top->setContentsMargins(18, 11, 18, 11); top->setSpacing(10);
+    auto mark = new QLabel(headerBar);
+    mark->setPixmap(uiIcon("book").pixmap(32, 32));
+    top->addWidget(mark);
     auto brand = new QLabel("Novelty", headerBar); brand->setObjectName("brand");
     libraryCount_ = new QLabel("0 titles", headerBar); libraryCount_->setObjectName("libraryCountBadge");
     libraryCount_->setTextFormat(Qt::PlainText);
+    libraryCount_->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
     top->addWidget(brand);
     top->addWidget(libraryCount_);
     top->addSpacing(8);
 
-    search_ = new QLineEdit(headerBar); search_->setObjectName("librarySearch"); search_->setPlaceholderText("Search titles, developers, status…");
-    search_->addAction(uiIcon("search"), QLineEdit::LeadingPosition); search_->setClearButtonEnabled(true);
+    search_ = new QLineEdit(headerBar); search_->setObjectName("librarySearch"); search_->setPlaceholderText("Search library");
+    search_->setAccessibleName("Search library");
+    search_->setToolTip("Search by title, developer or status (Ctrl+F)");
+    new QShortcut(QKeySequence::Find, this, [this] { search_->setFocus(); search_->selectAll(); });
+    new QShortcut(QKeySequence(Qt::Key_Escape), search_, [this] { search_->clear(); }, Qt::WidgetShortcut);
+    search_->addAction(uiIcon("search"), QLineEdit::LeadingPosition);
+    search_->setClearButtonEnabled(true);
     top->addWidget(search_, 1);
 
-    auto modes = new QFrame(headerBar); modes->setObjectName("viewSwitcher");
+    auto modes = new QFrame; modes->setObjectName("viewSwitcher");
     auto modeLayout = new QHBoxLayout(modes); modeLayout->setContentsMargins(2, 2, 2, 2); modeLayout->setSpacing(2);
     auto gridButton = new QToolButton(modes); auto listButton = new QToolButton(modes);
     gridButton->setObjectName("gridViewButton"); listButton->setObjectName("listViewButton");
@@ -220,10 +235,11 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         button->setCheckable(true); button->setFixedSize(34, 34);
         group->addButton(button); modeLayout->addWidget(button);
     }
-    top->addWidget(modes);
+
 
     scanButton_ = new QPushButton(uiIcon("rescan"), "Rescan", headerBar); scanButton_->setObjectName("rescanButton");
-    scanButton_->setIconSize(QSize(16, 16));
+    scanButton_->setIconSize(QSize(19, 19));
+    scanButton_->setProperty("quiet", true);
     top->addWidget(scanButton_);
 
     auto headerSep = new QFrame(headerBar); headerSep->setObjectName("headerSeparator");
@@ -231,12 +247,13 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     top->addWidget(headerSep);
 
     auto add = new QPushButton(uiIcon("plus"), "Add game…", headerBar); add->setObjectName("addGameButton");
-    add->setIconSize(QSize(16, 16)); markPrimary(add);
+    add->setIconSize(QSize(18, 18));
     auto statsBtn = new QPushButton(uiIcon("stats"), "Stats", headerBar); statsBtn->setObjectName("statsButton");
-    statsBtn->setIconSize(QSize(16, 16));
+    statsBtn->setIconSize(QSize(19, 19));
     statsBtn->setToolTip("Playtime statistics for this game and your entire library");
     auto config = new QPushButton(uiIcon("gear"), "Settings", headerBar); config->setObjectName("settingsButton");
-    config->setIconSize(QSize(16, 16));
+    config->setIconSize(QSize(19, 19));
+    statsBtn->setProperty("quiet", true); config->setProperty("quiet", true);
     top->addWidget(add); top->addWidget(statsBtn); top->addWidget(config);
     rootLayout->addWidget(headerBar);
 
@@ -255,15 +272,17 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         auto pill = new QPushButton(labels[i], workspace);
         pill->setObjectName("libraryFilter" + QString::number(i));
         pill->setCheckable(true); pill->setChecked(i == 0);
-        pill->setStyleSheet("QPushButton { border-radius: 13px; padding: 4px 12px; min-height: 18px; } "
-                            "QPushButton:checked { background: #245c93; border-color: #559ddc; color: white; }");
+        pill->setProperty("filter", true);
         filterGroup->addButton(pill, i); filters->addWidget(pill);
     }
     filters->addStretch();
     auto sort = new QComboBox(workspace); sort->setObjectName("librarySort");
     sort->addItems({"Title", "Recently played", "Most played", "Developer"});
     sort->setAccessibleName("Sort library by");
-    filters->addWidget(new QLabel("Sort by", workspace)); filters->addWidget(sort);
+    auto sortLabel = new QLabel("Sort by", workspace);
+    sortLabel->setProperty("muted", true); sortLabel->setBuddy(sort);
+    filters->addWidget(sortLabel); filters->addWidget(sort);
+    filters->addSpacing(6); filters->addWidget(modes);
     workspaceLayout->addLayout(filters);
     connect(filterGroup, &QButtonGroup::idClicked, this, [this, libraryProxy](int index) {
         libraryProxy->filter = index;
@@ -298,78 +317,81 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     peerDetails_ = new QAction("Sync title, VNDB and cover…", table_);
     peerDetails_->setObjectName("peerDetailsAction");
     peerDetails_->setVisible(false);
-    table_->addAction(peerDetails_);
     connect(peerDetails_, &QAction::triggered, this, &Window::choosePeerDetails);
     listAddToSteam_ = new QAction(uiIcon("plus"), "Add to Steam…", table_); listAddToSteam_->setObjectName("listAddToSteamAction");
     listInstall_ = new QAction(uiIcon("plus"), "Install", table_); listInstall_->setObjectName("listInstallAction");
-    listInstall_->setVisible(false); table_->addAction(listInstall_);
+    listInstall_->setVisible(false);
     connect(listInstall_, &QAction::triggered, this, [this] { installFromPeer(); });
-    listManage_->setShortcut(QKeySequence("Ctrl+M")); listManage_->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    listManage_->setShortcut(QKeySequence("Ctrl+M")); listManage_->setShortcutContext(Qt::WindowShortcut);
+    addAction(listManage_);
     listHook_ = new QAction(uiIcon("hook"), "Play with hook", table_); listHook_->setObjectName("listHookAction");
     listHook_->setShortcut(QKeySequence("Ctrl+Shift+P")); listHook_->setShortcutContext(Qt::WindowShortcut);
     addAction(listHook_); // Keep the shortcut active when the grid hides the table.
     connect(listHook_, &QAction::triggered, this, &Window::playWithHook);
-    table_->addAction(listPlay_); table_->addAction(listHook_); table_->addAction(listSyncSaves_); table_->addAction(listAddToSteam_); table_->addAction(listStats_); table_->addAction(listManage_); table_->setContextMenuPolicy(Qt::ActionsContextMenu);
     listForceClose_ = new QAction("Force close", table_); listForceClose_->setObjectName("listForceCloseAction");
-    listOpenDirectory_ = new QAction(uiIcon("folder"), "Open directory", table_); listOpenDirectory_->setObjectName("listOpenDirectoryAction");
-    listOpenPrefix_ = new QAction(uiIcon("folder"), "Open Prefix", table_); listOpenPrefix_->setObjectName("listOpenPrefixAction");
-    table_->addActions({listForceClose_, listOpenDirectory_, listOpenPrefix_});
+    listOpenDirectory_ = new QAction(uiIcon("folder"), "Open game folder", table_); listOpenDirectory_->setObjectName("listOpenDirectoryAction");
+    listOpenPrefix_ = new QAction(uiIcon("folder"), "Open prefix folder", table_); listOpenPrefix_->setObjectName("listOpenPrefixAction");
     connect(listForceClose_, &QAction::triggered, this, &Window::forceCloseSelectedGame);
     connect(listOpenDirectory_, &QAction::triggered, this, [this] { openGameDirectory(false); });
     connect(listOpenPrefix_, &QAction::triggered, this, [this] { openGameDirectory(true); });
-    table_->setToolTip("Double-click to play. Right-click for Play, Stats and Manage, or press Ctrl+M to manage the selected game.");
-    connect(listPlay_, &QAction::triggered, this, [this] { launch(); });
+    table_->setAccessibleName("Library list");
+    connect(listPlay_, &QAction::triggered, this, [this] {
+        if (selected().uninstalled) relinkGame();
+        else launch();
+    });
     connect(listSyncSaves_, &QAction::triggered, this, [this] { syncSavesAction(selected().id); });
     connect(listAddToSteam_, &QAction::triggered, this, [this] { addToSteam(selected().id, this); });
     connect(listStats_, &QAction::triggered, this, [this] { stats(selected().id, false); });
     connect(listManage_, &QAction::triggered, this, [this] { manage(); });
-    grid_ = new GameGrid(this); grid_->setModel(proxy_); grid_->setSelectionModel(table_->selectionModel());
-    grid_->contextAction = [this](const QModelIndex &index, const QPoint &position) {
-        table_->setCurrentIndex(index);
-        const auto id = selected().id;
-        auto menu = new QMenu(this); menu->setObjectName("cardMenu"); menu->setAttribute(Qt::WA_DeleteOnClose);
-        if (index.data(RemoteRole).toBool()) {
-            auto install = menu->addAction(uiIcon("plus"), "Install"); install->setObjectName("cardInstallAction");
-            install->setEnabled(index.data(LaunchableRole).toBool());
-            connect(install, &QAction::triggered, this, [this] { installFromPeer(); });
-            menu->popup(position); return;
+    grid_ = new GameGrid(this); grid_->setAccessibleName("Library covers"); grid_->setModel(proxy_); grid_->setSelectionModel(table_->selectionModel());
+    // Use the same actions, permissions and ordering on both views and the sidebar.
+    const auto showActions = [this](const QPoint &position, bool more) {
+        const auto game = selected();
+        if (!library_ || game.id.isEmpty()) return;
+        auto menu = new QMenu(this);
+        menu->setObjectName(more ? "detailMenu" : "cardMenu");
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        if (model_->remoteGames.contains(game.id)) {
+            menu->addAction(listInstall_);
+        } else {
+            if (!more) menu->addAction(listPlay_);
+            if (listHook_->isVisible()) menu->addAction(listHook_);
+            if (!more) menu->addAction(listManage_);
+            menu->addAction(listStats_);
+            menu->addSeparator();
+            for (auto action : {listSyncSaves_, peerDetails_, listAddToSteam_})
+                if (action->isVisible()) menu->addAction(action);
+            menu->addSeparator();
+            menu->addAction(listOpenDirectory_);
+            if (game.backend == "umu") menu->addAction(listOpenPrefix_);
+            menu->addSeparator();
+            menu->addAction(listForceClose_);
+            auto remove = menu->addAction(uiIcon("trash"), "Remove game…");
+            remove->setObjectName("cardDeleteAction");
+            remove->setEnabled(rootAvailable() && library_->removalIssue(game).isEmpty());
+            connect(remove, &QAction::triggered, this, [this, id = game.id] { removeGame(id, nullptr); });
         }
-        if (listHook_->isVisible()) menu->addAction(listHook_);
-        if (peerDetails_->isVisible()) menu->addAction(peerDetails_);
-        auto forceClose = menu->addAction("Force close"); forceClose->setObjectName("cardForceCloseAction");
-        forceClose->setVisible(library_ && canForceCloseGame(*library_, id));
-        connect(forceClose, &QAction::triggered, this, &Window::forceCloseSelectedGame);
-        auto directory = menu->addAction(uiIcon("folder"), "Open directory"); directory->setObjectName("cardOpenDirectoryAction");
-        auto prefix = menu->addAction(uiIcon("folder"), "Open Prefix"); prefix->setObjectName("cardOpenPrefixAction");
-        directory->setEnabled(library_ && QFileInfo(selected().folder).isDir());
-        prefix->setEnabled(library_ && selected().backend == "umu" && QFileInfo(library_->prefix(id)).isDir());
-        connect(directory, &QAction::triggered, this, [this] { openGameDirectory(false); });
-        connect(prefix, &QAction::triggered, this, [this] { openGameDirectory(true); });
-        menu->addSeparator();
-        if (canSyncSavesWithPeer(id)) {
-            auto syncAction = menu->addAction(uiIcon("rescan"), "Sync saves…"); syncAction->setObjectName("cardSyncSavesAction");
-            syncAction->setEnabled(model_->actionsAllowed && library_ && !library_->busy(id));
-            connect(syncAction, &QAction::triggered, this, [this, id] { syncSavesAction(id); });
-        }
-        if (library_ && selected().backend != "steam") {
-            auto steamAction = menu->addAction(uiIcon("plus"), "Add to Steam…"); steamAction->setObjectName("cardAddToSteamAction");
-            steamAction->setEnabled(!selected().executable.isEmpty() && !selected().uninstalled && !selected().installPending);
-            connect(steamAction, &QAction::triggered, this, [this, id] { addToSteam(id, this); });
-        }
-        auto statsAction = menu->addAction(uiIcon("stats"), "Stats…"); statsAction->setObjectName("cardStatsAction");
-        connect(statsAction, &QAction::triggered, this, [this, id] { stats(id, false); });
-        auto manageAction = menu->addAction(uiIcon("manage"), "Manage…"); manageAction->setObjectName("cardManageAction");
-        auto removeAction = menu->addAction(uiIcon("trash"), "Delete…"); removeAction->setObjectName("cardDeleteAction");
-        removeAction->setEnabled(library_ && library_->removalIssue(library_->game(id)).isEmpty());
-        connect(manageAction, &QAction::triggered, this, [this] { manage(); });
-        connect(removeAction, &QAction::triggered, this, [this, id] { removeGame(id, nullptr); });
+        // Never let an open menu operate on a different game after a rescan.
+        connect(table_->selectionModel(), &QItemSelectionModel::currentChanged, menu, &QMenu::close);
+        connect(proxy_, &QAbstractItemModel::modelAboutToBeReset, menu, &QMenu::close);
         menu->popup(position);
     };
+    grid_->contextAction = [this, showActions](const QModelIndex &index, const QPoint &position) {
+        table_->setCurrentIndex(index);
+        showActions(position, false);
+    };
+    table_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(table_, &QTableView::customContextMenuRequested, this, [this, showActions](const QPoint &point) {
+        const auto index = table_->indexAt(point);
+        if (!index.isValid()) return;
+        table_->setCurrentIndex(index);
+        showActions(table_->viewport()->mapToGlobal(point), false);
+    });
     views_ = new QStackedWidget(this); views_->addWidget(grid_); views_->addWidget(table_); body->addWidget(views_, 1);
     const bool useList = loadAppSettings()["libraryView"].toString("grid") == "list";
     views_->setCurrentIndex(useList ? 1 : 0); (useList ? listButton : gridButton)->setChecked(true);
     connect(gridButton, &QToolButton::clicked, this, [this] {
-        // A table click may make Engine/Status the current column; cards use the title column.
+        // Cards use the title column even when a developer or status cell is selected.
         const auto index = table_->currentIndex();
         if (index.isValid()) table_->setCurrentIndex(index.siblingAtColumn(0));
         views_->setCurrentIndex(0);
@@ -381,17 +403,39 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         try { setAppSetting("libraryView", "list"); } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }
     });
 
-    // Right-hand VNDB-style detail sidebar (340px fixed width)
+    emptyLibrary_ = new QWidget(workspace); emptyLibrary_->setObjectName("emptyLibrary");
+    auto emptyLayout = new QVBoxLayout(emptyLibrary_); emptyLayout->setSpacing(12);
+    auto emptyIcon = new QLabel(emptyLibrary_); emptyIcon->setPixmap(uiIcon("book").pixmap(64, 64));
+    emptyTitle_ = new QLabel(emptyLibrary_); emptyTitle_->setObjectName("emptyTitle");
+    emptyHint_ = new QLabel(emptyLibrary_); emptyHint_->setProperty("muted", true);
+    emptyAction_ = new QPushButton(emptyLibrary_); emptyAction_->setObjectName("emptyAction"); markPrimary(emptyAction_);
+    emptyLayout->addStretch();
+    for (auto label : {emptyIcon, emptyTitle_, emptyHint_}) emptyLayout->addWidget(label, 0, Qt::AlignHCenter);
+    emptyLayout->addSpacing(6); emptyLayout->addWidget(emptyAction_, 0, Qt::AlignHCenter);
+    emptyLayout->addStretch();
+    connect(emptyAction_, &QPushButton::clicked, this, [this, filterGroup, libraryProxy, add] {
+        if (libraryProxy->filter || !search_->text().isEmpty()) {
+            filterGroup->button(0)->click();
+            search_->clear();
+            search_->setFocus();
+        } else if (rootPath_.isEmpty()) firstRunSetup();
+        else if (!rootAvailable()) scanButton_->click();
+        else add->click();
+    });
+    body->addWidget(emptyLibrary_, 1);
+
+    // Keep launch controls accessible even with tall covers and long descriptions.
     auto panel = new QFrame(this); panel->setObjectName("detailPanel"); panel->setFixedWidth(340);
+    detailPanel_ = panel;
     auto p = new QVBoxLayout(panel); p->setContentsMargins(14, 14, 10, 14); p->setSpacing(10);
-    auto scroll = new QScrollArea(panel); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto scroll = new QScrollArea(panel); scroll->setObjectName("detailScroll"); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    detailScroll_ = scroll;
     // Reserve scrollbar width: aspect-ratio cover height otherwise toggles the bar,
     // recursively alternating the content width when a peer cover arrives.
     scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     scroll->viewport()->setObjectName("detailViewport");
     auto content = new QWidget(scroll); content->setObjectName("detailContent");
     auto info = new QVBoxLayout(content); info->setContentsMargins(0, 0, 6, 4); info->setSpacing(11);
-    cover_ = new Cover(content); info->addWidget(cover_);
 
     auto titleBlock = new QVBoxLayout; titleBlock->setSpacing(3);
     title_ = new QLabel("-", content); title_->setObjectName("gameTitle"); title_->setWordWrap(true); title_->setTextFormat(Qt::PlainText);
@@ -403,68 +447,36 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
 
     status_ = new QLabel(content); status_->setObjectName("gameStatus");
     status_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    info->addWidget(status_);
+    info->addWidget(status_, 0, Qt::AlignLeft);
 
-    // Primary quick-action strip for instant mouse/touch/Steam Deck launching & management
-    detailActionBar_ = new QWidget(content); detailActionBar_->setObjectName("detailActionBar");
+    cover_ = new Cover(content); info->addWidget(cover_);
+
+    detailActionBar_ = new QWidget(panel); detailActionBar_->setObjectName("detailActionBar");
     auto actionRow = new QHBoxLayout(detailActionBar_); actionRow->setContentsMargins(0, 2, 0, 2); actionRow->setSpacing(6);
     detailPrimaryAction_ = new QPushButton(uiIcon("play"), "Play", detailActionBar_);
-    detailPrimaryAction_->setObjectName("detailPrimaryAction"); detailPrimaryAction_->setIconSize(QSize(15, 15));
+    detailPrimaryAction_->setObjectName("detailPrimaryAction"); detailPrimaryAction_->setIconSize(QSize(19, 19));
     markPrimary(detailPrimaryAction_);
     detailManageAction_ = new QPushButton(uiIcon("manage"), "Manage", detailActionBar_);
-    detailManageAction_->setObjectName("detailManageAction"); detailManageAction_->setIconSize(QSize(15, 15));
+    detailManageAction_->setObjectName("detailManageAction"); detailManageAction_->setIconSize(QSize(19, 19));
     detailMoreAction_ = new QToolButton(detailActionBar_);
     detailMoreAction_->setObjectName("detailMoreAction");
     detailMoreAction_->setIcon(uiIcon("more")); detailMoreAction_->setIconSize(QSize(18, 18));
     detailMoreAction_->setToolTip("More actions"); detailMoreAction_->setAccessibleName("More actions");
-    detailMoreAction_->setFixedSize(36, 36);
+    detailMoreAction_->setFixedSize(38, 38);
+    detailPrimaryAction_->setMinimumHeight(22); detailManageAction_->setMinimumHeight(22);
     actionRow->addWidget(detailPrimaryAction_, 1);
     actionRow->addWidget(detailManageAction_);
     actionRow->addWidget(detailMoreAction_);
-    info->addWidget(detailActionBar_);
+
 
     connect(detailPrimaryAction_, &QPushButton::clicked, this, [this] {
-        if (selected().uninstalled) relinkGame();
-        else if (table_->currentIndex().data(RemoteRole).toBool()) installFromPeer();
-        else launch();
+        (table_->currentIndex().data(RemoteRole).toBool() ? listInstall_ : listPlay_)->trigger();
     });
     connect(detailManageAction_, &QPushButton::clicked, this, [this] { manage(); });
-    connect(detailMoreAction_, &QToolButton::clicked, this, [this] {
-        const auto g = selected();
-        if (!library_ || g.id.isEmpty() || model_->remoteGames.contains(g.id)) return;
-        QMenu menu(this);
-        if (listHook_->isVisible()) menu.addAction(listHook_);
-        if (peerDetails_->isVisible()) menu.addAction(peerDetails_);
-        if (canSyncSavesWithPeer(g.id)) {
-            auto syncAction = menu.addAction(uiIcon("rescan"), "Sync saves…");
-            syncAction->setEnabled(model_->actionsAllowed && !library_->busy(g.id));
-            connect(syncAction, &QAction::triggered, this, [this, id = g.id] { syncSavesAction(id); });
-        }
-        if (g.backend != "steam") {
-            auto steamAction = menu.addAction(uiIcon("plus"), "Add to Steam…");
-            steamAction->setEnabled(!g.executable.isEmpty() && !g.uninstalled && !g.installPending);
-            connect(steamAction, &QAction::triggered, this, [this, id = g.id] { addToSteam(id, this); });
-        }
-        auto statsAction = menu.addAction(uiIcon("stats"), "Stats…");
-        connect(statsAction, &QAction::triggered, this, [this, id = g.id] { stats(id, false); });
-        if (canForceCloseGame(*library_, g.id)) {
-            auto fc = menu.addAction("Force close");
-            connect(fc, &QAction::triggered, this, &Window::forceCloseSelectedGame);
-        }
-        auto dir = menu.addAction(uiIcon("folder"), "Open directory");
-        dir->setEnabled(QFileInfo(g.folder).isDir());
-        connect(dir, &QAction::triggered, this, [this] { openGameDirectory(false); });
-        auto pfx = menu.addAction(uiIcon("folder"), "Open Prefix");
-        pfx->setEnabled(g.backend == "umu" && QFileInfo(library_->prefix(g.id)).isDir());
-        connect(pfx, &QAction::triggered, this, [this] { openGameDirectory(true); });
-        menu.addSeparator();
-        auto del = menu.addAction(uiIcon("trash"), "Delete…");
-        del->setEnabled(library_->removalIssue(library_->game(g.id)).isEmpty());
-        connect(del, &QAction::triggered, this, [this, id = g.id] { removeGame(id, nullptr); });
-        menu.exec(detailMoreAction_->mapToGlobal(QPoint(0, detailMoreAction_->height() + 4)));
+    connect(detailMoreAction_, &QToolButton::clicked, this, [this, showActions] {
+        showActions(detailMoreAction_->mapToGlobal(QPoint(0, detailMoreAction_->height() + 4)), true);
     });
 
-    // VNDB-style archival metadata card
     auto metaCard = new QFrame(content); metaCard->setObjectName("detailMetaCard");
     auto metaLayout = new QVBoxLayout(metaCard); metaLayout->setContentsMargins(11, 9, 11, 9); metaLayout->setSpacing(6);
     const auto makeMetaRow = [&](const QString &captionText, const QString &valueName, QLabel **valueOut, bool richText = false) {
@@ -488,8 +500,8 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     playedTimeRow_ = makeMetaRow("Time played", "gameTimePlayed", &timePlayed_);
     playedTimeRow_->setObjectName("gamePlayedTimeRow");
     playedTimeRow_->hide();
-    makeMetaRow("Expected play time", "metadataPlaytime", &playtimeValue_);
-    makeMetaRow("Last played", "gameLastPlayed", &lastPlayed_);
+    expectedTimeRow_ = makeMetaRow("Expected play time", "metadataPlaytime", &playtimeValue_);
+    lastPlayedRow_ = makeMetaRow("Last played", "gameLastPlayed", &lastPlayed_);
     developerRow_ = makeMetaRow("Developer", "detailDeveloper", &detailDeveloper_);
     developerRow_->hide();
     vndbRow_ = makeMetaRow("VNDB", "detailVndbLink", &detailVndbLink_, true);
@@ -498,8 +510,10 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         const QUrl url(link);
         if (url.scheme() == "https" && url.host() == "vndb.org" && validVndbId(url.path().mid(1))) QDesktopServices::openUrl(url);
     });
+    metaCard_ = metaCard;
     info->addWidget(metaCard);
 
+    detail_ = new QLabel(content); detail_->setObjectName("gameDetailNote"); detail_->setWordWrap(true); detail_->setTextFormat(Qt::PlainText); detail_->setProperty("muted", true); info->addWidget(detail_);
     setupState_ = new QLabel(content); setupState_->setObjectName("gameSetupStatus");
     setupState_->setWordWrap(true); setupState_->setTextFormat(Qt::PlainText); setupState_->hide(); info->addWidget(setupState_);
     syncState_ = new QLabel(content); syncState_->setObjectName("gameSyncStatus");
@@ -513,14 +527,12 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     info->addWidget(tagsHeading_);
     tags_ = new QLabel("No tags", content); tags_->setObjectName("metadataTags"); tags_->setTextFormat(Qt::PlainText); tags_->setWordWrap(true); info->addWidget(tags_);
 
-    detail_ = new QLabel(content); detail_->setObjectName("gameDetailNote"); detail_->setWordWrap(true); detail_->setTextFormat(Qt::PlainText); detail_->setProperty("muted", true); info->addWidget(detail_);
     info->addStretch();
-    scroll->setWidget(content); p->addWidget(scroll, 1); body->addWidget(panel);
+    scroll->setWidget(content); p->addWidget(scroll, 1); p->addWidget(detailActionBar_); body->addWidget(panel);
     workspaceLayout->addLayout(body, 1);
     downloads_ = new QVBoxLayout; downloads_->setSpacing(6); workspaceLayout->addLayout(downloads_);
     rootLayout->addWidget(workspace, 1);
 
-    // Subtle bottom status bar strip
     auto statusBar = new QFrame(central); statusBar->setObjectName("statusBar");
     auto footer = new QHBoxLayout(statusBar); footer->setContentsMargins(18, 7, 18, 7); footer->setSpacing(12);
     notice_ = new QLabel("", statusBar); notice_->setObjectName("libraryNotice"); notice_->setTextFormat(Qt::PlainText); notice_->setWordWrap(true);
@@ -544,11 +556,23 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         QLabel[muted="true"], QLabel#libraryNotice { color: #95abc4; font-size: 12.5px; }
         QLabel#gameDescription { color: #b7c8dd; font-size: 13px; }
         QLabel#gameOriginalTitle { color: #8ea6c2; font-size: 12px; }
-        QLabel[microHeading="true"] { color: #7390b0; font-size: 11px; font-weight: 700; letter-spacing: 0.7px; margin-top: 2px; }
+        QLabel[microHeading="true"] { color: #9ab4d1; font-size: 11px; font-weight: 700; letter-spacing: 0.7px; margin-top: 2px; }
         QLabel[sectionHeading="true"] { color: #84a5c7; font-size: 11px; font-weight: 700; letter-spacing: 0.7px; }
-        QLabel[metaCaption="true"] { color: #869eb8; font-size: 12.5px; }
+        QLabel[metaCaption="true"] { color: #a1b7cf; font-size: 12.5px; }
         QLabel#brand { font-size: 22px; font-weight: 700; color: #f0f6ff; letter-spacing: -0.3px; }
-        QLabel#libraryCountBadge { background: #14263d; border: 1px solid #253d5c; border-radius: 10px; padding: 2px 9px; color: #8db0d4; font-size: 11.5px; font-weight: 600; }
+        QLabel#libraryCountBadge { color: #a7bdd6; font-size: 13px; }
+        QLabel#emptyTitle { color: #eef6ff; font-weight: 600; font-size: 22px; }
+        QPushButton[quiet="true"] { background: transparent; border-color: transparent; padding: 7px 9px; }
+        QPushButton[quiet="true"]:hover { background: #192f4a; border-color: #2d4868; }
+        QPushButton[quiet="true"]:pressed { background: #0a1626; }
+        QPushButton[quiet="true"]:disabled { color: #788da6; background: transparent; }
+        QPushButton#addGameButton { background: #183958; border-color: #37658e; color: #d3ecff; font-weight: 600; }
+        QPushButton#addGameButton:hover { background: #224e76; border-color: #5b97c9; }
+        QPushButton#addGameButton:pressed { background: #122a42; }
+        QPushButton[filter="true"] { background: transparent; border: 1px solid #293d57; border-radius: 16px; padding: 5px 13px; min-height: 20px; color: #b6c8dd; }
+        QPushButton[filter="true"]:hover { background: #162a43; border-color: #43658c; color: #f0f7ff; }
+        QPushButton[filter="true"]:checked { background: #214766; border-color: #528fc2; color: #ebf7ff; }
+        QComboBox#librarySort { padding: 7px 28px 7px 11px; min-height: 20px; }
         QLabel#gameTitle { font-size: 20px; font-weight: 700; color: #f2f7ff; }
 
         QFrame#topHeader { background: #0e1c2f; border-bottom: 1px solid #1e334e; }
@@ -565,7 +589,6 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         QLabel#gameSyncStatus { background: #262118; border: 1px solid #59492a; border-left: 3px solid #dfb676; border-radius: 6px; padding: 8px 10px; color: #ebd09d; font-size: 12.5px; }
         QLabel#gameDetailNote { background: #0e1c2f; border: 1px solid #20344e; border-radius: 6px; padding: 8px 10px; color: #9db3cc; font-size: 12.5px; }
         QLabel#metadataTags { background: #162942; border: 1px solid #253d5c; border-radius: 6px; padding: 7px 10px; color: #bfd2e6; font-size: 12px; }
-        QLabel#metadataTags[empty="true"] { background: transparent; border: none; padding: 0; color: #7188a3; font-size: 12.5px; }
 
         QFrame[sectionCard="true"] { background: #0f1e33; border: 1px solid #203550; border-radius: 8px; }
         QFrame[sectionCard="true"] > .QWidget { background: transparent; }
@@ -597,21 +620,28 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         QFrame#viewSwitcher QToolButton:hover { background: #182d47; border-color: #2b4566; }
         QFrame#viewSwitcher QToolButton:checked { background: #2d5e8a; border-color: #4c86b8; }
         QToolButton#detailMoreAction { padding: 0; min-height: 0; }
+        QLineEdit QToolButton { padding: 0; border: none; background: transparent; min-height: 0; }
+        QDialog#hookInspector QPushButton { padding: 6px 8px; }
+        QPushButton#hookAdvanced:checked { background: #254d73; border-color: #6094be; }
+        QDialog#hookInspector QPushButton#hookFontLarger, QDialog#hookInspector QPushButton#hookFontSmaller { padding: 6px 2px; }
 
         QPushButton:hover, QToolButton:hover { background: #213a5a; border-color: #446892; }
         QPushButton:pressed, QToolButton:pressed { background: #14253b; }
         QPushButton:focus, QToolButton:focus { border: 1px solid #6fb0e3; }
         QPushButton:disabled, QToolButton:disabled { color: #687d96; background: #112034; border-color: #203249; }
 
-        QPushButton[primary="true"], QPushButton#addGameButton { background: #2d5e8a; border: 1px solid #4c86b8; color: #f2f7ff; font-weight: 600; }
-        QPushButton[primary="true"]:hover, QPushButton#addGameButton:hover { background: #3971a3; border-color: #639fd1; }
-        QPushButton[primary="true"]:pressed, QPushButton#addGameButton:pressed { background: #254f75; }
-        QPushButton[primary="true"]:disabled, QPushButton#addGameButton:disabled { background: #162940; border-color: #243954; color: #6c829c; }
+        QPushButton[primary="true"] { background: #1868a8; border: 1px solid #549ad2; color: #ffffff; font-weight: 600; }
+        QPushButton[primary="true"]:hover { background: #2175b4; border-color: #80bdf0; }
+        QPushButton[primary="true"]:pressed { background: #254f75; }
+        QPushButton[primary="true"]:disabled { background: #162940; border-color: #243954; color: #6c829c; }
 
         QPushButton[danger="true"] { background: #281923; border: 1px solid #7a424d; color: #f0b0b5; }
         QPushButton[danger="true"]:hover { background: #3f212e; border-color: #a65764; color: #ffd4d8; }
         QPushButton[danger="true"]:disabled { background: #121f31; border-color: #23344a; color: #687d96; }
 
+        QPushButton[filter="true"]:focus, QPushButton[primary="true"]:focus, QPushButton[danger="true"]:focus,
+        QPushButton[quiet="true"]:focus, QPushButton#addGameButton:focus, QFrame#viewSwitcher QToolButton:focus { border-color: #acdfff; }
+        QCheckBox::indicator:focus { border-color: #acdfff; }
         QCheckBox { spacing: 8px; color: #dce6f3; background: transparent; }
         QCheckBox:disabled { color: #6c819a; }
         QCheckBox::indicator, QAbstractItemView::indicator { width: 16px; height: 16px; border-radius: 4px; background: #13243a; border: 1px solid #3d5a7c; }
@@ -635,6 +665,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         QMenu { background: #122339; color: #e6eef8; border: 1px solid #355072; border-radius: 7px; padding: 5px; }
         QMenu::item { padding: 7px 22px 7px 11px; border-radius: 4px; }
         QMenu::item:selected { background: #2d5e8a; color: #f2f7ff; }
+        QMenu::item:disabled { color: #8398b1; }
         QMenu::separator { height: 1px; background: #233955; margin: 4px 6px; }
 
         QTabWidget::pane { background: #0b1626; border: 1px solid #223753; border-radius: 8px; top: -1px; }
@@ -643,14 +674,16 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         QTabBar::tab:selected { background: #2d5e8a; border-color: #4c86b8; color: #f2f7ff; font-weight: 600; }
 
         QScrollArea { border: none; }
-        QScrollBar:vertical { background: transparent; width: 7px; margin: 2px 1px; }
-        QScrollBar::handle:vertical { background: #2b4463; border-radius: 3px; min-height: 28px; }
-        QScrollBar::handle:vertical:hover { background: #41658f; }
+        QScrollBar:vertical { background: transparent; width: 10px; margin: 2px 2px; }
+        QScrollBar::handle:vertical { background: #425f80; border-radius: 3px; min-height: 28px; }
+        QScrollBar::handle:vertical:hover { background: #6a90b9; }
+        QScrollBar::handle:vertical:disabled { background: transparent; }
+        QScrollArea#detailScroll QWidget#qt_scrollarea_vcontainer { background: transparent; }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
         QScrollBar:horizontal { background: transparent; height: 7px; margin: 1px 2px; }
-        QScrollBar::handle:horizontal { background: #2b4463; border-radius: 3px; min-width: 28px; }
-        QScrollBar::handle:horizontal:hover { background: #41658f; }
+        QScrollBar::handle:horizontal { background: #425f80; border-radius: 3px; min-width: 28px; }
+        QScrollBar::handle:horizontal:hover { background: #6a90b9; }
         QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
         QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
 
@@ -678,9 +711,12 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         selectGame();
     });
     connect(table_->selectionModel(), &QItemSelectionModel::currentChanged, this, [this] { selectGame(); });
-    connect(table_, &QTableView::doubleClicked, this, [this] { launch(); });
-    // activated covers double-click and keyboard activation without launching twice.
-    connect(grid_, &QListView::activated, this, [this] { launch(); });
+    // Search hands focus to the results. Playing requires a separate activation.
+    connect(search_, &QLineEdit::returnPressed, this, [this] {
+        if (proxy_->rowCount()) views_->currentWidget()->setFocus();
+    });
+    connect(table_, &QTableView::activated, detailPrimaryAction_, &QPushButton::click);
+    connect(grid_, &QListView::activated, detailPrimaryAction_, &QPushButton::click);
     scanDelay_.setSingleShot(true); scanDelay_.setInterval(1500);
     connect(&watcher_, &QFileSystemWatcher::directoryChanged, this, [this] { scanDelay_.start(); });
     connect(&scanDelay_, &QTimer::timeout, this, [this] { if (pendingLaunch_.isEmpty()) scan(); });
@@ -707,8 +743,9 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
                 message(QString("%1 new folder(s): waiting for copying to settle… Existing games remain available.").arg(copyTracker_.waiting()));
                 scanDelay_.start(2000);
             } else {
-                message(QString("%1 games · %2 new · %3 relinked.").arg(model_->games.size()).arg(added).arg(moved) +
-                        (failed.isEmpty() ? "" : " Some folders could not be watched; use Rescan after copying."));
+                message(QString("%1 %2 · %3 new · %4 relinked").arg(model_->games.size())
+                            .arg(model_->games.size() == 1 ? "game" : "games").arg(added).arg(moved) +
+                        (failed.isEmpty() ? "" : " · Some folders could not be watched. Rescan after copying."));
                 if (moved) scanDelay_.start();
             }
             if (!found.recoveryMessages.isEmpty()) message(found.recoveryMessages.join('\n'));
@@ -770,7 +807,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         rootPath_ = canonicalPath(initial); updateRootLink();
         const auto remembered = loadAppSettings()["gamesRoot"].toString();
         rootRequiresDatabase_ = !remembered.isEmpty() && canonicalPath(remembered) == rootPath_;
-        try { openRoot(initial, !rootRequiresDatabase_); } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }
+        try { openRoot(initial, !rootRequiresDatabase_); } catch (const std::exception &e) { selectGame(); message(QString::fromUtf8(e.what())); }
     } else {
         updateRootLink();
         QTimer::singleShot(0, this, [this] { if (rootPath_.isEmpty()) firstRunSetup(); });
@@ -1052,11 +1089,40 @@ void Window::selectGame() {
     const int totalCount = model_->games.size();
     const int shownCount = proxy_->rowCount();
     const QString noun = totalCount == 1 ? "title" : "titles";
-    libraryCount_->setText(shownCount == totalCount && search_->text().trimmed().isEmpty()
+    libraryCount_->setText(shownCount == totalCount && search_->text().isEmpty()
         ? QString("%1 %2").arg(totalCount).arg(noun)
-        : QString("%1 / %2 %3").arg(shownCount).arg(totalCount).arg(noun));
+        : QString("%1 of %2").arg(shownCount).arg(totalCount));
     const auto g = selected(); const bool valid = library_ && !g.id.isEmpty();
     const bool accessible = rootAvailable();
+    views_->setVisible(shownCount > 0);
+    detailPanel_->setVisible(valid);
+    emptyLibrary_->setVisible(shownCount == 0);
+    if (shownCount == 0) {
+        const int filter = static_cast<LibraryProxy *>(proxy_)->filter;
+        if (filter || !search_->text().isEmpty()) {
+            emptyTitle_->setText("No matching games");
+            emptyHint_->setText(filter == 2 && search_->text().isEmpty()
+                ? "Open Novelty on a paired device to see games on your network."
+                : "Try a different search or show all games.");
+            emptyAction_->setText("Clear filters");
+        } else if (rootPath_.isEmpty()) {
+            emptyTitle_->setText("Welcome to Novelty");
+            emptyHint_->setText("Choose a Games folder to start your library.");
+            emptyAction_->setText("Get started…");
+        } else if (!accessible) {
+            emptyTitle_->setText("Games folder unavailable");
+            emptyHint_->setText("Reconnect your drive or choose a different folder in Settings.");
+            emptyAction_->setText("Rescan");
+        } else {
+            emptyTitle_->setText("Add your first game");
+            emptyHint_->setText("Choose a game folder or run an installer.");
+            emptyAction_->setText("Add game…");
+        }
+    }
+    if (detailGameId_ != g.id && (valid || shownCount == 0)) {
+        detailGameId_ = g.id;
+        detailScroll_->verticalScrollBar()->setValue(0);
+    }
     model_->actionsAllowed = accessible && pendingLaunch_.isEmpty() && !removing_ && !importing_; grid_->viewport()->update();
     model_->inspectionAllowed = accessible && !removing_ && !importing_;
     const auto index = table_->currentIndex();
@@ -1087,12 +1153,15 @@ void Window::selectGame() {
     listOpenDirectory_->setEnabled(valid && accessible && !remote && QFileInfo(g.folder).isDir());
     listOpenPrefix_->setEnabled(valid && accessible && !remote && g.backend == "umu" && QFileInfo(library_->prefix(g.id)).isDir());
     listInstall_->setEnabled(canLaunch);
-    listPlay_->setEnabled(canLaunch); listManage_->setEnabled(canManage);
+    listPlay_->setText(g.uninstalled ? "Relink folder…" : "Play");
+    listPlay_->setIcon(uiIcon(g.uninstalled ? "folder" : "play"));
+    listPlay_->setEnabled(g.uninstalled ? canManage : canLaunch); listManage_->setEnabled(canManage);
 
     detailActionBar_->setVisible(valid);
-    detailPrimaryAction_->setText(g.uninstalled ? "Relink folder…" : remote ? "Install" : "Play");
-    detailPrimaryAction_->setIcon(uiIcon(g.uninstalled ? "folder" : remote ? "plus" : "play"));
-    detailPrimaryAction_->setEnabled(g.uninstalled ? canManage : canLaunch);
+    const auto primary = remote ? listInstall_ : listPlay_;
+    detailPrimaryAction_->setText(primary->text());
+    detailPrimaryAction_->setIcon(primary->icon());
+    detailPrimaryAction_->setEnabled(primary->isEnabled());
     detailManageAction_->setVisible(!remote);
     detailManageAction_->setEnabled(canManage);
     detailMoreAction_->setVisible(!remote);
@@ -1113,32 +1182,36 @@ void Window::selectGame() {
     cover_->setGame(valid ? g.name : QString(), metadata);
     description_->setText(metadata.description.isEmpty() ? "No description." :
         (metadata.description.size() > 500 ? metadata.description.left(500).trimmed() + "…" : metadata.description));
+    synopsisHeading_->setVisible(!metadata.description.trimmed().isEmpty());
+    description_->setVisible(!metadata.description.trimmed().isEmpty());
     updatePlaytime();
-    playtimeValue_->setText(metadata.playtime.value_or("—"));
+    const auto expected = metadata.playtime.value_or(QString()).trimmed();
+    playtimeValue_->setText(expected.isEmpty() ? "—" : expected);
+    expectedTimeRow_->setVisible(!expected.isEmpty());
+    lastPlayedRow_->setVisible(valid && !remote && accessible);
     developerRow_->setVisible(!developersText.isEmpty());
     detailDeveloper_->setText(developersText);
     const bool hasVndb = validVndbId(vndbId);
     vndbRow_->setVisible(hasVndb);
+    metaCard_->setVisible((valid && !remote && accessible) || !expected.isEmpty() || !developersText.isEmpty() || hasVndb);
     detailVndbLink_->setText(hasVndb ? "<a style='color:#77bbdd; text-decoration:none;' href='https://vndb.org/" + vndbId + "'>" + vndbId + "</a>" : "—");
     const bool hasTags = !metadata.tags.isEmpty();
     tags_->setText(hasTags ? metadata.tags.join(" · ") : "No tags");
-    if (tags_->property("empty").toBool() != !hasTags) {
-        tags_->setProperty("empty", !hasTags);
-        repolish(tags_);
-    }
+    tagsHeading_->setVisible(hasTags);
+    tags_->setVisible(hasTags);
     if (valid) {
         if (remote) {
             const auto peer = model_->remoteGames.value(g.id);
             title_->setText(g.name); originalTitle_->hide(); setupState_->hide(); syncState_->hide();
             status_->setText(peer.online ? "●  Not installed" : "●  Device offline");
             status_->setStyleSheet(statusPillStyle(QColor("#91a3b8")));
-            detail_->setText(peer.online ? "Available on " + peer.peer.name + ". Double-click or right-click → Install." :
+            detail_->setText(peer.online ? "Available to install from " + peer.peer.name + "." :
                 "Open Novelty on " + peer.peer.name + " to install this game.");
             detail_->show(); return;
         }
         title_->setText(g.name); const auto state = accessible ? library_->status(g) : "Unavailable";
         originalTitle_->setText(g.metadata["original_title"].toString());
-        originalTitle_->setVisible(!originalTitle_->text().isEmpty());
+        originalTitle_->setVisible(!originalTitle_->text().isEmpty() && originalTitle_->text() != g.name);
         const auto setup = accessible ? setupHint(*library_, g, state) : SetupHint{};
         status_->setText("●  " + state);
         status_->setStyleSheet(statusPillStyle(statusColor(state, setup.pending)));
@@ -1169,9 +1242,7 @@ void Window::selectGame() {
         setupState_->clear(); setupState_->hide();
         syncState_->clear(); syncState_->hide();
         originalTitle_->hide();
-        detail_->setText(!search_->text().isEmpty() || model_->rowCount() ? "No titles match this filter and search." :
-                         library_ ? "Use Add game to select a folder or run an installer." :
-                         "Choose a Games folder in Settings, or use Get started to begin."); detail_->show();
+        detail_->hide();
     }
 }
 void Window::scan() {

@@ -17,6 +17,7 @@ class QCheckBox;
 class QComboBox;
 class QPushButton;
 class QTimer;
+class QBoxLayout;
 
 namespace novelty {
 class TextWebSocketServer;
@@ -35,6 +36,7 @@ private:
         QString pending, lastEmitted, lastRaw;
         int score = 0;
     };
+    void resizeEvent(QResizeEvent *) override;
     void receive(QTcpSocket *);
     void render();
     bool eventLine(const QByteArray &);
@@ -73,6 +75,7 @@ private:
     QTcpServer *server_;
     QTcpSocket *client_ = nullptr;
     std::unique_ptr<TextWebSocketServer> wsServer_;
+    QBoxLayout *controlGroups_;
     QListWidget *streams_;
     QLabel *status_, *wsStatus_;
     QPlainTextEdit *latest_, *history_;

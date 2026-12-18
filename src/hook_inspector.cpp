@@ -16,6 +16,7 @@
 #include <QtGui/qclipboard.h>
 #include <QtGui/qdesktopservices.h>
 #include <QtGui/qfont.h>
+#include <QtGui/qevent.h>
 #include <QtGui/qguiapplication.h>
 #include <QtGui/qtextcursor.h>
 #include <QtNetwork/qtcpserver.h>
@@ -97,8 +98,14 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
 
     auto *controlsBar = new QFrame(this);
     controlsBar->setProperty("sectionCard", true);
-    auto *controls = new QHBoxLayout(controlsBar);
-    controls->setContentsMargins(12, 8, 12, 8);
+    controlGroups_ = new QHBoxLayout(controlsBar);
+    controlGroups_->setContentsMargins(12, 8, 12, 8);
+    controlGroups_->setSpacing(10);
+    auto *controls = new QHBoxLayout;
+    auto *display = new QHBoxLayout;
+    display->setSpacing(8);
+    controlGroups_->addLayout(controls);
+    controlGroups_->addLayout(display, 1);
     controls->setSpacing(10);
     autoCopyBox_ = new QCheckBox("Auto-copy", controlsBar);
     autoCopyBox_->setObjectName("hookAutoCopy");
@@ -119,7 +126,7 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     onTopBox_->setObjectName("hookOnTop");
     onTopBox_->setToolTip("Keep this inspector above other windows.");
 
-    auto *flushLabel = new QLabel("Flush:", controlsBar);
+    auto *flushLabel = new QLabel("Flush", controlsBar);
     flushLabel->setProperty("muted", true);
     flushBox_ = new QComboBox(controlsBar);
     flushBox_->setObjectName("hookFlushMs");
@@ -129,22 +136,26 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
 
     auto *fontDown = new QPushButton("A−", controlsBar);
     fontDown->setObjectName("hookFontSmaller");
-    fontDown->setFixedWidth(36);
+    fontDown->setFixedWidth(38);
+    fontDown->setAccessibleName("Decrease text size");
+    fontDown->setToolTip("Decrease text size");
     auto *fontUp = new QPushButton("A+", controlsBar);
     fontUp->setObjectName("hookFontLarger");
-    fontUp->setFixedWidth(36);
+    fontUp->setFixedWidth(38);
+    fontUp->setAccessibleName("Increase text size");
+    fontUp->setToolTip("Increase text size");
 
     controls->addWidget(autoCopyBox_);
     controls->addWidget(wsBox_);
     controls->addWidget(pauseBox_);
     controls->addWidget(dedupeBox_);
     controls->addWidget(cleanRepeatsBox_);
-    controls->addWidget(flushLabel);
-    controls->addWidget(flushBox_);
-    controls->addStretch();
-    controls->addWidget(onTopBox_);
-    controls->addWidget(fontDown);
-    controls->addWidget(fontUp);
+    display->addWidget(flushLabel);
+    display->addWidget(flushBox_);
+    display->addStretch();
+    display->addWidget(onTopBox_);
+    display->addWidget(fontDown);
+    display->addWidget(fontUp);
     layout->addWidget(controlsBar);
 
     auto *actions = new QHBoxLayout;
@@ -171,6 +182,7 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     actions->addWidget(hide);
     auto *stopBtn = new QPushButton("Stop hook", this);
     stopBtn->setObjectName("hookStop");
+    stopBtn->setProperty("danger", true);
     actions->addWidget(stopBtn);
     layout->addLayout(actions);
     auto *options = new QWidget(this);
@@ -255,6 +267,9 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     streams_->setObjectName("hookStreams");
     streams_->setAccessibleName("Text streams");
     streams_->setWordWrap(false);
+    streams_->setResizeMode(QListView::Adjust);
+    streams_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    streams_->setTextElideMode(Qt::ElideRight);
     leftLayout->addWidget(streams_, 1);
     auto *combineRow = new QHBoxLayout;
     combineBox_ = new QCheckBox("Combine", left);
@@ -305,7 +320,7 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     latestCardLayout->setContentsMargins(12, 10, 12, 12);
     latestCardLayout->setSpacing(8);
     auto *latestHeader = new QHBoxLayout;
-    auto *latestHeading = new QLabel("SELECTED STREAM", latestCard);
+    auto *latestHeading = new QLabel("PREVIEW", latestCard);
     latestHeading->setProperty("sectionHeading", true);
     latestHeader->addWidget(latestHeading);
     latestHeader->addStretch();
@@ -314,8 +329,9 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     rawBox_->setToolTip("Preview the most recent text before processing. Output stays processed.");
     latestHeader->addWidget(rawBox_);
     connect(rawBox_, &QCheckBox::toggled, this, [this] { showLatest(); });
-    copyCodeBtn_ = new QPushButton("Copy hook code", latestCard);
+    copyCodeBtn_ = new QPushButton("Copy code", latestCard);
     copyCodeBtn_->setObjectName("hookCopyCode");
+    copyCodeBtn_->setToolTip("Copy the selected stream’s hook code");
     copyCodeBtn_->setEnabled(false);
     latestHeader->addWidget(copyCodeBtn_);
     connect(copyCodeBtn_, &QPushButton::clicked, this, [this] {
@@ -326,6 +342,7 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     });
     auto *copyLatest = new QPushButton("Copy", latestCard);
     copyLatest->setObjectName("hookCopyLatest");
+    copyLatest->setToolTip("Copy the text shown in the preview");
     latestHeader->addWidget(copyLatest);
     latestCardLayout->addLayout(latestHeader);
 
@@ -748,6 +765,15 @@ void HookInspector::dispatchOutput(const QString &line) {
     if (wsBox_->isChecked() && wsServer_->isListening()) wsServer_->broadcast(line);
 }
 
+void HookInspector::resizeEvent(QResizeEvent *event) {
+    QDialog::resizeEvent(event);
+    const auto margins = controlGroups_->contentsMargins();
+    const int available = controlGroups_->parentWidget()->width() - margins.left() - margins.right();
+    const int needed = controlGroups_->itemAt(0)->minimumSize().width() + controlGroups_->spacing()
+                     + controlGroups_->itemAt(1)->minimumSize().width();
+    controlGroups_->setDirection(available < needed ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+}
+
 void HookInspector::updateStreamItem(const QString &key) {
     const auto it = text_.constFind(key);
     if (it == text_.cend()) return;
@@ -765,7 +791,9 @@ void HookInspector::updateStreamItem(const QString &key) {
         const bool hasText = !it->lines.isEmpty();
         item->setText(hasText ? title + '\n' + hookStreamPreview(it->lines.last()) : title);
         QFont f = item->font();
-        f.setBold(hasText);
+        item->setToolTip("<qt>" + item->text().toHtmlEscaped().replace("\n", "<br>") + "<br>" +
+                         key.toHtmlEscaped() + "<br>" + it->hookCode.toHtmlEscaped() + "</qt>");
+        f.setBold(key == recommendation_ || order >= 0);
         item->setFont(f);
         item->setHidden(!streamVisible(key, it.value()));
         break;
@@ -872,7 +900,6 @@ bool HookInspector::eventLine(const QByteArray &line) {
         const QString displayName = name.isEmpty() ? key : name;
         auto *item = new QListWidgetItem(displayName, streams_);
         item->setData(Qt::UserRole, key);
-        item->setToolTip((key + "\n" + event->hookCode).toHtmlEscaped());
         item->setHidden(hideEmptyBox_->isChecked());
         text_.insert(key, StreamState{name, event->hookCode, event->context, {}, {}, {}, {}});
         updateStreamItem(key);

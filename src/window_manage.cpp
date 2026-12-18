@@ -183,20 +183,20 @@ private:
         overviewTitle_->setTextFormat(Qt::PlainText);
         identityDetails->addWidget(overviewTitle_, 0, Qt::AlignTop);
 
-        auto *overviewForm = manageForm();
-        overviewForm->setVerticalSpacing(7);
-        identityDetails->addLayout(overviewForm);
+        overviewForm_ = manageForm();
+        overviewForm_->setVerticalSpacing(7);
+        identityDetails->addLayout(overviewForm_);
         identityDetails->addStretch();
         identity->addLayout(identityDetails, 1);
         heroCardBody->addLayout(identity);
 
-        overviewStatus_ = manageDetail(overviewForm, "Status", overviewStatusText(lib().status(g_)));
+        overviewStatus_ = manageDetail(overviewForm_, "Status", overviewStatusText(lib().status(g_)));
         overviewStatus_->setObjectName("manageStatus");
-        overviewRecipe_ = manageDetail(overviewForm, "Recipe", recipeName_);
-        overviewExecutable_ = manageDetail(overviewForm, "Executable", QFileInfo(g_.executable).fileName());
+        overviewRecipe_ = manageDetail(overviewForm_, "Recipe", recipeName_);
+        overviewExecutable_ = manageDetail(overviewForm_, "Executable", QFileInfo(g_.executable).fileName());
         overviewExecutable_->setToolTip(g_.executable);
-        overviewOriginal_ = manageDetail(overviewForm, "Original title", {});
-        overviewDeveloper_ = manageDetail(overviewForm, "Developer", {});
+        overviewOriginal_ = manageDetail(overviewForm_, "Original title", {});
+        overviewDeveloper_ = manageDetail(overviewForm_, "Developer", {});
 
         overviewDescription_ = new QLabel(overview);
         overviewDescription_->setObjectName("manageDescription");
@@ -395,12 +395,15 @@ private:
         unlinkMetadata_->setEnabled(validVndbId(id));
         overviewOriginal_->setText(original_->text());
         overviewDeveloper_->setText(developers_->text());
+        const auto original = data["original_title"].toString().trimmed();
+        overviewForm_->setRowVisible(overviewOriginal_, !original.isEmpty() && original != g_.name);
+        overviewForm_->setRowVisible(overviewDeveloper_, !devs.isEmpty());
         const auto summary = data["description"].toString();
         overviewDescription_->setText(shortDescription(summary));
         overviewDescription_->setVisible(!summary.isEmpty());
         renderTags();
         const auto cover = cachedCover(metadataCoverPath(lib().dataRoot(), g_.id));
-        overviewCover_->setPixmap(QPixmap::fromImage(cover).scaled(overviewCover_->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        if (!cover.isNull()) overviewCover_->setPixmap(QPixmap::fromImage(cover).scaled(overviewCover_->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
         overviewCover_->setVisible(!cover.isNull());
     }
 
@@ -1940,6 +1943,7 @@ private:
     QDialogButtonBox *buttons_ = nullptr;
 
     // Overview
+    QFormLayout *overviewForm_ = nullptr;
     QLabel *overviewCover_ = nullptr, *overviewTitle_ = nullptr, *overviewStatus_ = nullptr;
     QLabel *overviewRecipe_ = nullptr, *overviewExecutable_ = nullptr, *overviewOriginal_ = nullptr;
     QLabel *overviewDeveloper_ = nullptr, *overviewDescription_ = nullptr, *overviewTags_ = nullptr;

@@ -3,6 +3,8 @@
 #include "window_internal.h"
 #include <QtCore/qlocale.h>
 #include <QtGui/qpixmap.h>
+#include <QtGui/qpainter.h>
+#include <QtGui/qpainterpath.h>
 #include <QtWidgets/qscrollbar.h>
 #include <algorithm>
 
@@ -121,6 +123,8 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
     auto gameMeta = new QLabel(selectorCard);
     gameMeta->setObjectName("statsGameMeta");
     gameMeta->setTextFormat(Qt::PlainText);
+    gameMeta->setMaximumWidth(250);
+    gameMeta->setWordWrap(true);
     gameMeta->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     selectorRow->addWidget(gameMeta);
     gameLayout->addWidget(selectorCard);
@@ -179,7 +183,7 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
     allHeadingCol->setSpacing(2);
     auto allTitle = new QLabel("Library Playtime Review", allHeaderCard);
     allTitle->setStyleSheet("font-size: 16px; font-weight: 700; color: #f2f7ff;");
-    auto allSubtitle = new QLabel("Combined foreground playtime across every local title. Hover a month to inspect its breakdown or click a bar to open that title.", allHeaderCard);
+    auto allSubtitle = new QLabel("Hover over a month for details. Select a colored segment to open a game.", allHeaderCard);
     allSubtitle->setProperty("muted", true);
     allSubtitle->setWordWrap(true);
     allHeadingCol->addWidget(allTitle);
@@ -259,13 +263,16 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
         }
         const auto &g = gamesById[id];
         const auto cover = cachedCover(metadataCoverPath(library_->dataRoot(), g.id));
-        if (!cover.isNull()) {
-            coverThumb->setPixmap(QPixmap::fromImage(cover).scaled(coverThumb->size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
-            coverThumb->setText({});
-        } else {
-            coverThumb->setPixmap({});
-            coverThumb->setText(g.name.isEmpty() ? "N" : g.name.left(1).toUpper());
+        QPixmap thumbnail(coverThumb->size());
+        thumbnail.fill(Qt::transparent);
+        {
+            QPainter painter(&thumbnail);
+            painter.setRenderHint(QPainter::Antialiasing);
+            QPainterPath clip; clip.addRoundedRect(thumbnail.rect(), 5, 5);
+            painter.setClipPath(clip);
+            paintCover(painter, thumbnail.rect(), g.name, cover);
         }
+        coverThumb->setPixmap(thumbnail);
         const auto dev = metadataStrings(g.metadata["developers"]).join(" · ");
         const auto statusText = library_->status(g);
         gameMeta->setText(dev.isEmpty() ? statusText : dev + " · " + statusText);

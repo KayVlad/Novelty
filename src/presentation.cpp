@@ -3,8 +3,10 @@
 #include <QtGui/qpainter.h>
 #include <QtGui/qevent.h>
 #include <QtGui/qpainterpath.h>
+#include <QtGui/qtextlayout.h>
 #include <QtGui/qimagereader.h>
 #include <QtCore/qcache.h>
+#include <random>
 #include <QtCore/qdir.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qsavefile.h>
@@ -17,6 +19,7 @@
 
 namespace novelty {
 namespace {
+constexpr int landscapeHeight = 160;
 constexpr int cardWidth = 220;
 constexpr int cardInset = 10;
 int cardHeight(int width) { return qRound((width - cardInset) * 4.0 / 3.0) + cardInset; }
@@ -45,7 +48,70 @@ QImage renderAsset(const QString &name) {
     return img;
 }
 
-void drawCover(QPainter &p, const QRectF &r, const QString &name, const QImage &image = {}, bool remote = false) {
+// Give unlinked games a recognizable, repeatable illustration in every view.
+void drawLandscape(QPainter &p, const QRectF &r, const QString &name, bool remote) {
+    std::minstd_rand random(quint32(qHash(name, 0)));
+    const auto sample = [&] { return double(random()) / (double(random.max()) + 1.0); };
+    struct Sky { QRgb zenith, horizon, ridge; };
+    static constexpr Sky skies[] = {
+        {0x172b5a, 0x7ad4d7, 0x12375a}, {0x292852, 0xf2a99c, 0x432d52},
+        {0x192956, 0xaf9eeb, 0x352f64}, {0x103246, 0x84d8be, 0x134253},
+        {0x28355a, 0xf9cd89, 0x374463}, {0x132657, 0x74b7f1, 0x1d4376}
+    };
+    const auto sky = skies[random() % std::size(skies)];
+    const auto color = [remote](QRgb rgb) {
+        return remote ? QColor::fromHsl(0, 0, qGray(rgb)) : QColor::fromRgb(rgb);
+    };
+    QLinearGradient dusk(r.topLeft(), r.bottomLeft());
+    dusk.setColorAt(0, color(sky.zenith));
+    dusk.setColorAt(0.56, color(sky.horizon));
+    dusk.setColorAt(1, color(sky.ridge));
+    p.fillRect(r, dusk);
+    p.setPen(Qt::NoPen);
+    const auto point = [&](double x, double y) {
+        return QPointF(r.left() + r.width() * x, r.top() + r.height() * y);
+    };
+    const double moonX = 0.22 + sample() * 0.56;
+    const auto moon = point(moonX, 0.21 + sample() * 0.15);
+    const auto radius = qMin(r.width(), r.height()) * (0.055 + sample() * 0.05);
+    QRadialGradient halo(moon, 3.5 * radius);
+    halo.setColorAt(0, QColor(255, 255, 255, 105));
+    halo.setColorAt(1, QColor(255, 255, 255, 0));
+    p.fillRect(r, halo);
+    p.setBrush(QColor(255, 255, 255, 224));
+    p.drawEllipse(moon, radius, radius);
+    if (r.width() > 80) {
+        auto stars = random;
+        for (int n = 0; n < 36; ++n) {
+            const double x = double(stars()) / stars.max();
+            const auto star = point(x, 0.4 * stars() / stars.max());
+            p.setBrush(QColor(255, 255, 255, 75 + stars() % 145));
+            const double size = 0.9 * stars() / stars.max() + 0.35;
+            p.drawEllipse(star, size, size);
+        }
+    }
+    for (int layer = 0; layer < 4; ++layer) {
+        const double base = 0.48 + 0.09 * layer;
+        QPainterPath ridge(point(0, 1));
+        for (int n = 0; n <= 12; ++n)
+            ridge.lineTo(point(n / 12., base + 0.065 * sample() - 0.085 * qAbs(n - 6) / 6.));
+        ridge.lineTo(point(1, 1));
+        auto shade = color(sky.ridge).darker(100 + layer * 24);
+        shade.setAlpha(96 + layer * 52);
+        p.fillPath(ridge, shade);
+    }
+}
+
+QImage coverImage(const QModelIndex &index) {
+    const auto cover = index.data(CoverRole);
+    auto image = cover.canConvert<QImage>() ? cover.value<QImage>() : cachedCover(cover.toString());
+    if (index.data(RemoteRole).toBool() && !image.isNull()) image = image.convertToFormat(QImage::Format_Grayscale8);
+    return image;
+}
+
+} // namespace
+
+void paintCover(QPainter &p, const QRectF &r, const QString &name, const QImage &image, bool remote) {
     if (r.width() <= 0 || r.height() <= 0) return;
     p.save(); p.setClipRect(r, Qt::IntersectClip);
     if (!image.isNull()) {
@@ -62,48 +128,12 @@ void drawCover(QPainter &p, const QRectF &r, const QString &name, const QImage &
         p.setRenderHint(QPainter::SmoothPixmapTransform);
         p.drawImage(r, image, source);
     } else {
-        const auto hue = 200 + qHash(name) % 36;
-        QLinearGradient gradient(r.topLeft(), r.bottomRight());
-        gradient.setColorAt(0.0, QColor::fromHsl(hue, remote ? 0 : 92, 42));
-        gradient.setColorAt(0.55, QColor::fromHsl(hue, remote ? 0 : 82, 28));
-        gradient.setColorAt(1.0, QColor::fromHsl(hue, remote ? 0 : 74, 18));
-        p.fillRect(r, gradient);
-
-        QRadialGradient glow(QPointF(r.left() + r.width() * 0.5, r.top() + r.height() * 0.34), r.width() * 0.72);
-        glow.setColorAt(0.0, QColor::fromHsl(hue, remote ? 0 : 120, 62, 58));
-        glow.setColorAt(1.0, QColor(10, 20, 35, 0));
-        p.fillRect(r, glow);
-
-        // Subtle archival book-cover grid lines
-        p.setPen(QPen(QColor(168, 208, 236, 18), 1));
-        for (int i = -1; i < 6; ++i)
-            p.drawLine(QPointF(r.left() + i * 56, r.bottom()), QPointF(r.left() + i * 56 + r.height() * 0.65, r.top()));
-
-        // Thin archival inset border inside the cover art
-        const QRectF frame = r.adjusted(10, 10, -10, -10);
-        p.setPen(QPen(QColor(170, 212, 240, 28), 1));
-        p.setBrush(Qt::NoBrush);
-        p.drawRoundedRect(frame, 4, 4);
-
-        // Centered monogram plate positioned slightly above center to leave room for the card title
-        const QPointF plateCenter(r.center().x(), r.top() + r.height() * 0.42);
-        const QRectF plate(plateCenter.x() - 31, plateCenter.y() - 34, 62, 68);
-        p.setPen(QPen(QColor(156, 206, 238, 72), 1.2));
-        p.setBrush(QColor(11, 24, 41, 108));
-        p.drawRoundedRect(plate, 7, 7);
-        p.setPen(QPen(QColor(156, 206, 238, 30), 1));
-        p.drawLine(QPointF(plate.left() + 10, plate.bottom() - 10), QPointF(plate.right() - 10, plate.bottom() - 10));
-
-        QFont monogram = p.font();
-        monogram.setPixelSize(26);
-        monogram.setWeight(QFont::DemiBold);
-        p.setFont(monogram);
-        p.setPen(QColor(206, 229, 246, 185));
-        p.drawText(plate.adjusted(0, -4, 0, -4), Qt::AlignCenter, name.isEmpty() ? "N" : name.left(1).toUpper());
+        drawLandscape(p, r, name, remote);
     }
     p.restore();
 }
 
+namespace {
 void textLine(QPainter &p, const QRect &r, const QString &text, const QColor &color, QFont::Weight weight = QFont::Normal, int pixels = 14) {
     QFont font = p.font(); font.setPixelSize(pixels); font.setWeight(weight); p.setFont(font); p.setPen(color);
     p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(text, Qt::ElideRight, r.width()));
@@ -165,10 +195,21 @@ QColor statusColor(const QString &status, bool setupPending) {
 }
 
 QIcon uiIcon(const QString &name) {
-    QPixmap pix(24, 24); pix.fill(Qt::transparent); QPainter p(&pix); p.setRenderHint(QPainter::Antialiasing);
+    const int size = name == "book" ? 128 : 48;
+    QPixmap pix(size, size); pix.fill(Qt::transparent);
+    QPainter p(&pix); p.setRenderHint(QPainter::Antialiasing);
+    p.scale(size / 24., size / 24.);
     const QColor ink("#dce6f3");
     p.setPen(QPen(ink, 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    if (name == "plus") {
+    if (name == "book") {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#62aff3"));
+        p.drawPolygon(QPolygonF{{1, 5}, {11.25, 9.5}, {11.25, 22}, {1, 17.5}});
+        p.setBrush(QColor("#98deeb"));
+        p.drawPolygon(QPolygonF{{12.75, 9.5}, {23, 5}, {23, 17.5}, {12.75, 22}});
+        p.setBrush(QColor("#e2f6ff"));
+        p.drawPolygon(QPolygonF{{12, 0}, {13.1, 3}, {16, 4}, {13.1, 5}, {12, 8}, {10.9, 5}, {8, 4}, {10.9, 3}});
+    } else if (name == "plus") {
         p.drawLine(QPointF(12, 5.5), QPointF(12, 18.5));
         p.drawLine(QPointF(5.5, 12), QPointF(18.5, 12));
     } else if (name == "grid") {
@@ -232,10 +273,10 @@ QIcon uiIcon(const QString &name) {
     return QIcon(pix);
 }
 
-Cover::Cover(QWidget *parent) : QWidget(parent) { setFixedHeight(200); setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); }
+Cover::Cover(QWidget *parent) : QWidget(parent) { setFixedHeight(landscapeHeight); setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); }
 void Cover::updateCoverHeight() {
     const auto &image = metadata_.cover;
-    const int height = image.isNull() || width() < 1 ? 200 : qMax(1, qRound(double(width()) * image.height() / image.width()));
+    const int height = image.isNull() || width() < 1 ? landscapeHeight : qMax(1, qRound(double(width()) * image.height() / image.width()));
     if (this->height() != height) setFixedHeight(height);
 }
 void Cover::setGame(const QString &name, const GameMetadata &metadata) {
@@ -245,7 +286,7 @@ void Cover::resizeEvent(QResizeEvent *event) { QWidget::resizeEvent(event); upda
 void Cover::paintEvent(QPaintEvent *) {
     QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform);
     QPainterPath clip; clip.addRoundedRect(rect(), 8, 8); p.setClipPath(clip);
-    if (metadata_.cover.isNull()) drawCover(p, rect(), name_, {}, metadata_.remote);
+    if (metadata_.cover.isNull()) paintCover(p, rect(), name_, {}, metadata_.remote);
     else p.drawImage(rect(), metadata_.cover);
     p.setClipping(false);
     p.setBrush(Qt::NoBrush);
@@ -279,11 +320,8 @@ void CardDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o, const
     clip.addRoundedRect(QRectF(r).adjusted(1.0, 1.0, -1.0, -1.0), 7.2, 7.2);
     p.setClipPath(clip);
 
-    const auto cover = i.data(CoverRole);
     const bool remote = i.data(RemoteRole).toBool();
-    auto image = cover.canConvert<QImage>() ? cover.value<QImage>() : cachedCover(cover.toString());
-    if (remote && !image.isNull()) image = image.convertToFormat(QImage::Format_Grayscale8);
-    drawCover(p, r, i.data().toString(), image, remote);
+    paintCover(p, r, i.data().toString(), coverImage(i), remote);
 
     // Subtle luminous top sheen on hover/selection
     if (hovered || selected) {
@@ -293,20 +331,15 @@ void CardDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o, const
         p.fillRect(r, sheen);
     }
 
-    // Cleaner bottom scrim keeping the upper cover artwork vivid and unobstructed
-    QLinearGradient fade(r.topLeft(), r.bottomLeft());
+    // Anchor the gradient to the captions so contrast holds across grid sizes.
+    QLinearGradient fade(QPointF(r.left(), r.bottom() - 132), r.bottomLeft());
     fade.setColorAt(0.0, QColor(7, 16, 30, 0));
-    fade.setColorAt(0.52, QColor(7, 16, 30, 0));
-    fade.setColorAt(0.73, QColor(7, 16, 30, 196));
+    fade.setColorAt(0.40, QColor(7, 16, 30, 192));
     fade.setColorAt(0.88, QColor(8, 18, 33, 242));
     fade.setColorAt(1.0, QColor(9, 20, 36, 252));
     p.fillRect(r, fade);
 
-    // Subtle hairline separating cover art from title band
-    p.setPen(QPen(QColor(138, 184, 224, selected ? 42 : 20), 1));
-    p.drawLine(QPointF(r.left() + 12, r.bottom() - 68), QPointF(r.right() - 12, r.bottom() - 68));
-
-    // Top-right LAN badge for remote peer games (clear of pixel (100, 40) checked by tests)
+    // Remote covers are also marked in text.
     if (remote) {
         const QRectF badge(r.right() - 46, r.top() + 9, 36, 19);
         p.setPen(QPen(QColor(146, 184, 218, 95), 1));
@@ -320,18 +353,34 @@ void CardDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o, const
 
     // Card outline
     p.setBrush(Qt::NoBrush);
-    if (selected) p.setPen(QPen(QColor("#62a4dc"), 2.0));
+    if (selected) p.setPen(QPen(QColor(o.state & QStyle::State_HasFocus ? "#bdeaff" : "#71c2ff"), 2.5));
     else if (hovered) p.setPen(QPen(QColor("#4e7fae"), 1.3));
     else p.setPen(QPen(QColor("#243954"), 1.0));
     p.drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0);
 
-    // Title + developer/status subtitle (never showing abandoned "Generic" engine)
+    // Let Qt find a natural line break for long titles, including Japanese text.
+    const auto title = i.data().toString().simplified();
+    const int textWidth = r.width() - 24;
+    QFont titleFont = o.font;
+    titleFont.setPixelSize(15);
+    titleFont.setWeight(QFont::DemiBold);
+    QTextLayout lines(title, titleFont);
+    QTextOption wrap;
+    wrap.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    lines.setTextOption(wrap);
+    lines.beginLayout();
+    auto first = lines.createLine();
+    if (first.isValid()) first.setLineWidth(textWidth);
+    const int split = first.isValid() ? first.textLength() : 0;
+    lines.endLayout();
+    const QRect titleLine(r.left() + 12, r.bottom() - 61, textWidth, 22);
+    if (split > 0 && split < title.size())
+        textLine(p, titleLine.translated(0, -21), title.left(split).trimmed(), QColor("#f2f7fd"), QFont::DemiBold, 15);
+    textLine(p, titleLine, split < title.size() ? title.mid(split).trimmed() : title, QColor("#f2f7fd"), QFont::DemiBold, 15);
     const QString developer = i.data(DeveloperRole).toString();
     const QString subtitle = (remote || developer.isEmpty()) ? i.data(StatusRole).toString() : developer;
-    textLine(p, QRect(r.left() + 12, r.bottom() - 63, r.width() - 24, 26), i.data().toString(), QColor("#f2f7fd"), QFont::DemiBold, 15);
-    textLine(p, QRect(r.left() + 12, r.bottom() - 37, r.width() - 46, 20), subtitle, QColor("#9cb3cc"), QFont::Normal, 12);
+    textLine(p, QRect(r.left() + 12, r.bottom() - 37, r.width() - 46, 20), subtitle, QColor("#b7cce3"), QFont::Normal, 13);
 
-    // Status indicator dot centered at (r.right() - 18, r.bottom() - 27) with exact statusColor fill
     const QColor dotColor = statusColor(i.data(StatusRole).toString(), i.data(SetupPendingRole).toBool());
     const QPointF dotCenter(r.right() - 18, r.bottom() - 27);
     QColor halo = dotColor; halo.setAlpha(48);
@@ -350,8 +399,8 @@ QSize LibraryRowDelegate::sizeHint(const QStyleOptionViewItem &option, const QMo
     f.setPixelSize(index.column() == 1 ? 12 : index.column() == 2 ? 13 : 14);
     f.setWeight(QFont::Medium);
     const int textW = QFontMetrics(f).horizontalAdvance(text);
-    if (index.column() == 1) return QSize(std::max(base.width(), textW + 38), 46);
-    if (index.column() == 2) return QSize(std::max(base.width(), textW + 46), 46);
+    if (index.column() == 1) return QSize(std::min(158, textW + 38), 46);
+    if (index.column() == 2) return QSize(std::min(175, textW + 46), 46);
     return QSize(base.width(), 46);
 }
 
@@ -396,7 +445,13 @@ void LibraryRowDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
         p.setFont(f);
         p.setPen(selected ? QColor("#f2f7ff") : QColor("#dce6f3"));
         const int rightReserve = remote ? 54 : 12;
-        const QRect textRect = r.adjusted(14, 0, -rightReserve, 0);
+        const QRectF thumbnail(r.left() + 12, r.center().y() - 16, 25, 33);
+        p.save();
+        QPainterPath clip; clip.addRoundedRect(thumbnail, 3, 3);
+        p.setClipPath(clip, Qt::IntersectClip);
+        paintCover(p, thumbnail, text, coverImage(index), remote);
+        p.restore();
+        const QRect textRect = r.adjusted(48, 0, -rightReserve, 0);
         p.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(text, Qt::ElideRight, textRect.width()));
         if (remote) {
             const QRectF badge(r.right() - 46, r.center().y() - 9, 36, 18);

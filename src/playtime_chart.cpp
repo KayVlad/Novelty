@@ -1,4 +1,5 @@
 #include "playtime_chart.h"
+#include "presentation.h"
 #include <QtGui/qevent.h>
 #include <QtGui/qpainter.h>
 #include <QtGui/qpainterpath.h>
@@ -32,7 +33,15 @@ PlaytimeChart::PlaytimeChart(QWidget *parent) : QWidget(parent) {
     setObjectName("playtimeChart"); setMinimumSize(360, 260);
     setAccessibleName("Daily and cumulative foreground playtime over the last 30 local calendar days");
 }
-void PlaytimeChart::setDays(const QList<PlaytimeDay> &days) { days_ = days; update(); }
+void PlaytimeChart::setDays(const QList<PlaytimeDay> &days) {
+    days_ = days;
+    if (std::none_of(days.cbegin(), days.cend(), [](const auto &day) {
+            return day.foregroundMs > 0 || day.cumulativeMs > 0;
+        })) days_.clear();
+    setMinimumHeight(days_.isEmpty() ? 54 : 260);
+    setMaximumHeight(days_.isEmpty() ? 54 : QWIDGETSIZE_MAX);
+    update();
+}
 double PlaytimeChart::dailyAxisHours() const { return axisFor(days_, false).hours(); }
 double PlaytimeChart::cumulativeAxisHours() const { return axisFor(days_, true).hours(); }
 void PlaytimeChart::paintEvent(QPaintEvent *) {
@@ -41,6 +50,11 @@ void PlaytimeChart::paintEvent(QPaintEvent *) {
     p.setBrush(cardBg); p.setPen(QPen(cardBorder, 1));
     p.drawRoundedRect(card, 8, 8);
 
+    if (days_.isEmpty()) {
+        p.setPen(inkMuted);
+        p.drawText(rect(), Qt::AlignCenter, "No measured playtime in the last 30 days.");
+        return;
+    }
     const auto plot = plotRect(this);
     QFont labelFont = p.font(); labelFont.setPixelSize(11);
     QFont legendFont = p.font(); legendFont.setPixelSize(12); legendFont.setWeight(QFont::Medium);
@@ -68,7 +82,6 @@ void PlaytimeChart::paintEvent(QPaintEvent *) {
     p.save(); p.translate(width()-18, plot.center().y()); p.rotate(90);
     p.drawText(QRectF(-plot.height()/2, -20, plot.height(), 40), Qt::AlignCenter, "Cumulative (" + right.unit + ")"); p.restore();
 
-    if (days_.isEmpty()) return;
     const auto step = plot.width()/days_.size();
     QPainterPath line, area;
     for (int i = 0; i < days_.size(); ++i) {
@@ -192,36 +205,12 @@ QString formatPercent(double pct) {
     return QString::number(qRound(pct)) + "%";
 }
 
-void drawMiniCover(QPainter &p, const QRectF &r, const QString &title, const QImage &image, const QColor &accent) {
+void drawMiniCover(QPainter &p, const QRectF &r, const QString &title, const QImage &image) {
     p.save();
     QPainterPath clip;
     clip.addRoundedRect(r, 5, 5);
     p.setClipPath(clip);
-    if (!image.isNull()) {
-        const double targetRatio = r.width() / r.height();
-        const double imageRatio = double(image.width()) / image.height();
-        QRectF src(0, 0, image.width(), image.height());
-        if (imageRatio > targetRatio) {
-            src.setWidth(image.height() * targetRatio);
-            src.moveLeft((image.width() - src.width()) / 2.0);
-        } else {
-            src.setHeight(image.width() / targetRatio);
-            src.moveTop((image.height() - src.height()) / 2.0);
-        }
-        p.setRenderHint(QPainter::SmoothPixmapTransform);
-        p.drawImage(r, image, src);
-    } else {
-        QLinearGradient grad(r.topLeft(), r.bottomRight());
-        grad.setColorAt(0.0, accent.darker(145));
-        grad.setColorAt(1.0, QColor("#0d1c30"));
-        p.fillRect(r, grad);
-        QFont f = p.font();
-        f.setPixelSize(22);
-        f.setWeight(QFont::DemiBold);
-        p.setFont(f);
-        p.setPen(QColor(235, 244, 255, 195));
-        p.drawText(r, Qt::AlignCenter, title.isEmpty() ? "?" : title.left(1).toUpper());
-    }
+    paintCover(p, r, title, image);
     p.restore();
     p.setPen(QPen(QColor(135, 178, 218, 85), 1));
     p.setBrush(Qt::NoBrush);
@@ -478,7 +467,7 @@ void MonthlyPlaytimeChart::paintEvent(QPaintEvent *) {
 
         // Left portrait cover
         const QRectF coverRect(popRect.left() + 10, popRect.top() + headerH + 10, 64, 90);
-        drawMiniCover(p, coverRect, featured.title, featured.cover, featured.color);
+        drawMiniCover(p, coverRect, featured.title, featured.cover);
 
         // Right breakdown list
         const double listX = coverRect.right() + 10;
