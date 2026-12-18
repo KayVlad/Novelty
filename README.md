@@ -30,14 +30,6 @@ The goal is to make a lightweight program that takes care of the setup for 80% o
 
 ![Novelty’s library showing eight sample titles and the selected game’s synopsis, tags and Play button](assets/library.png)
 
-## I just want to play
-
-1. Pick a **Games folder**, leave **Visual Novel** selected and click **Get started**.
-2. Put each game in its own subfolder, or use **Add game → Run installer** for a Windows installer. Already have a folder full of games? Novelty scans it automatically.
-3. Press **Play**. Native Linux games launch directly. For Windows games, Novelty can download umu, GE-Proton and the Steam Linux Runtime on first launch.
-
-**Add game → Select folder** moves the selected folder into your library. If you want to keep the original where it is, copy it into the library yourself.
-
 Novelty is a work in progress. The [self-hosted save server](docs/guide.md#self-hosted-save-server) is experimental. A [community recipe catalog](docs/guide.md#roadmap) is on the wishlist.
 
 [User guide](docs/guide.md) · [Windows troubleshooting](docs/guide.md#troubleshooting-windows-games) · [Backups and data](docs/guide.md#data-layout) · [Sync specification](docs/novelty_sync_rfc_v0.4.md) · [Reliability notes](docs/reliability-hardening.md)
