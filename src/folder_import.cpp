@@ -175,32 +175,19 @@ FolderImportResult Library::addFolder(const QString &chosen, const QString &nati
         if (!QFileInfo(path).isDir()) fail("The game folder disappeared before it could be scanned.");
         Game g;
         if (previous.id.isEmpty()) {
-            const auto candidate = inspect(path, root());
-            g.id = QUuid::createUuid().toString(QUuid::WithoutBraces); g.name = candidate.name; g.folder = path;
-            g.runner = settings()["runner"].toString(); g.backend = candidate.native ? "native" : settings()["backend"].toString("umu");
-            g.runnerRevision = runnerVersion(g.runner); g.source = "discovered";
             const auto recipe = defaultRecipe(root(), settings()["default_recipe"].toString("general-game"));
-            auto executables = candidate.executables;
-            applyRecipeToGame(g, recipe, root());
-            if (candidate.native) {
-                g.backend = "native"; g.runner.clear(); g.runnerRevision.clear(); g.runnerSelector.clear();
-            }
-            if (recipe.settings.contains("runner") &&
-                !isRunnerAlias(g.runner) && !QFileInfo(QDir(g.runner).filePath("proton")).isFile()) {
-                g.runner.clear(); g.runnerRevision.clear();
-            }
-            executables = recipeExecutables(recipe, path, executables);
-            if (executables.size() == 1) g.executable = executables.first();
-            g.workingDirectory = g.executable.isEmpty() ? path : QFileInfo(g.executable).absolutePath();
-            if (!recipe.settings["working_directory"].toString().isEmpty())
-                g.workingDirectory = canonicalPath(QDir(path).filePath(recipe.settings["working_directory"].toString()));
+            auto candidate = inspectWithRecipe(path, recipe);
+            g.id = QUuid::createUuid().toString(QUuid::WithoutBraces); g.name = candidate.name; g.folder = path;
+            g.runner = settings()["runner"].toString(); g.source = "discovered";
+            if (!isRunnerAlias(g.runner) && !QFileInfo(QDir(g.runner).filePath("proton")).isFile()) g.runner.clear();
+            g.runnerRevision = runnerVersion(g.runner);
             if (!selectedNative.isEmpty()) {
-                g.executable = movedPath(selectedNative, source, path);
-                if (!nativeExecutable(g.executable)) fail("The selected Linux executable changed during import.");
-                g.workingDirectory = QFileInfo(g.executable).absolutePath();
-                g.backend = "native"; g.runner.clear(); g.runnerRevision.clear(); g.runnerSelector.clear();
+                const auto launcher = movedPath(selectedNative, source, path);
+                if (!nativeExecutable(launcher)) fail("The selected Linux executable changed during import.");
+                candidate.executables = {launcher};
+                candidate.native = true;
             }
-            g.recipeBase = recipeSettingsSnapshot(g);
+            applyImportRecipe(g, recipe, candidate, root());
         } else {
             g = previous; g.folder = path; g.executable = movedPath(g.executable, source, path);
             g.workingDirectory = movedPath(g.workingDirectory, source, path);

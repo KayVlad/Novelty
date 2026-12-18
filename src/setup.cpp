@@ -41,7 +41,7 @@ QStringList appliedWinetricks(const Library &lib, const Game &g) {
 }
 }
 void validateWinetricks(const QStringList &verbs) {
-    static const QSet<QString> allowed{"cjkfonts", "corefonts", "quartz", "wmp11", "qasf"};
+    static const QSet<QString> allowed{"fakejapanese", "cjkfonts", "corefonts", "quartz", "wmp11", "qasf"};
     for (const auto &verb : verbs)
         if (!allowed.contains(verb))
             throw std::runtime_error(("Unsupported Winetricks verb: " + verb).toStdString());

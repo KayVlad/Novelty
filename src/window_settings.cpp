@@ -281,6 +281,29 @@ void Window::settings() {
     libraryForm->addRow("Games folder", folderRow);
     auto defaultRecipe = new QComboBox(&dialog); defaultRecipe->setObjectName("defaultRecipe");
     defaultRecipe->setToolTip("Applied automatically to newly added games."); libraryForm->addRow("Default recipe", defaultRecipe);
+    auto recipeHint = new QLabel(&dialog);
+    recipeHint->setObjectName("defaultRecipeSummary"); recipeHint->setTextFormat(Qt::PlainText);
+    recipeHint->setWordWrap(true); recipeHint->setProperty("muted", true);
+    libraryForm->addRow("", recipeHint);
+    const auto showRecipe = [=] {
+        recipeHint->setText(defaultRecipe->currentData(Qt::ToolTipRole).toString());
+        recipeHint->setVisible(!recipeHint->text().isEmpty());
+    };
+    const auto addRecipe = [=](const Recipe &item) {
+        defaultRecipe->addItem(item.name, item.id);
+        const auto &s = item.settings;
+        QStringList summary;
+        if (!item.parent.isEmpty()) summary.append("Inherits " + item.parent);
+        if (s["backend"] == "umu") {
+            const auto runner = s["runner"].toString();
+            summary.append(runner.isEmpty() ? "Library Proton" : runner);
+        } else summary.append(s["backend"].toString());
+        summary.append(s["locale"] == "system" ? "System locale" : s["locale"].toString());
+        summary.append(s["environment"].toObject()["TZ"].toString("System time"));
+        const auto scope = s["backend"] == "umu" ? "New Windows games · " : "New games · ";
+        defaultRecipe->setItemData(defaultRecipe->count() - 1, scope + summary.join(" · "), Qt::ToolTipRole);
+    };
+    connect(defaultRecipe, &QComboBox::currentIndexChanged, recipeHint, showRecipe);
     auto libraryActions = new QHBoxLayout; libraryActions->setSpacing(8);
     auto editRecipes = new QPushButton("Edit recipes…", &dialog); editRecipes->setObjectName("editRecipes");
     editRecipes->setToolTip("Recipe edits are saved separately from Settings.");
@@ -537,9 +560,10 @@ void Window::settings() {
         const QSignalBlocker blockRunner(runner), blockRecipe(defaultRecipe);
         defaultRecipe->clear();
         if (selected) {
-            for (const auto &item : loadRecipes(selectedRoot)) if (item.tier == "general") defaultRecipe->addItem(item.name, item.id);
+            for (const auto &item : loadRecipes(selectedRoot)) if (item.tier == "general") addRecipe(item);
         } else { defaultRecipe->addItem("Visual Novel", "general-vn"); defaultRecipe->addItem("Game", "general-game"); }
         defaultRecipe->setCurrentIndex(defaultRecipe->findData(settings["default_recipe"].toString()));
+        showRecipe();
         backend->setCurrentIndex(backend->findData(settings["backend"].toString()));
         runner->clear(); runner->addItem("Automatic", QString());
         if (selected) for (const auto &path : installedRunners(selectedRoot)) setRunnerChoice(runner, path);
@@ -687,9 +711,9 @@ void Window::settings() {
     connect(editRecipes, &QPushButton::clicked, &dialog, [&] {
         try { if (!activeOperation()) return; } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); return; }
         const auto chosen = defaultRecipe->currentData(); recipes(); defaultRecipe->clear();
-        try { for (const auto &item : loadRecipes(selectedRoot)) if (item.tier == "general") defaultRecipe->addItem(item.name, item.id); }
+        try { for (const auto &item : loadRecipes(selectedRoot)) if (item.tier == "general") addRecipe(item); }
         catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); }
-        defaultRecipe->setCurrentIndex(defaultRecipe->findData(chosen));
+        defaultRecipe->setCurrentIndex(defaultRecipe->findData(chosen)); showRecipe();
     });
     connect(cleanLibrary, &QPushButton::clicked, &dialog, [&] {
         try { if (!activeOperation()) return; } catch (const std::exception &failure) { showError(QString::fromUtf8(failure.what())); return; }

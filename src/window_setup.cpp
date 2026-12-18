@@ -38,6 +38,7 @@ void Window::firstRunSetup() {
     auto recipeLabel = new QLabel("Default recipe", &dialog); recipeGroup->addWidget(recipeLabel);
     auto recipe = new QComboBox(&dialog); recipe->setObjectName("welcomeDefaultRecipe"); recipeLabel->setBuddy(recipe);
     recipe->addItem("Visual Novel", "general-vn"); recipe->addItem("Game", "general-game"); recipeGroup->addWidget(recipe);
+    auto hint = presetHint(recipe); recipeGroup->addWidget(hint);
     cardBody->addLayout(recipeGroup);
 
     auto actions = new QHBoxLayout; actions->setSpacing(12);
@@ -53,7 +54,7 @@ void Window::firstRunSetup() {
         bool hasData = false;
         try { const QFileInfo info(setupLibraryPath(folder->text()) + "/.novelty"); hasData = info.exists() || info.isSymLink(); }
         catch (const std::exception &) {}
-        existing->setVisible(hasData); recipe->setEnabled(!hasData);
+        existing->setVisible(hasData); recipe->setEnabled(!hasData); hint->setVisible(!hasData);
     };
     connect(folder, &QLineEdit::textChanged, &dialog, changed);
     connect(browse, &QPushButton::clicked, &dialog, [&] {

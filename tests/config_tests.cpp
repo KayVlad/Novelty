@@ -72,6 +72,60 @@ QByteArray recipe(const QString &id, const QJsonObject &extra, const QJsonObject
     for (auto it = extra.begin(); it != extra.end(); ++it) result[it.key()] = it.value();
     return QJsonDocument(result).toJson();
 }
+void visualNovelImports(const QString &base) {
+    const auto root = base + "/VN defaults", folder = root + "/Story";
+    const auto exe = folder + "/Story.exe", script = folder + "/Story.sh";
+    file(exe); file(folder + "/setup.exe"); file(folder + "/UnityCrashHandler64.exe");
+    file(folder + "/lib/py3-windows-x86_64/Story.exe"); file(folder + "/lib/py3-windows-x86_64/pythonw.exe");
+    Library library(root);
+    library.setSettings({{"default_recipe", "general-vn"}});
+    const auto parent = [&](const QString &runner) {
+        saveRecipe(root, "general", recipe("general-game", {}, {{"runner", runner}, {"arguments", QJsonArray{"-x"}}}));
+    };
+    parent("GE-Proton96-1");
+    const auto vn = recipe("general-vn", {{"inherits", "general-game"}, {"category", "visual_novel"}},
+        {{"locale", "ja_JP.UTF-8"}, {"environment", QJsonObject{{"TZ", "Asia/Tokyo"}}}, {"arguments", QJsonArray{}}});
+    saveRecipe(root, "general", vn);
+    check(inspect(folder).executables == QStringList{exe}, "inherited discovery ignores helpers and nested engine runtimes");
+    const auto defaults = library.installationDefaults();
+    check(defaults.runnerSelector == "GE-Proton96-1" && defaults.arguments.isEmpty() &&
+          defaults.locale == "ja_JP.UTF-8" && defaults.environment.value("TZ") == "Asia/Tokyo",
+          "Windows setup inherits runner while child can reset arguments");
+    const auto game = library.addFolder(folder).game;
+    check(game.executable == exe && game.runnerSelector == defaults.runnerSelector, "folder import uses resolved recipe");
+    parent("ge-proton-latest");
+    const auto preview = library.previewRecipe(game.id, "general-vn");
+    check(preview.runnerSelector == "ge-proton-latest" && preview.recipeRevision != game.recipeRevision &&
+          library.game(game.id).runnerSelector == "GE-Proton96-1", "preview includes changed parent without editing installed games");
+    saveRecipe(root, "general", recipe("all", {{"inherits", "general-vn"}}, {{"ignore_executables", QJsonArray{}}}));
+    check(inspectWithRecipe(folder, defaultRecipe(root, "all")).executables.size() == 5,
+          "an explicit empty ignore list resets all ancestor exclusions");
+    rejects([&] { saveRecipe(root, "general", recipe("general-game", {{"inherits", "all"}})); });
+    rejects([&] { saveRecipe(root, "general", recipe("broken", {{"inherits", "absent"}})); });
+    rejects([&] { removeRecipe(root, "general", "general-game"); });
+    check(defaultRecipe(root, "general-vn").settings["runner"] == "ge-proton-latest", "rejected edits preserve catalog");
+    file(script, "#!/bin/sh\n"); file(folder + "/renpy/__init__.py"); file(folder + "/game/script.rpa");
+    const auto executable = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+    check(QFile::setPermissions(script, executable) && !inspect(folder).native, "a script without the matching runtime stays Windows");
+    const auto runtime = folder + "/lib/py3-linux-" + QSysInfo::currentCpuArchitecture() + "/Story";
+    file(runtime, "#!/bin/sh\n");
+    check(QFile::setPermissions(runtime, executable) && inspect(folder).executables == QStringList{script},
+          "complete combined Ren'Py package prefers native");
+    check(library.previewRecipe(game.id, "general-vn").executable == exe, "existing Windows selection survives reapplication");
+    file(folder + "/Config.exe");
+    check(inspect(folder).executables.size() == 2, "a separate configuration launcher remains selectable");
+    const auto other = root + "/Native";
+    file(other + "/run.sh", "#!/bin/sh\n"); check(QFile::setPermissions(other + "/run.sh", executable), "native permissions");
+    check(library.import(discover(root), {}) == 1, "discovery only imports new games");
+    const auto native = library.games().first();
+    check(native.folder == other && native.backend == "native" && native.locale.isEmpty() &&
+          !native.environment.contains("TZ") && native.runnerSelector.isEmpty(), "generic VN native games inherit the desktop");
+    saveRecipe(root, "general", recipe("native-custom", {{"inherits", "general-vn"}},
+        {{"backend", "native"}, {"locale", "ja_JP.UTF-8"}, {"environment", QJsonObject{{"TZ", "Asia/Tokyo"}}}}));
+    const auto customized = library.previewRecipe(native.id, "native-custom");
+    check(customized.locale == "ja_JP.UTF-8" && customized.environment.value("TZ") == "Asia/Tokyo",
+          "explicit native presentation settings survive even when equal to generic VN defaults");
+}
 void recipeContract(const QString &base) {
     const auto root = base + "/Recipe contract", folder = root + "/Game";
     file(folder + "/game.exe"); Library library(root);
@@ -139,6 +193,7 @@ int main(int argc, char **argv) {
         qputenv("NOVELTY_TEST_APP_DATA_DIR", QFile::encodeName(temporary.path() + "/app"));
         settingsFiles(temporary.path());
         recipeContract(temporary.path());
+        visualNovelImports(temporary.path());
         const auto root = temporary.path(), folder = root + "/Story";
         file(root + "/.novelty/recipes/default/legacy.json", recipe("legacy", {{"category", "game"}}));
         file(folder + "/Story.exe", "game");

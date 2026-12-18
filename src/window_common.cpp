@@ -70,6 +70,20 @@ QWidget *pathField(QLineEdit *edit, QWidget *parent, bool directory, const QStri
         if (!path.isEmpty()) edit->setText(path);
     }); return box;
 }
+QLabel *presetHint(QComboBox *recipe) {
+    auto hint = new QLabel(recipe->parentWidget());
+    hint->setObjectName("presetHint"); hint->setProperty("muted", true);
+    hint->setWordWrap(true);
+    const auto refresh = [=] {
+        hint->setText(recipe->currentData() == "general-vn" ?
+            "Windows games use Japanese locale and Tokyo time. Native games use system defaults." :
+            "Games use the system locale and time zone.");
+    };
+    QObject::connect(recipe, &QComboBox::currentIndexChanged, hint, refresh);
+    refresh();
+    return hint;
+}
+
 QComboBox *backendBox(QWidget *parent, const QString &current, bool allowNative) {
     auto box = new QComboBox(parent); box->addItem("umu — standalone Proton", "umu");
     box->addItem("Steam — existing shortcut", "steam");

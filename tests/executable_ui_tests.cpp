@@ -462,6 +462,50 @@ int main(int argc, char **argv) {
         QFile::remove(runtimeData + "/invoked");
         require(provisionFirstPlay(&firstPlay, runtimeLibrary, runtimeGame, {}) && !QFileInfo::exists(runtimeData + "/invoked"),
                 "Installed Steam Linux Runtime was not reused offline");
+        {
+            const auto directory = runtimeData + "/umu/steamrt4";
+            touch(directory + "/VERSIONS.txt", "#Name Version\ndepot\t4.0.10.1\t# Overall version\n");
+            const auto prefix = runtimeLibrary.prefix(runtimeGame.id);
+            touch(prefix + "/system.reg", "[Other]\n\"ACP\"=\"1\"\n[System\\\\ControlSet001\\\\Control\\\\Nls\\\\Codepage] 1\n\"ACP\"=\"932\"\n");
+            const auto font = prefix + "/drive_c/windows/Fonts/msgothic.ttc";
+            QDir().mkpath(QFileInfo(font).absolutePath());
+            require(QFile::link(prefix + "/missing.ttc", font), "broken font fixture");
+            const auto info = diagnosticReport(runtimeLibrary, runtimeGame.id)["compatibility"].toObject();
+            require(info["ansi_code_page"] == "932" && info["ms_gothic"] == "broken link" &&
+                    info["steam_runtime_version"] == "4.0.10.1" && info["runtime_storage"] == "library" &&
+                    info["umu"] == fakeRuntimeUmu && info["runner"] == runtimeRunner,
+                    "Diagnostics reads the selected runtime, registry and font link");
+            touch(prefix + "/missing.ttc");
+            require(compatibilityDiagnostics(runtimeLibrary, runtimeGame)["ms_gothic"] == "linked", "font recheck");
+            const auto savedUmu = [&] { QFile f(fakeRuntimeUmu); f.open(QIODevice::ReadOnly); return f.readAll(); }();
+            const auto probe = QByteArray(R"SH(#!/bin/sh
+set -e
+test "$UMU_RUNTIME_UPDATE" = 1
+test "$WINEPREFIX" = "$UMU_FOLDERS_PATH/prefix"
+test "$2" = "/c"
+dir="$UMU_FOLDERS_PATH/umu/steamrt4"
+mkdir -p "$dir"
+touch "$dir/.installed.ok" "$dir/_v2-entry-point"
+chmod +x "$dir/_v2-entry-point"
+)SH");
+            touch(fakeRuntimeUmu, probe);
+            std::unique_ptr<QDialog> job(beginRuntimeRefresh(&firstPlay, runtimeLibrary, runtimeGame));
+            QTimer cancelBad;
+            QObject::connect(&cancelBad, &QTimer::timeout, job.get(), [&] {
+                if (job->findChild<QPushButton *>("firstPlayPreparationStart")->text() == "Retry") job->reject();
+            });
+            cancelBad.start(30);
+            require(job->exec() == QDialog::Rejected && steamRuntimeVersion(directory) == "4.0.10.1",
+                    "incomplete refresh must preserve the installed runtime");
+            cancelBad.stop(); job.reset();
+            touch(fakeRuntimeUmu, probe + "echo 'depot 4.0.20.2' > \"$dir/VERSIONS.txt\"\n");
+            job.reset(beginRuntimeRefresh(&firstPlay, runtimeLibrary, runtimeGame));
+            QTimer::singleShot(3000, job.get(), &QDialog::reject);
+            require(job->exec() == QDialog::Accepted && steamRuntimeVersion(directory) == "4.0.20.2" &&
+                    QFileInfo(font).isFile() && launchCommand(runtimeLibrary, runtimeGame, true).environment.value("UMU_RUNTIME_UPDATE") == "0",
+                    "manual refresh publishes a verified runtime without changing the prefix or Play policy");
+            touch(fakeRuntimeUmu, savedUmu);
+        }
         QFile::remove(runtimeData + "/umu/steamrt4/.installed.ok");
         QFile::remove(runtimeData + "/umu/steamrt4/_v2-entry-point");
         touch(runtimeData + "/cancel");

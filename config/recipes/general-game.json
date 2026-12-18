@@ -24,6 +24,10 @@
       "python*.exe",
       "zsync*.exe",
       "crashreporter.exe",
+      "UnityCrashHandler32.exe",
+      "UnityCrashHandler64.exe",
+      "CrashReportClient.exe",
+      "CrashReportClient-Win64-Shipping.exe",
       "*/lib/*",
       "*/ost/*",
       "*/soundtrack/*"

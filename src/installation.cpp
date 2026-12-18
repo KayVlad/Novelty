@@ -13,10 +13,8 @@ namespace {
 }
 Game Library::installationDefaults() const {
     Game g; g.folder = root(); g.workingDirectory = root();
-    for (const auto &recipe : loadRecipes(root()))
-        if (recipe.id == settings()["default_recipe"].toString("general-game")) {
-            applyRecipeToGame(g, recipe, root()); break;
-        }
+    const auto recipe = defaultRecipe(root(), settings()["default_recipe"].toString());
+    applyRecipeToGame(g, recipe, root());
     // Installers are Windows programs even when the library's default is native.
     g.backend = "umu"; g.executable.clear();
     if (!g.recipeBase.isEmpty()) g.recipeBase["backend"] = "umu";
@@ -67,16 +65,17 @@ QString Library::finishInstallation(const QString &id) {
     if (!g.installPending) return {};
     if (!QFileInfo(g.folder).isDir() || (!g.folderIdentity.isEmpty() && folderIdentity(g.folder) != g.folderIdentity))
         fail("The installation folder is missing or changed. Relink it before detecting files.");
-    auto candidate = inspect(g.folder, root());
+    const auto recipe = defaultRecipe(root(), settings()["default_recipe"].toString());
+    auto candidate = inspectWithRecipe(g.folder, recipe, true);
     if (candidate.executables.isEmpty()) {
         const QString message = "No game executable found in " + g.folder + ". In the installer choose C:\\NoveltyGames\\" + QFileInfo(g.folder).fileName() + " as the destination, then use Detect installed files in Manage.";
         recordStatus(id, "Installation pending", message); return message;
     }
     if (candidate.executables.size() == 1) g.executable = candidate.executables.first();
     g.workingDirectory = g.executable.isEmpty() ? g.folder : QFileInfo(g.executable).absolutePath();
-    const auto recipe = defaultRecipe(root(), settings()["default_recipe"].toString());
     const auto overrides = g.recipeOverrides;
     applyRecipeToGame(g, recipe, root());
+    g.backend = "umu";
     g.recipeBase = recipeSettingsSnapshot(g);
     replayRecipeOverrides(root(), g, overrides);
     g.installPending = false; g.installer.clear(); store(g);

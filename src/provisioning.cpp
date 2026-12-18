@@ -2,6 +2,10 @@
 #include "download_progress.h"
 #include "app_settings.h"
 #include <QtCore/qpointer.h>
+#include <QtCore/qlockfile.h>
+#include <fcntl.h>
+#include <cstdio>
+#include <vector>
 #include "game_environment_bundle.h"
 #include "recipes.h"
 #include "runner_manager.h"
@@ -155,20 +159,36 @@ QDialog *beginUmuDownload(QWidget *parent, const QString &libraryRoot, QVBoxLayo
         QMessageBox::warning(parent, "Cannot get umu", QString::fromUtf8(e.what())); return nullptr;
     }
 }
-QString requiredSteamRuntime(const QString &runner, const QString &libraryRoot) {
-    QFile manifest(QDir(runner).filePath("toolmanifest.vdf"));
-    if (!manifest.open(QIODevice::ReadOnly)) return {};
-    const auto bytes = manifest.read(64 * 1024 + 1);
-    if (bytes.size() > 64 * 1024) return {};
-    static const QRegularExpression appId("\\\"require_tool_appid\\\"\\s+\\\"([0-9]+)\\\"");
-    const auto match = appId.match(QString::fromUtf8(bytes));
-    if (!match.hasMatch()) return {};
-    const auto value = readJson(libraryRoot + "/.novelty/runtime-appids.json")[match.captured(1)];
-    const auto variant = value.toString();
-    static const QRegularExpression valid("^[a-z0-9][a-z0-9-]{0,39}$");
-    return valid.match(variant).hasMatch() ? variant : QString();
-}
 namespace {
+void publishRuntime(Library &library, const QString &probe, const QString &variant, const QString &previous) {
+    const auto target = library.dataRoot() + "/runtime/umu/" + variant;
+    const auto staged = probe + "/umu/" + variant;
+    QLockFile mutation(library.dataRoot() + "/mutation.lock");
+    mutation.setStaleLockTime(0);
+    if (!mutation.tryLock()) throw std::runtime_error("Library maintenance is in progress.");
+    for (const auto &path : {target, staged}) {
+        if (canonicalPath(path) != path || !QFileInfo(path).isDir() ||
+            !QFileInfo(path + "/.installed.ok").isFile() || QFileInfo(path + "/.installed.ok").isSymLink() ||
+            !QFileInfo(path + "/_v2-entry-point").isFile() || steamRuntimeVersion(path).isEmpty())
+            throw std::runtime_error("Runtime verification failed. The installed runtime is unchanged.");
+    }
+    if (steamRuntimeVersion(target) != previous || !QFileInfo(staged + "/_v2-entry-point").isExecutable() ||
+        QFileInfo(staged + "/_v2-entry-point").isSymLink())
+        throw std::runtime_error("The installed runtime changed or the new entry point is not executable.");
+    std::vector<std::unique_ptr<QLockFile>> locks;
+    for (const auto &game : library.games()) {
+        auto lock = std::make_unique<QLockFile>(library.gamePath(game.id, "launch.lock"));
+        lock->setStaleLockTime(0);
+        if (!QDir().mkpath(QFileInfo(lock->fileName()).absolutePath()) || !lock->tryLock() ||
+            !library.recoveryIssue(game.id).isEmpty())
+            throw std::runtime_error("Close active games and finish any pending recovery before refreshing.");
+        locks.push_back(std::move(lock));
+    }
+    // Never leave an interval with no usable runtime. The old copy becomes part of the disposable probe.
+    if (::renameat2(AT_FDCWD, QFile::encodeName(staged).constData(), AT_FDCWD,
+                    QFile::encodeName(target).constData(), RENAME_EXCHANGE) != 0)
+        throw std::runtime_error("Cannot exchange the runtime directories on this drive. The installed runtime is unchanged.");
+}
 class FirstPlayDialog : public InstallerDialog {
 public:
     using InstallerDialog::InstallerDialog;
@@ -180,8 +200,8 @@ public:
     QElapsedTimer timer;
 };
 }
-QDialog *beginFirstPlay(QWidget *parent, Library &library, Game &game, QVBoxLayout *footer, const QString &geVersion,
-                        const QString &geHelper, const QString &umuHelper) {
+static QDialog *beginPreparation(QWidget *parent, Library &library, Game &game, QVBoxLayout *footer, const QString &geVersion,
+                                 const QString &geHelper, const QString &umuHelper, bool refresh) {
     if (game.backend != "umu") return nullptr;
     if (!geVersion.isEmpty() && (geVersion.contains('/') || geVersion.contains('\\') || geVersion == "." || geVersion == "..")) {
         throw std::runtime_error("The pinned GE-Proton version is invalid.");
@@ -215,13 +235,23 @@ QDialog *beginFirstPlay(QWidget *parent, Library &library, Game &game, QVBoxLayo
     for (const auto &path : guarded)
         if (QFileInfo(path).isSymbolicLink() || canonicalPath(path) != path)
             throw std::runtime_error("Managed tool/runtime paths must stay inside Games.");
-    if (!needGe && !needUmu && (runtimeVariant().isEmpty() || runtimeReady(runtimeVariant()))) return nullptr;
+    QString previous;
+    if (refresh) {
+        if (needUmu || !library.managedRuntimeStorage() || runtimeRoot != data + "/runtime" ||
+            runtimeVariant().isEmpty() || !runtimeReady(runtimeVariant()) ||
+            (previous = steamRuntimeVersion(runtimePath(runtimeVariant()))).isEmpty())
+            throw std::runtime_error("Refresh requires a library-managed Steam Linux Runtime and an installed umu launcher.");
+        for (const auto &other : library.games()) if (library.busy(other.id))
+            throw std::runtime_error("Close active games and finish recovery before refreshing the runtime.");
+    } else if (!needGe && !needUmu && (runtimeVariant().isEmpty() || runtimeReady(runtimeVariant()))) return nullptr;
 
     const bool needsConsent = needGe && !readJson(data + "/ge-proton.json").value("auto_download").toBool(true);
     auto dialog = new FirstPlayDialog(parent); dialog->setObjectName("firstPlayPreparationDialog");
-    dialog->setWindowTitle("Prepare game for Play"); dialog->resize(620, 410);
+    dialog->setWindowTitle(refresh ? "Refresh Steam Linux Runtime" : "Prepare game for Play"); dialog->resize(620, 410);
     auto layout = new QVBoxLayout(dialog);
-    auto intro = new QLabel("Novelty is preparing this game's missing components. Completed downloads stay in Games and are reused on later Plays.", dialog);
+    auto intro = new QLabel(refresh ?
+        "Downloading a fresh runtime into temporary storage. The current version stays in place until verification succeeds." :
+        "Novelty is preparing this game's missing components. Completed downloads stay in Games and are reused on later Plays.", dialog);
     intro->setWordWrap(true); layout->addWidget(intro);
     auto phase = new QLabel(dialog); phase->setObjectName("firstPlayPreparationStatus");
     phase->setTextFormat(Qt::PlainText); phase->setWordWrap(true); layout->addWidget(phase);
@@ -267,7 +297,7 @@ QDialog *beginFirstPlay(QWidget *parent, Library &library, Game &game, QVBoxLayo
                         if (!dialog->progress) dialog->show();
                         start->setEnabled(false); return;
                     }
-                if (!runtimeReady(dialog->variant)) dialog->steps.append(Step::Runtime);
+                if (refresh || !runtimeReady(dialog->variant)) dialog->steps.append(Step::Runtime);
             }
         }
         if (dialog->next == dialog->steps.size()) { dialog->accept(); return; }
@@ -305,6 +335,8 @@ QDialog *beginFirstPlay(QWidget *parent, Library &library, Game &game, QVBoxLayo
                     auto settings = library.settings();
                     if (settings["umu"] == selectedUmu) { settings["umu"] = installed; library.setSettings(settings); }
                 }
+            } else if (refresh) {
+                if (complete) publishRuntime(library, dialog->probe->path(), dialog->variant, previous);
             } else complete = runtimeReady(dialog->variant); // umu may complete the runtime before a disposable prefix fails.
         } catch (const std::exception &error) {
             details->appendPlainText(QString::fromUtf8(error.what())); complete = false;
@@ -341,6 +373,12 @@ QDialog *beginFirstPlay(QWidget *parent, Library &library, Game &game, QVBoxLayo
                 auto command = launchCommand(library, game, true);
                 program = command.program; arguments = command.arguments; environment = command.environment;
                 environment.insert("WINEPREFIX", dialog->probe->path() + "/prefix");
+                if (refresh) {
+                    environment.insert("UMU_FOLDERS_PATH", dialog->probe->path());
+                    environment.insert("UMU_RUNTIME_UPDATE", "1");
+                    environment.insert("GAMEID", "umu-default");
+                    environment.insert("STORE", "none");
+                }
                 environment.insert("UMU_NO_PROTON", "0");
                 environment.remove("UMU_ZENITY"); // Nonempty "0" disables both umu 1.4.4 download paths.
                 environment.insert("UMU_LOG", "1");
@@ -367,5 +405,14 @@ QDialog *beginFirstPlay(QWidget *parent, Library &library, Game &game, QVBoxLayo
         if (footer) dialog->show();
     } else QTimer::singleShot(0, dialog, advance);
     return dialog;
+}
+QDialog *beginFirstPlay(QWidget *parent, Library &library, Game &game, QVBoxLayout *footer, const QString &geVersion,
+                        const QString &geHelper, const QString &umuHelper) {
+    return beginPreparation(parent, library, game, footer, geVersion, geHelper, umuHelper, false);
+}
+QDialog *beginRuntimeRefresh(QWidget *parent, Library &library, Game &game) {
+    if (game.backend != "umu") throw std::runtime_error("Only Windows games use the managed Steam Linux Runtime.");
+    game.runner = launchRunner(library, game);
+    return beginPreparation(parent, library, game, nullptr, {}, {}, {}, true);
 }
 }

@@ -245,7 +245,9 @@ void LibraryPicker::addLibrary() {
     auto recipe = new QComboBox(&dialog);
     recipe->addItem("Visual Novel", "general-vn");
     recipe->addItem("Game", "general-game");
+    recipe->setObjectName("addLibraryRecipe");
     form->addRow("Default recipe", recipe);
+    auto hint = presetHint(recipe); form->addRow("", hint);
     auto issue = new QLabel(&dialog);
     issue->setTextFormat(Qt::PlainText);
     issue->setWordWrap(true);
@@ -260,6 +262,7 @@ void LibraryPicker::addLibrary() {
     connect(path, &QLineEdit::textChanged, &dialog, [&](const QString &text) {
         accept->setEnabled(!text.trimmed().isEmpty());
         recipe->setEnabled(!QFileInfo::exists(databasePath(text.trimmed())));
+        hint->setVisible(recipe->isEnabled());
         name->setPlaceholderText(QFileInfo(text.trimmed()).fileName());
     });
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);

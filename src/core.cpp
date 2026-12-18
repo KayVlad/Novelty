@@ -52,7 +52,7 @@ bool unusedInstallation(const Library &lib, const Game &g, bool ownLock = false)
     if (ownLock) files.removeAll("launch.lock");
     return files.isEmpty();
 }
-QStringList findExecutables(const QString &root, QStringList *watched, bool *native) {
+QStringList findExecutables(const QString &root, QStringList *watched) {
     QStringList windowsFiles, linuxFiles, folders{root};
     for (qsizetype index = 0; index < folders.size(); ++index) {
         const auto path = folders[index];
@@ -68,7 +68,6 @@ QStringList findExecutables(const QString &root, QStringList *watched, bool *nat
             folders.append(sub.absoluteFilePath());
         }
     }
-    *native = windowsFiles.isEmpty() && !linuxFiles.isEmpty();
     windowsFiles.append(linuxFiles);
     return windowsFiles;
 }
@@ -421,18 +420,23 @@ void writeJson(const QString &path, const QJsonObject &data) {
     const auto bytes = QJsonDocument(data).toJson();
     if (f.write(bytes) != bytes.size() || !f.commit()) fail("Cannot save " + path + ": " + f.errorString());
 }
-Candidate inspect(const QString &folder, const QString &libraryRoot) {
-    Candidate c;
-    c.folder = canonicalPath(folder); c.name = QFileInfo(c.folder).fileName();
-    const auto all = findExecutables(c.folder, &c.watchDirectories, &c.native);
-    const auto root = libraryRoot.isEmpty() ? QFileInfo(c.folder).absolutePath() : libraryRoot;
+static Recipe discoveryRecipe(const QString &root) {
     QString defaultId = "general-game";
     if (QFileInfo(root + "/.novelty/settings.json").isFile()) {
         try { defaultId = loadLibrarySettings(root)["default_recipe"].toString("general-game"); }
         catch (const std::exception &) { /* Keep bundled fallback if library settings are unreadable. */ }
     }
-    const auto recipe = defaultRecipe(root, defaultId);
-    c.executables = recipeExecutables(recipe, c.folder, all);
+    return defaultRecipe(root, defaultId);
+}
+Candidate inspect(const QString &folder, const QString &libraryRoot) {
+    const auto root = libraryRoot.isEmpty() ? QFileInfo(canonicalPath(folder)).absolutePath() : libraryRoot;
+    return inspectWithRecipe(folder, discoveryRecipe(root));
+}
+Candidate inspectWithRecipe(const QString &folder, const Recipe &recipe, bool preferWindows) {
+    Candidate c;
+    c.folder = canonicalPath(folder); c.name = QFileInfo(c.folder).fileName();
+    const auto all = findExecutables(c.folder, &c.watchDirectories);
+    c.executables = recipeExecutables(recipe, c.folder, all, preferWindows);
     c.native = recipe.settings["backend"] == "native" ||
         (!c.executables.isEmpty() &&
          std::all_of(c.executables.begin(), c.executables.end(), nativeExecutable));
@@ -442,11 +446,12 @@ Candidate inspect(const QString &folder, const QString &libraryRoot) {
 QList<Candidate> discover(const QString &root) {
     if (!QFileInfo(root).isDir()) fail("Games folder is unavailable: " + root);
     QList<Candidate> out;
+    const auto recipe = discoveryRecipe(root);
     QDir d(root);
     for (auto f : d.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name)) {
         if (f.fileName().startsWith('.')) continue;
         if (QFileInfo::exists(f.absoluteFilePath() + "/.novelty-transfer.json")) continue;
-        auto c = inspect(f.absoluteFilePath());
+        auto c = inspectWithRecipe(f.absoluteFilePath(), recipe);
         if (!c.executables.isEmpty()) out.append(c);
     }
     return out;
@@ -454,6 +459,7 @@ QList<Candidate> discover(const QString &root) {
 DiscoverySnapshot scanDiscovery(const QString &root, const QStringList &knownFolders) {
     if (!QFileInfo(root).isDir()) fail("Games folder is unavailable: " + root);
     DiscoverySnapshot result; result.watchDirectories.append(root);
+    std::optional<Recipe> recipe;
     for (const auto &known : knownFolders) if (QFileInfo(known).isDir()) {
         result.watchDirectories.append(known); result.folderIdentities.insert(known, folderIdentity(known));
     }
@@ -463,7 +469,8 @@ DiscoverySnapshot scanDiscovery(const QString &root, const QStringList &knownFol
         if (QFileInfo::exists(path + "/.novelty-transfer.json")) continue;
         result.folderIdentities.insert(path, folderIdentity(path));
         if (knownFolders.contains(path)) { result.watchDirectories.append(path); continue; }
-        auto candidate = inspect(path);
+        if (!recipe) recipe = discoveryRecipe(root);
+        auto candidate = inspectWithRecipe(path, *recipe);
         // Also watch empty/unrecognised folders so a later executable can trigger discovery.
         result.watchDirectories.append(candidate.watchDirectories);
         if (candidate.executables.isEmpty()) continue;
@@ -888,24 +895,15 @@ int Library::import(const QList<Candidate> &candidates, const QString &runner) {
     QLockFile mutation(dataRoot() + "/mutation.lock"); mutation.setStaleLockTime(0);
     if (!mutation.tryLock()) fail("Library maintenance is in progress. Use Rescan to retry discovery.");
     auto existing = games(); int added = 0;
-    const auto backend = settings()["backend"].toString();
-    for (auto c : candidates) {
+    if (candidates.isEmpty()) return 0;
+    const auto recipe = defaultRecipe(root_, settings()["default_recipe"].toString());
+    for (const auto &c : candidates) {
         if (!QFileInfo(c.folder).isDir()) continue; // Another window may have removed an older scan result.
         if (removalReservedFolder(c.folder)) continue;
         if (std::any_of(existing.begin(), existing.end(), [&](const Game &g) { return g.folder == c.folder; })) continue;
         Game g; g.id = QUuid::createUuid().toString(QUuid::WithoutBraces); g.name = c.name; g.folder = c.folder;
-        g.runner = runner; g.backend = c.native ? "native" : backend;
-        const auto recipe = defaultRecipe(root_, settings()["default_recipe"].toString());
-        applyRecipeToGame(g, recipe, root_);
-        if (c.native) {
-            g.backend = "native"; g.runner.clear(); g.runnerRevision.clear(); g.runnerSelector.clear();
-        }
-        c.executables = recipeExecutables(recipe, c.folder, c.executables);
-        if (c.executables.size() == 1) g.executable = c.executables.first();
-        g.workingDirectory = g.executable.isEmpty() ? g.folder : QFileInfo(g.executable).absolutePath();
-        if (!recipe.settings["working_directory"].toString().isEmpty())
-            g.workingDirectory = canonicalPath(QDir(g.folder).filePath(recipe.settings["working_directory"].toString()));
-        g.recipeBase = recipeSettingsSnapshot(g);
+        g.runner = runner;
+        applyImportRecipe(g, recipe, c, root_);
         if (g.backend == "umu" && !runner.isEmpty() && runner != settings()["runner"].toString()) g.selectRunner(runner);
         g.runnerRevision = runnerVersion(g.runner); g.folderIdentity = folderIdentity(g.folder); g.source = "discovered";
         store(g); existing.append(g); ++added;
@@ -914,26 +912,20 @@ int Library::import(const QList<Candidate> &candidates, const QString &runner) {
 }
 Game Library::previewRecipe(const QString &id, const QString &recipeId) const {
     auto g = game(id);
-    const auto found = inspect(g.folder, root_).executables;
     Recipe chosen;
     for (const auto &recipe : loadRecipes(root_)) if (recipe.id == recipeId) chosen = recipe;
     if (chosen.id.isEmpty()) fail("Recipe is unavailable: " + recipeId);
     auto updated = g;
-    applyRecipeToGame(updated, chosen, root_);
-    if (!g.recipeBase.isEmpty() || chosen.settings.contains("runner"))
-        { updated.runner.clear(); updated.runnerRevision.clear(); }
-    const auto candidates = recipeExecutables(chosen, g.folder, found);
-    if (const auto relative = chosen.settings["executable"].toString(); !relative.isEmpty())
-        updated.executable = canonicalPath(QDir(g.folder).filePath(relative));
-    else if (candidates.size() == 1) updated.executable = candidates.first();
-    else updated.executable.clear();
-    if (chosen.tier == "general" && nativeExecutable(updated.executable)) {
-        updated.backend = "native"; updated.runner.clear(); updated.runnerRevision.clear(); updated.runnerSelector.clear();
+    updated.executable.clear(); updated.runner.clear(); updated.runnerRevision.clear();
+    const bool windows = g.backend == "umu" || QFileInfo::exists(gamePath(id, "hook-prefs.json"));
+    auto candidate = inspectWithRecipe(g.folder, chosen, windows && chosen.settings["backend"] == "umu");
+    // Applying a general preset must not migrate an installed title between save locations.
+    if (chosen.tier == "general" && !chosen.settings.contains("executable") && QFileInfo(g.executable).isFile() &&
+        (chosen.settings["backend"] != "native" || nativeExecutable(g.executable))) {
+        candidate.executables = {g.executable};
+        candidate.native = g.backend == "native" && nativeExecutable(g.executable);
     }
-    updated.workingDirectory = chosen.settings["working_directory"].toString().isEmpty() ?
-        (updated.executable.isEmpty() ? g.folder : QFileInfo(updated.executable).absolutePath()) :
-        canonicalPath(QDir(g.folder).filePath(chosen.settings["working_directory"].toString()));
-    updated.recipeBase = recipeSettingsSnapshot(updated);
+    applyImportRecipe(updated, chosen, candidate, root_);
     // Prior explicit edits survive a later preset choice. Historical records have no
     // override snapshot and continue to use their materialized launch settings until
     // the user explicitly applies a new preset.

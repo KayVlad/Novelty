@@ -680,7 +680,9 @@ private:
                 "\n\nThe existing prefix, save mappings and server link stay in place. A changed runner or new Winetricks request may change the prefix during a later confirmed Setup Prefix.";
             if (QMessageBox::question(this, "Apply recipe?", summary, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
                 return;
-            lib().applyRecipe(g_.id, selectedId);
+            if (lib().game(g_.id).json() != current.json() || lib().previewRecipe(g_.id, selectedId).json() != proposed.json())
+                throw std::runtime_error("Game or recipe changed while previewing. Review the changes again.");
+            lib().save(proposed);
             accept();
             window_.refresh();
             window_.message("Recipe applied. Review the game's executable, runner and save paths before Play.");
@@ -1271,6 +1273,14 @@ private:
         locale_->lineEdit()->setPlaceholderText("System default");
         locale_->setToolTip("Used by the game and patches. ja_JP.UTF-8 can fix garbled text in older Japanese installers.");
 
+        timeZone_ = new QComboBox(this);
+        timeZone_->setObjectName("gameTimeZone");
+        timeZone_->setEditable(true);
+        timeZone_->addItems({"", "Asia/Tokyo", "UTC"});
+        timeZone_->setCurrentText(g_.environment.value("TZ"));
+        timeZone_->lineEdit()->setPlaceholderText("System default");
+        timeZone_->setToolTip("Use a time zone such as Europe/Dublin, or clear to inherit the system clock. This edits TZ in Advanced.");
+
         requestedWinetricks_ = new QLineEdit(g_.winetricks.join(", "), this);
         requestedWinetricks_->setObjectName("requestedWinetricks");
         requestedWinetricks_->setPlaceholderText("None requested");
@@ -1284,6 +1294,7 @@ private:
         compatibilityForm_->addRow("Backend", makeInheritedRow(compatTab, "backend", backend_));
         compatibilityForm_->addRow("Proton version", makeInheritedRow(compatTab, "runner", runner_));
         compatibilityForm_->addRow("Locale", makeInheritedRow(compatTab, "locale", locale_));
+        compatibilityForm_->addRow("Time zone", makeInheritedRow(compatTab, "timeZone", timeZone_));
         compatibilityForm_->addRow("Winetricks components", makeInheritedRow(compatTab, "winetricks", requestedWinetricks_));
         compatibilityForm_->addRow("Effective setup", effective_);
 
@@ -1292,7 +1303,16 @@ private:
         prepare_->setEnabled(g_.backend == "umu");
         prepare_->setToolTip("Set up or repair the game's Windows environment without launching it. Play normally handles setup automatically. Uses saved settings and keeps saves.");
         connect(prepare_, &QPushButton::clicked, this, [this] { if (!ensureSaved()) return; reject(); window_.launch(true); });
-        compatibilityForm_->addRow("", manageActions(compatTab, {prepare_}));
+        requestFonts_ = new QPushButton("Request Japanese fonts", this);
+        requestFonts_->setObjectName("requestJapaneseFonts");
+        requestFonts_->setToolTip("Add fakejapanese to the requests above for missing glyphs. Font substitution can change text layout. Installation requires separate approval.");
+        connect(requestFonts_, &QPushButton::clicked, this, [this] {
+            auto list = requestedWinetricks_->text().trimmed();
+            if (!list.isEmpty() && !list.endsWith(',')) list += ',';
+            requestedWinetricks_->setText(list.isEmpty() ? "fakejapanese" : list + " fakejapanese");
+            requestedWinetricks_->setFocus();
+        });
+        compatibilityForm_->addRow("", manageActions(compatTab, {prepare_, requestFonts_}));
 
         if (const auto saved = lastWorkingLaunch(lib(), g_)) {
             const auto &game = saved->game;
@@ -1321,8 +1341,10 @@ private:
     }
 
     void updateEffective() {
+        const auto display = [](const QString &text) { return text.isEmpty() ? QString("System default") : text; };
+        const auto region = "\nLocale: " + display(locale_->currentText()) + " · Time zone: " + display(timeZone_->currentText());
         if (backend_->currentData() != "umu") {
-            auto summary = backend_->currentData() == "native" ? QString("Native Linux executable") : QString("Runner managed by Steam");
+            auto summary = backend_->currentData() == "native" ? QString("Native Linux executable") + region : QString("Runner managed by Steam");
             if (!requestedWinetricks_->text().trimmed().isEmpty())
                 summary += "\nClear Winetricks components to use this backend.";
             effective_->setText(summary);
@@ -1346,16 +1368,20 @@ private:
         effective_->setToolTip(runnerValue);
         if (QDir::isAbsolutePath(runnerValue)) runnerValue = QFileInfo(runnerValue).fileName();
         effective_->setText("Recipe: " + recipeName_ +
-                            "\n" + runnerSource + ": " + runnerValue +
-                            "\nLocale: " + (locale_->currentText().isEmpty() ? "System default" : locale_->currentText()));
+                            "\n" + runnerSource + ": " + runnerValue + region);
     }
 
     void updateOrigins() {
         const auto savedOverrides = g_.json()["recipe_overrides"].toObject();
         for (auto it = originLabels_.begin(); it != originLabels_.end(); ++it) {
             const auto key = it.key();
-            const bool custom = explicitEdits_.contains(key) || (!resetKeys_.contains(key) && savedOverrides.contains(key)) || g_.recipeBase.isEmpty();
-            const bool global = key == "runner" ? g_.recipeBase.value(key).toString().isEmpty() : !g_.recipeBase.contains(key);
+            bool custom = explicitEdits_.contains(key) || (!resetKeys_.contains(key) && savedOverrides.contains(key)) || g_.recipeBase.isEmpty();
+            bool global = key == "runner" ? g_.recipeBase.value(key).toString().isEmpty() : !g_.recipeBase.contains(key);
+            if (key == "timeZone") {
+                const auto base = g_.recipeBase.value("environment").toObject().value("TZ");
+                global = base.isUndefined();
+                custom = timeZone_->currentText() != base.toString();
+            }
             it.value()->setText(custom ? "Custom" : global ? "Global" : "Recipe");
             it.value()->setProperty("originKind", custom ? "custom" : global ? "global" : "recipe");
             repolish(it.value());
@@ -1365,6 +1391,12 @@ private:
     }
 
     void resetField(const QString &key) {
+        if (key == "timeZone") {
+            const auto base = g_.recipeBase.value("environment").toObject();
+            timeZone_->setCurrentText(base.value("TZ").toString());
+            resetKeys_.insert(key);
+            return;
+        }
         resettingField_ = true;
         const auto value = g_.recipeBase.value(key);
         if (key == "runner") { setRunnerChoice(runner_, value.toString()); runnerEdited_ = false; }
@@ -1522,9 +1554,10 @@ private:
         diagnosticsExecutable_ = addDiag("Executable", g_.executable);
         addDiag("Backend", g_.backend);
         addDiag("Recipe", g_.recipeId);
-        addDiag("Actual runner", g_.runner);
+        addDiag("Selected runner", g_.runner);
         addDiag("Accepted revision", g_.runnerRevision)->setToolTip("Saving settings accepts the selected runner's current version.");
         addDiag("Locale", g_.locale.isEmpty() ? "System default" : g_.locale);
+        addDiag("Time zone", g_.environment.value("TZ", "System default"));
         addDiag("Steam launch ID", g_.steamId);
         addDiag("Arguments", g_.arguments.join('\n'));
         QStringList diagEnv;
@@ -1538,6 +1571,59 @@ private:
         prefix_->setTextInteractionFlags(Qt::TextSelectableByMouse);
         prefix_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         diagnosticsForm->addRow("Prefix", prefix_);
+
+        auto check = new QPushButton("Check again", technicalDetails);
+        check->setObjectName("checkCompatibility");
+        auto refresh = new QPushButton("Refresh Steam Linux Runtime…", technicalDetails);
+        refresh->setObjectName("refreshSteamRuntime");
+        auto result = manageDetail(diagnosticsForm, "Compatibility check", "—");
+        result->setObjectName("compatibilityCheck");
+        diagnosticsForm->addRow("", manageActions(technicalDetails, {check, refresh}));
+        const auto inspect = [this, result, refresh, check] {
+            try {
+                const auto saved = lib().game(g_.id);
+                const auto info = compatibilityDiagnostics(lib(), saved);
+                refresh->setVisible(info["runtime_storage"] == "library" && !info["steam_runtime_version"].toString().isEmpty());
+                check->setVisible(saved.backend == "umu");
+                if (info.isEmpty()) { result->setText("No managed Windows prefix in use."); return; }
+                QStringList lines;
+                const auto runner = info["runner"].toString(), umu = info["umu"].toString();
+                lines << "Resolved Proton: " + (runner.isEmpty() ? "Unresolved" : runner)
+                      << "umu: " + (umu.isEmpty() ? "Unresolved" : umu);
+                if (info.contains("steam_runtime"))
+                    lines << "Steam Linux Runtime: " + info["steam_runtime"].toString() + " " +
+                        info["steam_runtime_version"].toString() + " (" + info["runtime_storage"].toString() + ")";
+                lines << "Windows ANSI code page: " + info["ansi_code_page"].toString("Unknown")
+                      << "MS Gothic: " + info["ms_gothic"].toString();
+                if (saved.locale.startsWith("ja") && info.contains("ansi_code_page") && info["ansi_code_page"] != "932")
+                    lines << "Japanese text usually needs code page 932. Check the locale in Compatibility.";
+                if (info["ms_gothic"] == "broken link")
+                    lines << "Check the selected Proton build and try Setup Prefix before substituting fonts.";
+                if (info.contains("read_error")) lines << info["read_error"].toString();
+                result->setText(lines.join('\n'));
+            } catch (const std::exception &error) {
+                refresh->hide(); result->setText(QString::fromUtf8(error.what()));
+            }
+        };
+        connect(technicalToggle, &QToolButton::toggled, result, [inspect](bool open) { if (open) inspect(); });
+        connect(check, &QPushButton::clicked, result, inspect);
+        connect(refresh, &QPushButton::clicked, this, [this, inspect] {
+            if (!ensureSaved()) return;
+            try {
+                if (window_.runtimeJob_ || !window_.pendingLaunch_.isEmpty())
+                    throw std::runtime_error("Wait for the current launch or download to finish.");
+                auto saved = lib().game(g_.id);
+                const auto info = compatibilityDiagnostics(lib(), saved);
+                if (QMessageBox::question(this, "Refresh Steam Linux Runtime?",
+                        "Download and verify a fresh copy of " + info["steam_runtime"].toString() +
+                        " for all games using it in this library? This replaces version " + info["steam_runtime_version"].toString() +
+                        " and uses a temporary prefix. Close all games first.", QMessageBox::Yes | QMessageBox::Cancel,
+                        QMessageBox::Cancel) != QMessageBox::Yes) return;
+                std::unique_ptr<QDialog> job(beginRuntimeRefresh(this, lib(), saved));
+                if (job->exec() == QDialog::Accepted) window_.message("Steam Linux Runtime refreshed.");
+                inspect();
+            } catch (const std::exception &e) { QMessageBox::warning(this, "Cannot refresh runtime", QString::fromUtf8(e.what())); }
+        });
 
         log_ = new QPlainTextEdit(this);
         log_->setReadOnly(true);
@@ -1648,7 +1734,22 @@ private:
                  {"umu_game_id", umuGameId_}, {"store", gameStore_}, {"steam_id", steamId_}})
             connect(field.second, &QLineEdit::textChanged, this, [this, key = field.first] { markCustom(key); });
         connect(args_, &QPlainTextEdit::textChanged, this, [this] { markCustom("arguments"); });
-        connect(env_, &QPlainTextEdit::textChanged, this, [this] { markCustom("environment"); });
+        // TZ remains a normal recipe/environment key. Both editors share one saved override.
+        connect(timeZone_, &QComboBox::currentTextChanged, this, [this](const QString &value) {
+            QStringList lines;
+            for (const auto &line : env_->toPlainText().split('\n', Qt::SkipEmptyParts))
+                if (!line.contains('=') || line.section('=', 0, 0).trimmed() != "TZ") lines.append(line);
+            if (!value.isEmpty()) lines.append("TZ=" + value);
+            env_->setPlainText(lines.join('\n'));
+        });
+        connect(env_, &QPlainTextEdit::textChanged, this, [this] {
+            QString zone;
+            for (const auto &line : env_->toPlainText().split('\n'))
+                if (line.section('=', 0, 0).trimmed() == "TZ") zone = line.section('=', 1);
+            const QSignalBlocker block(timeZone_);
+            timeZone_->setCurrentText(zone);
+            markCustom("environment");
+        });
 
         checkpointForm();
         updateEditing();
@@ -1672,9 +1773,11 @@ private:
             row->setEnabled(enabled);
             if (auto *label = compatibilityForm_->labelForField(row)) label->setEnabled(enabled);
         }
-        auto *localeRow = originLabels_["locale"]->parentWidget();
-        localeRow->setEnabled(!steam);
-        if (auto *label = compatibilityForm_->labelForField(localeRow)) label->setEnabled(!steam);
+        for (const auto key : {"locale", "timeZone"}) {
+            auto *row = originLabels_[key]->parentWidget();
+            row->setEnabled(!steam);
+            if (auto *label = compatibilityForm_->labelForField(row)) label->setEnabled(!steam);
+        }
 
         for (QWidget *field : QList<QWidget *>{umuSelector_, umuGameId_, gameStore_, steamId_, args_, env_}) {
             const bool enabled = field == steamId_ ? steam : (field == args_ || field == env_) ? !steam : proton;
@@ -1683,6 +1786,8 @@ private:
         }
         tools_->setEnabled(proton);
         prepare_->setEnabled(proton);
+        const auto verbs = requestedWinetricks_->text().simplified().remove(' ').split(',');
+        requestFonts_->setEnabled(proton && !verbs.contains("fakejapanese") && !verbs.contains("cjkfonts"));
         runExtra_->setEnabled(proton);
         for (auto *action : tools_->findChildren<QPushButton *>())
             action->setEnabled(proton && (action != debug_ || (!g_.installPending && QFileInfo(exe_->text()).isFile())));
@@ -1790,14 +1895,16 @@ private:
                 edited.environment.insert(key, val);
             }
             const auto effectiveSettings = recipeSettingsSnapshot(edited);
+            if (resetKeys_.contains("timeZone") && effectiveSettings["environment"] == edited.recipeBase.value("environment"))
+                edited.recipeOverrides.remove("environment");
             static const QSet<QString> resettable{"backend", "runner", "locale", "winetricks"};
             for (const auto &key : explicitEdits_) {
                 if (key == "runner") continue;
-                if (!resettable.contains(key) && !g_.recipeOverrides.contains(key) &&
+                if (!resettable.contains(key) && !edited.recipeOverrides.contains(key) &&
                     effectiveSettings[key] == edited.recipeBase.value(key)) continue;
                 edited.recipeOverrides[key] = effectiveSettings[key];
             }
-            for (const auto &key : resetKeys_) edited.recipeOverrides.remove(key);
+            for (const auto &key : resetKeys_) if (key != "timeZone") edited.recipeOverrides.remove(key);
             if (auto *installer = findChild<QLineEdit *>("pendingInstaller")) edited.installer = installer->text().trimmed();
 
             const auto saveConfig = editedSaveMappings();
@@ -1863,8 +1970,9 @@ private:
             {"Game folder", latest.folder}, {"Working directory", latest.workingDirectory},
             {"Status", lib().status(latest)}, {"Executable", latest.executable},
             {"Backend", latest.backend}, {"Recipe", latest.recipeId},
-            {"Actual runner", latest.runner}, {"Accepted revision", latest.runnerRevision},
+            {"Selected runner", latest.runner}, {"Accepted revision", latest.runnerRevision},
             {"Locale", latest.locale.isEmpty() ? "System default" : latest.locale},
+            {"Time zone", latest.environment.value("TZ", "System default")},
             {"Steam launch ID", latest.steamId}, {"Arguments", latest.arguments.join('\n')},
             {"Environment", environment.join('\n')}
         };
@@ -2033,8 +2141,9 @@ private:
 
     // Compatibility
     QFormLayout *compatibilityForm_ = nullptr;
-    QComboBox *backend_ = nullptr, *runner_ = nullptr, *locale_ = nullptr;
+    QComboBox *backend_ = nullptr, *runner_ = nullptr, *locale_ = nullptr, *timeZone_ = nullptr;
     QLineEdit *requestedWinetricks_ = nullptr;
+    QPushButton *requestFonts_ = nullptr;
     QLabel *effective_ = nullptr;
     QPushButton *prepare_ = nullptr;
     QMap<QString, QLabel *> originLabels_;

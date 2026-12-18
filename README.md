@@ -56,7 +56,7 @@ Novelty keeps its own state inside the application directory and your chosen Gam
 | `<app>/data/local-settings.json` | External Proton paths registered on this machine |
 | `<Games>/.novelty/settings.json` | Library defaults (default recipe, backend, runner, `umu`, `steam`) |
 | `<Games>/.novelty/library.sqlite` | Registered games, overrides, and playtime tables |
-| `<Games>/.novelty/recipes/{general,games}/` | Standalone JSON recipes |
+| `<Games>/.novelty/recipes/{general,games}/` | General and game-specific JSON recipes |
 | `<Games>/.novelty/prefixes/<id>/` | Per-game Wine/Proton prefixes |
 | `<Games>/.novelty/installations/<id>/` | Per-game logs, receipts, save config, and snapshots |
 | `<Games>/.novelty/runners/` & `tools/` | Managed GE-Proton builds and `umu` launcher |
@@ -67,7 +67,13 @@ Library-owned paths are stored relative to `<Games>`, so moving or backing up th
 
 Every newly added game starts from the library's default general recipe (`general-vn` or `general-game`, selected on first launch or in **Settings → Library**). To apply a game-specific configuration, import a recipe JSON in **Manage → Setup → Import…** (or manage all recipes in **Settings → Library → Edit recipes…**), preview the changes, and confirm. Local edits in **Manage** are stored as per-game overrides and never mutate recipe files; **Manage → Advanced → Export recipe…** writes a clean standalone recipe JSON ready to share.
 
-Minimal example:
+**Visual Novel** uses Japanese locale and Tokyo time for Windows games. **Game** uses system defaults. Neither adds codecs, graphics tweaks or fonts. Fresh native games use the desktop locale and time zone unless a recipe specifies its own. Change them independently in **Manage → Compatibility**. The time zone is also available as `TZ` in Advanced.
+
+For a new combined Ren’Py distribution, Novelty can select the native launcher when the root Windows game has a matching executable shell script, Linux runtime and game data. Windows installers and explicit Windows configurations keep the Windows path. To use LunaHook with a native import, choose the Windows executable in **Manage → Setup**, select umu in **Compatibility**, and check locale and time zone before saving. Native and Windows editions can use different save folders.
+
+A recipe can set `"inherits": "general-game"` at the top level. Only settings are inherited. Omit a setting to keep the parent's value. Supply a list or environment object to replace that entire field, including `[]` or `{}` to clear it. A missing parent or a cycle prevents application. Changes affect new imports and the next confirmed recipe application. Previously installed games keep their saved settings.
+
+Minimal example
 
 ```json
 {
@@ -84,8 +90,17 @@ Minimal example:
 }
 ```
 
-- `settings.winetricks` is restricted to a reviewed allowlist (`cjkfonts`, `corefonts`, `quartz`, `wmp11`, `qasf`) and requires explicit approval before modifying a prefix.
+- `settings.winetricks` is restricted to a reviewed allowlist (`fakejapanese`, `cjkfonts`, `corefonts`, `quartz`, `wmp11`, `qasf`) and requires explicit approval before modifying a prefix.
 - `settings.environment` is restricted to reviewed game/runtime variables (`DXVK_*`, `VKD3D_*`, `LC_*`, `TZ`, `LANG`, `NOVELTY_APP_*`, and reviewed Wine/Proton options).
+
+### Troubleshooting Windows games
+
+Open **Manage → Diagnostics → Technical details** to inspect the resolved runner, umu path, Steam Linux Runtime version, Windows ANSI code page and MS Gothic font link. **Check again** rereads the saved setup. The launch log records what a launch actually used.
+
+- For garbled Japanese text, check the locale and code page 932. Filenames already damaged during extraction need a correctly decoded copy of the archive.
+- For missing glyphs, check the font link first. **Compatibility → Request Japanese fonts** stages `fakejapanese` for review. Substituted fonts can change line wrapping. Saving the request still requires approval on Play or Setup Prefix.
+- For a rendering issue, try `PROTON_USE_WINED3D=1` under **Advanced → Environment**. Remove the line to undo the change. Test movie playback and skipping separately before adding any codecs.
+- **Refresh Steam Linux Runtime** appears for an installed, versioned library runtime under Technical details. Close all games before starting. Novelty uses umu to prepare a temporary copy and swaps it in after verification. This affects games sharing that runtime. Legacy and peer-specific copies stay separate. Ordinary Play keeps runtime updates disabled.
 
 ## Roadmap
 

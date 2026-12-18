@@ -112,6 +112,23 @@ int main(int argc, char **argv) {
         Window window(root, argv[1], QUrl("http://127.0.0.1:1/kana/")); window.show();
         const auto initial = library.game(game.id).json(); const auto initialSaves = bytes(library.gamePath(game.id, "saves.json"));
         inspect(window, [&](QDialog &dialog) {
+            auto zone = control<QComboBox>(dialog, "gameTimeZone");
+            auto env = control<QPlainTextEdit>(dialog, "gameEnvironment");
+            check(zone->currentText() == "Asia/Tokyo", "show inherited time zone");
+            zone->setCurrentText("");
+            check(!env->toPlainText().contains("TZ=") && control<QComboBox>(dialog, "gameLocale")->currentText() == "ja_JP.UTF-8",
+                  "using system time must keep Japanese locale");
+            env->setPlainText("TZ=Europe/Dublin");
+            check(zone->currentText() == "Europe/Dublin" && control<QLabel>(dialog, "effectiveSetup")->text().contains("Europe/Dublin"),
+                  "editing TZ in Advanced updates Compatibility");
+            env->setPlainText("TZ=Europe/Dublin\nPROTON_LOG=1");
+            control<QToolButton>(dialog, "reset_timeZone")->click();
+            check(zone->currentText() == "Asia/Tokyo" && env->toPlainText().contains("PROTON_LOG=1") &&
+                  control<QLabel>(dialog, "timeZoneOrigin")->text() == "Recipe", "zone reset touched other environment settings");
+            auto fonts = control<QPushButton>(dialog, "requestJapaneseFonts");
+            fonts->click();
+            check(!fonts->isEnabled() && control<QLineEdit>(dialog, "requestedWinetricks")->text() == "fakejapanese",
+                  "font request stages a single approved component");
             check(control<QListWidget>(dialog, "confirmedSaveLocations")->count() == 2, "all confirmed roots visible");
             editPath(dialog, "OtherData"); control<QLineEdit>(dialog, "gameName")->clear();
             confirm(dialog, QMessageBox::Ok, [&] { save(dialog)->click(); }, "Cannot save");

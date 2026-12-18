@@ -1,3 +1,4 @@
+#include "compatibility.h"
 #include "game_environment.h"
 #include "game_environment_bundle.h"
 #include "core.h"
@@ -39,6 +40,14 @@ QProcessEnvironment externalToolEnvironment() {
         environment.remove("NOVELTY_ORIGINAL_QT_PLUGIN_PATH");
     }
     return environment;
+}
+QString launchRunner(const Library &lib, const Game &g) {
+    auto effectiveRunner = g.runner;
+    if (effectiveRunner.isEmpty() && !g.runnerSelector.isEmpty())
+        effectiveRunner = resolveRunnerSelector(lib.root(), g.runnerSelector);
+    if (effectiveRunner.isEmpty() && g.runnerSelector.isEmpty())
+        effectiveRunner = resolveRunnerSelector(lib.root(), lib.settings()["runner"].toString());
+    return effectiveRunner;
 }
 QString launchUmu(const Library &lib, const Game &g) {
     auto umu = g.umuLauncher.isEmpty() ? lib.settings()["umu"].toString() :
@@ -91,11 +100,7 @@ Command launchCommand(const Library &lib, const Game &g, bool prepare) {
     if (g.backend != "umu") fail("Unsupported launch backend.");
     c.program = launchUmu(lib, g);
     if (c.program.isEmpty()) fail("umu-run was not found. Install umu-launcher or set its executable in Settings.");
-    auto effectiveRunner = g.runner;
-    if (effectiveRunner.isEmpty() && !g.runnerSelector.isEmpty())
-        effectiveRunner = resolveRunnerSelector(lib.root(), g.runnerSelector);
-    if (effectiveRunner.isEmpty() && g.runnerSelector.isEmpty())
-        effectiveRunner = resolveRunnerSelector(lib.root(), lib.settings()["runner"].toString());
+    const auto effectiveRunner = launchRunner(lib, g);
     if (!runnerInstallationReady(lib.root(), effectiveRunner)) fail("The selected Proton installation is missing or unverified. Review its path in Manage or Proton Manager.");
     if (!g.runner.isEmpty() && !g.runnerRevision.isEmpty() && runnerVersion(effectiveRunner) != g.runnerRevision)
         fail("The selected Proton version changed. Review the runner in Manage and save to accept its current version.");
@@ -286,6 +291,18 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
         if (!log.open(QIODevice::WriteOnly | QIODevice::Append)) fail("Cannot create launch log: " + log.errorString());
         log.write(("Novelty 0.1 | " + now() + "\nGame: " + g.name + "\nBackend: " + g.backend + "\n" +
                    (debugWine ? "One-launch Wine debug: +seh,+loaddll (log capped at 1 MiB)\n" : "")).toUtf8());
+        if (g.backend == "umu") {
+            const auto requested = extra && extra->locale ? *extra->locale : g.locale;
+            const auto runner = cmd.environment.value("PROTONPATH");
+            log.write(("Proton: " + runner + "\numu: " + cmd.program +
+                       "\nRequested locale: " + (requested.isEmpty() ? "system" : requested) + "\n").toUtf8());
+            try {
+                const auto variant = requiredSteamRuntime(runner, lib.root());
+                const auto base = cmd.environment.value("UMU_FOLDERS_PATH");
+                if (!variant.isEmpty() && !base.isEmpty())
+                    log.write(("Steam Linux Runtime: " + variant + " " + steamRuntimeVersion(base + "/umu/" + variant) + "\n").toUtf8());
+            } catch (const std::exception &) { /* A missing diagnostic must never prevent Play. */ }
+        }
         if (g.backend == "steam") {
             // Persist before dispatch: a crash immediately after sending must not enable deletion.
             writeJson(lib.gamePath(id, "steam-request.json"), {{"state", "untracked"}, {"updated", now()}});

@@ -14,6 +14,7 @@
 #include <QtCore/qregularexpression.h>
 #include <QtCore/qsavefile.h>
 #include <QtCore/qset.h>
+#include <QtCore/qsysinfo.h>
 #include <algorithm>
 #include <functional>
 #include <stdexcept>
@@ -51,6 +52,12 @@ QString checkedPath(const QString &root, const QString &relative) {
     return path;
 }
 bool globMatch(const QString &pattern, const QString &relative) {
+    // Older catalogs use these defaults. Qt's * does not cross path separators.
+    if (pattern == "*/lib/*") {
+        static const QRegularExpression runtime("(^|/)lib/(py[0-9]+-)?(windows|linux|mac|darwin)([-_][^/]*)?/",
+                                                QRegularExpression::CaseInsensitiveOption);
+        if (runtime.match(relative).hasMatch()) return true;
+    }
     const auto matches = [&](const QString &candidatePattern) {
         const QRegularExpression expression(QRegularExpression::wildcardToRegularExpression(candidatePattern),
                                              QRegularExpression::CaseInsensitiveOption);
@@ -148,7 +155,7 @@ Recipe parseRecipe(const QByteArray &json, const QString &path, const QString &t
     for (auto it = evidence.begin(); it != evidence.end(); ++it)
         if (it.key() != "notes" || !it.value().isString() || it.value().toString().size() > 4096)
             fail("Invalid recipe evidence: " + it.key());
-    if (object.contains("inherits") && !object["inherits"].isString())
+    if (object.contains("inherits") && !validId(object["inherits"].toString()))
         fail("Invalid recipe parent: " + path);
     auto settings = object["settings"].toObject();
     if (settings.contains("setup_profile")) {
@@ -218,10 +225,17 @@ Recipe parseRecipe(const QByteArray &json, const QString &path, const QString &t
                 !validRelative(item["path"].toString())) fail("Invalid recipe save path: " + path);
         }
     }
+    if (settings.contains("saves")) {
+        if (!settings.contains("save_candidates")) settings["save_candidates"] = settings.value("saves");
+        settings.remove("saves");
+    }
+    const bool vn = id == "general-vn" || id == "generic-vn-v1";
     return {id, name.isEmpty() ? id : name, normalizedTier(tier), path,
         object["category"].toString().isEmpty() ? QString("game") : object["category"].toString(),
         settings, metadata, evidence,
-        QCryptographicHash::hash(QJsonDocument(object).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex()};
+        QCryptographicHash::hash(QJsonDocument(object).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex(),
+        object["inherits"].toString(), vn && settings.value("locale") == "ja_JP.UTF-8",
+        vn && settings.value("environment").toObject()["TZ"] == "Asia/Tokyo"};
 }
 QList<Recipe> loadRecipes(const QString &libraryRoot, bool initializeCatalog) {
     if (initializeCatalog) ensureRecipeCatalog(libraryRoot);
@@ -235,19 +249,47 @@ QList<Recipe> loadRecipes(const QString &libraryRoot, bool initializeCatalog) {
             auto recipe = parseRecipe(file.read(256 * 1024 + 1), path, tier);
             if (name != recipe.id + ".json") fail("Recipe filename and ID differ: " + path);
             for (const auto &other : recipes) if (other.id == recipe.id) fail("Duplicate recipe ID: " + recipe.id);
-            if (recipe.settings.contains("winetricks")) {
-                QJsonArray unique; QSet<QString> seen;
-                for (const auto &value : recipe.settings["winetricks"].toArray()) if (!seen.contains(value.toString())) {
-                    seen.insert(value.toString()); unique.append(value);
-                }
-                recipe.settings["winetricks"] = unique;
-            }
-            if (!recipe.settings.value("winetricks").toArray().isEmpty() &&
-                recipe.settings.value("backend").toString("umu") != "umu")
-                fail("Winetricks requires the umu backend: " + recipe.id);
             recipes.append(recipe);
         }
     }
+    // Resolve only settings. Names, category, matching and evidence belong to the child.
+    // Replace complete fields, so [] and {} can intentionally clear inherited values.
+    const auto base = QJsonDocument::fromJson(defaults::game).object()["settings"].toObject();
+    const auto bundled = base["ignore_executables"].toArray();
+    QJsonArray legacy;
+    // The old stock exclusions remain in many local catalogs. Only upgrade this exact list in memory.
+    for (const auto &item : bundled)
+        if (!item.toString().startsWith("UnityCrashHandler") && !item.toString().startsWith("CrashReportClient"))
+            legacy.append(item);
+    QHash<QString, int> indices;
+    for (int i = 0; i < recipes.size(); ++i) indices.insert(recipes.at(i).id, i);
+    QSet<QString> complete, resolving;
+    std::function<void(Recipe &)> resolve = [&](Recipe &recipe) {
+        if (complete.contains(recipe.id)) return;
+        if (resolving.contains(recipe.id)) fail("Recipe inheritance cycle at " + recipe.id);
+        if (resolving.size() >= 64) fail("Recipe inheritance chain is too deep at " + recipe.id);
+        resolving.insert(recipe.id);
+        auto settings = base;
+        if (!recipe.parent.isEmpty()) {
+            if (!indices.contains(recipe.parent)) fail("Missing parent " + recipe.parent + " for recipe " + recipe.id);
+            auto &parent = recipes[indices.value(recipe.parent)];
+            resolve(parent);
+            settings = parent.settings;
+            if (!recipe.settings.contains("locale")) recipe.windowsLocale = parent.windowsLocale;
+            if (!recipe.settings.contains("environment")) recipe.windowsTimeZone = parent.windowsTimeZone;
+            recipe.revision = QCryptographicHash::hash(parent.revision + recipe.revision, QCryptographicHash::Sha256).toHex();
+        }
+        for (auto it = recipe.settings.constBegin(); it != recipe.settings.constEnd(); ++it) settings[it.key()] = it.value();
+        if (settings.value("ignore_executables") == legacy) settings["ignore_executables"] = bundled;
+        QJsonArray unique;
+        for (const auto &verb : settings["winetricks"].toArray()) if (!unique.contains(verb)) unique.append(verb);
+        if (!unique.isEmpty() && settings["backend"] != "umu") fail("Winetricks requires the umu backend: " + recipe.id);
+        settings["winetricks"] = unique;
+        recipe.settings = settings;
+        resolving.remove(recipe.id);
+        complete.insert(recipe.id);
+    };
+    for (auto &recipe : recipes) resolve(recipe);
     return recipes;
 }
 Recipe defaultRecipe(const QString &libraryRoot, const QString &defaultId) {
@@ -256,7 +298,40 @@ Recipe defaultRecipe(const QString &libraryRoot, const QString &defaultId) {
         if (recipe.tier == "general" && recipe.id == id) return recipe;
     fail("The selected default recipe is missing: " + id);
 }
-QStringList recipeExecutables(const Recipe &recipe, const QString &gameFolder, const QStringList &found) {
+namespace {
+bool combinedRenPy(const QString &folder, const QString &windows, const QStringList &native, const QStringList &found) {
+    const QFileInfo exe(windows);
+    if (exe.absolutePath() != folder || !QFileInfo(folder + "/renpy/__init__.py").isFile()) return false;
+    const auto name = exe.completeBaseName();
+    const auto script = folder + '/' + name + ".sh";
+    if (!native.contains(script) || !nativeExecutable(script) || QFileInfo(folder + "/game").isSymLink() ||
+        QFileInfo(folder + "/renpy").isSymLink()) return false;
+    QFile file(script);
+    if (!file.open(QIODevice::ReadOnly) || file.read(2) != "#!") return false;
+    const QDir data(folder + "/game");
+    if (data.entryList({"*.rpy", "*.rpyc", "*.rpa"}, QDir::Files | QDir::NoSymLinks).isEmpty()) return false;
+    const auto arch = QSysInfo::currentCpuArchitecture();
+    for (const auto &prefix : {QString("py3-"), QString()}) {
+        const auto runtime = folder + "/lib/" + prefix + "linux-" + arch + '/' + name;
+        if (found.contains(runtime) && nativeExecutable(runtime)) return true;
+    }
+    return false;
+}
+bool allowCombinedNative(const Recipe &recipe) {
+    const auto &settings = recipe.settings;
+    if (recipe.tier != "general" || (recipe.id != "general-game" && recipe.id != "general-vn") ||
+        settings["backend"] != "umu" || !settings["winetricks"].toArray().isEmpty() ||
+        !settings["arguments"].toArray().isEmpty()) return false;
+    for (const auto key : {"umu_launcher", "umu_game_id", "store", "steam_id", "working_directory"})
+        if (!settings[key].toString().isEmpty()) return false;
+    const auto runner = settings["runner"].toString();
+    if (!runner.isEmpty() && runner != "ge-proton-latest") return false;
+    auto env = settings["environment"].toObject();
+    env.remove("TZ");
+    return env.isEmpty();
+}
+}
+QStringList recipeExecutables(const Recipe &recipe, const QString &gameFolder, const QStringList &found, bool preferWindows) {
     const auto explicitPath = recipe.settings["executable"].toString();
     if (!explicitPath.isEmpty()) {
         const auto path = checkedPath(gameFolder, explicitPath);
@@ -273,19 +348,20 @@ QStringList recipeExecutables(const Recipe &recipe, const QString &gameFolder, c
     QStringList windows, native;
     for (const auto &path : filtered)
         (QFileInfo(path).suffix().compare("exe", Qt::CaseInsensitive) == 0 ? windows : native).append(path);
-    return windows.isEmpty() ? native : windows;
+    if (preferWindows) return windows;
+    if (recipe.settings["backend"] == "native" || windows.isEmpty()) return native;
+    if (windows.size() == 1 && allowCombinedNative(recipe) && combinedRenPy(gameFolder, windows.first(), native, found))
+        return {gameFolder + '/' + QFileInfo(windows.first()).completeBaseName() + ".sh"};
+    return windows;
 }
 void applyRecipeToGame(Game &game, const Recipe &recipe, const QString &libraryRoot) {
-    // Missing fields have neutral defaults from the bundled base recipe. Always
-    // assign them so applying a different recipe cannot retain old launch values.
-    auto settings = QJsonDocument::fromJson(defaults::game).object()["settings"].toObject();
-    for (auto it = recipe.settings.begin(); it != recipe.settings.end(); ++it) settings[it.key()] = it.value();
+    const auto &settings = recipe.settings;
     const auto root = libraryRoot.isEmpty() ? QFileInfo(game.folder).absolutePath() : libraryRoot;
     game.recipeId = recipe.id; game.recipeRevision = QString::fromLatin1(recipe.revision);
     game.recipeOverrides = {};
     game.category = recipe.category;
-    game.engine = settings["engine"].toString();
-    game.backend = settings["backend"].toString();
+    game.engine = settings["engine"].toString("Generic");
+    game.backend = settings["backend"].toString("umu");
     game.runnerSelector = settings["runner"].toString();
     if (!game.runnerSelector.isEmpty()) { game.runner.clear(); game.runnerRevision.clear(); }
     game.umuLauncher = settings["umu_launcher"].toString();
@@ -294,25 +370,34 @@ void applyRecipeToGame(Game &game, const Recipe &recipe, const QString &libraryR
     game.umuGameId = settings["umu_game_id"].toString();
     game.store = settings["store"].toString();
     game.steamId = settings["steam_id"].toString();
-    game.recipeSaves = recipe.settings.contains("saves") && !recipe.settings.contains("save_candidates") ?
-        recipe.settings["saves"].toArray() : settings["save_candidates"].toArray();
+    game.recipeSaves = settings["save_candidates"].toArray();
     game.winetricks.clear();
     for (const auto &value : settings["winetricks"].toArray()) game.winetricks.append(value.toString());
-    if (settings.contains("locale")) game.locale = settings["locale"] == "system" ? QString() : settings["locale"].toString();
-    if (settings.contains("arguments")) {
-        game.arguments.clear();
-        for (const auto &value : settings["arguments"].toArray()) game.arguments.append(value.toString());
-    }
-    if (settings.contains("environment")) {
-        game.environment.clear();
-        const auto environment = settings["environment"].toObject();
-        for (auto it = environment.begin(); it != environment.end(); ++it)
-            game.environment.insert(it.key(), it.value().toString());
-    }
+    game.locale = settings["locale"] == "system" ? QString() : settings["locale"].toString();
+    game.arguments.clear();
+    for (const auto &value : settings["arguments"].toArray()) game.arguments.append(value.toString());
+    game.environment.clear();
+    const auto environment = settings["environment"].toObject();
+    for (auto it = environment.begin(); it != environment.end(); ++it)
+        game.environment.insert(it.key(), it.value().toString());
     if (const auto relative = settings["executable"].toString(); !relative.isEmpty())
         game.executable = canonicalPath(checkedPath(game.folder, relative));
     if (const auto relative = settings["working_directory"].toString(); !relative.isEmpty())
         game.workingDirectory = relative == "." ? game.folder : canonicalPath(checkedPath(game.folder, relative));
+    game.recipeBase = recipeSettingsSnapshot(game);
+}
+void applyImportRecipe(Game &game, const Recipe &recipe, const Candidate &candidate, const QString &root) {
+    applyRecipeToGame(game, recipe, root);
+    if (candidate.executables.size() == 1) game.executable = candidate.executables.first();
+    if (!recipe.settings.contains("working_directory"))
+        game.workingDirectory = game.executable.isEmpty() ? game.folder : QFileInfo(game.executable).absolutePath();
+    if (candidate.native && game.backend != "steam") {
+        game.backend = "native";
+        game.runner.clear(); game.runnerRevision.clear(); game.runnerSelector.clear();
+        game.winetricks.clear();
+        if (recipe.windowsLocale) game.locale.clear();
+        if (recipe.windowsTimeZone) game.environment.remove("TZ");
+    }
     game.recipeBase = recipeSettingsSnapshot(game);
 }
 void replayRecipeOverrides(const QString &libraryRoot, Game &updated, const QJsonObject &overrides) {
@@ -533,6 +618,8 @@ void saveRecipe(const QString &libraryRoot, const QString &tier, const QByteArra
 void removeRecipe(const QString &libraryRoot, const QString &tier, const QString &id) {
     QLockFile mutation(libraryRoot + "/.novelty/mutation.lock"); mutation.setStaleLockTime(0);
     if (!mutation.tryLock()) fail("Library maintenance is in progress. Retry removing the recipe shortly.");
+    for (const auto &recipe : loadRecipes(libraryRoot))
+        if (recipe.parent == id) fail("Change the parent of " + recipe.id + " before removing " + id + ".");
     const auto path = recipePath(libraryRoot, tier, id);
     if (!QFileInfo(path).isFile() || QFileInfo(path).isSymbolicLink() || !QFile::remove(path))
         fail("Cannot remove recipe " + path);

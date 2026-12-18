@@ -107,7 +107,11 @@ void libraries(const QString &base, const QString &launcher, const QString &shot
         require(QDir().mkpath(clone + "/.novelty") &&
                 QFile::copy(a + "/.novelty/library.sqlite", clone + "/.novelty/library.sqlite"), "copy fixture identity");
         inspect(win, "addLibraryDialog", [&] { add->trigger(); }, [&](QDialog *dialog) {
+            auto preset = control<QComboBox>(dialog, "addLibraryRecipe");
+            auto hint = control<QLabel>(dialog, "presetHint");
+            require(preset->currentData() == "general-vn" && hint->text().contains("Tokyo"), "Add library should explain the VN default");
             control<QLineEdit>(dialog, "addLibraryPath")->setText(clone);
+            require(!preset->isEnabled() && hint->isHidden(), "existing library should retain its own default");
             dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
             require(dialog->isVisible() && loadAppSettings()["gamesRoot"] == a &&
                     !QFileInfo::exists(clone + "/.novelty/devices"), "duplicate profile activated");

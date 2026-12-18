@@ -10,6 +10,9 @@ struct Recipe {
     QString category;
     QJsonObject settings, metadata, evidence;
     QByteArray revision;
+    QString parent;
+    // Only the generic VN preset supplies Windows-only presentation defaults.
+    bool windowsLocale = false, windowsTimeZone = false;
 };
 
 QString recipeRoot(const QString &libraryRoot);
@@ -31,7 +34,9 @@ QJsonObject libraryPresetDocument(const QJsonObject &, const QString &id, const 
 QJsonObject parseLibraryPreset(const QByteArray &);
 QJsonObject applyLibraryPreset(const QJsonObject &current, const QJsonObject &document,
                                const QString &libraryRoot);
-QStringList recipeExecutables(const Recipe &, const QString &gameFolder, const QStringList &found);
+Candidate inspectWithRecipe(const QString &folder, const Recipe &, bool preferWindows = false);
+void applyImportRecipe(Game &, const Recipe &, const Candidate &, const QString &libraryRoot);
+QStringList recipeExecutables(const Recipe &, const QString &gameFolder, const QStringList &found, bool preferWindows = false);
 QString resolveRunnerSelector(const QString &libraryRoot, const QString &selector, const QStringList *cachedInventory = nullptr);
 QString resolveUmuSelector(const QString &libraryRoot, const QString &selector);
 

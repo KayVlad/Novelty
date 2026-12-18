@@ -1530,7 +1530,9 @@ void Window::addGame() {
     installer->setPlaceholderText("/path/to/setup.exe");
     auto name = new QLineEdit(&dialog); name->setObjectName("addGameName");
     name->setPlaceholderText("Title or folder name");
-    const auto defaults = library_->installationDefaults();
+    Game defaults;
+    try { defaults = library_->installationDefaults(); }
+    catch (const std::exception &error) { message(QString::fromUtf8(error.what())); return; }
     const auto defaultRunner = defaults.runnerSelector.isEmpty() ? defaults.runner : defaults.runnerSelector;
     auto runner = runnerBox(&dialog, defaultRunner, library_->root()); runner->setObjectName("addGameRunner");
     bool runnerEdited = false, localeEdited = false;
@@ -1555,7 +1557,12 @@ void Window::addGame() {
             if (runner->findData(path) < 0) {
                 const auto current = runnerChoice(runner); setRunnerChoice(runner, path); setRunnerChoice(runner, current);
             }
-        const auto updated = library_->installationDefaults();
+        Game updated;
+        try { updated = library_->installationDefaults(); }
+        catch (const std::exception &error) {
+            QMessageBox::warning(&dialog, "Cannot load recipe", QString::fromUtf8(error.what()));
+            return;
+        }
         if (!runnerEdited) setRunnerChoice(runner, updated.runnerSelector.isEmpty() ? updated.runner : updated.runnerSelector);
         if (!localeEdited) {
             if (installerLanguage->findData(updated.locale) < 0) installerLanguage->addItem(updated.locale, updated.locale);

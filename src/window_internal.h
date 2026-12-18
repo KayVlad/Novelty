@@ -107,6 +107,7 @@ auto runSaveOperation(QWidget *parent, const QString &title, const QString &desc
 }
 
 QWidget *pathField(QLineEdit *edit, QWidget *parent, bool directory, const QString &caption, QLineEdit *initialFolder = nullptr);
+QLabel *presetHint(QComboBox *recipe);
 QComboBox *backendBox(QWidget *parent, const QString &current, bool allowNative = true);
 QComboBox *runnerBox(QWidget *parent, const QString &current, const QString &libraryRoot);
 QString runnerChoice(const QComboBox *box);
