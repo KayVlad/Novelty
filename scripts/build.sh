@@ -23,7 +23,10 @@ if ! command -v cmake >/dev/null || ! command -v c++ >/dev/null; then
   export NOVELTY_PROJECT_PATH="$novelty_project"
   cmake_bin="$novelty_sdk/bin/cmake"
   ctest_bin="$novelty_sdk/bin/ctest"
+  # System Qt loads the host OpenSSL. Keep libssl and libcrypto on the same ABI.
   configure=(-G Ninja -DNOVELTY_LOCAL_QT=ON
+    -DOPENSSL_CRYPTO_LIBRARY=/usr/lib/libcrypto.so.3
+    -DOPENSSL_SSL_LIBRARY=/usr/lib/libssl.so.3
     -DCMAKE_CXX_COMPILER="$novelty_project/scripts/sdk-cxx.sh"
     -DCMAKE_MAKE_PROGRAM="$novelty_sdk/bin/ninja")
 fi
