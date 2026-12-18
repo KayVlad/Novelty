@@ -6,9 +6,7 @@ type this command on your linux terminal
 curl -fsSL https://github.com/KayVlad/Novelty/releases/latest/download/install.sh | sh
 ```
 
-On Steam Deck, open **Konsole** in Desktop Mode. On other x86-64 Linux desktops, use your usual terminal.
-
-The [installer](install.sh) downloads and verifies the prebuilt launcher, adds **Novelty** to your applications menu and opens it. If any system libraries are missing, it asks before installing them. Run the same command to update.
+The [installer](install.sh) downloads and verifies the prebuilt launcher for x86-64 Linux, adds **Novelty** to your applications menu and opens it. If any system libraries are missing, it asks before installing them. Run the same command to update.
 
 [Download the Linux archive](https://github.com/KayVlad/Novelty/releases/latest/download/Novelty-linux-x86_64.tar.gz) · [Compile it yourself](#compile-it-yourself)
 
@@ -73,7 +71,7 @@ cd "$HOME/Novelty" && ./scripts/build.sh --launcher-only && ./run.sh
 <details>
 <summary><strong>Arch Linux</strong></summary>
 
-This includes a full system upgrade with `pacman -Syu`. On Steam Deck, see the [SteamOS build notes](docs/guide.md#build-from-source) instead.
+This includes a full system upgrade with `pacman -Syu`.
 
 ```sh
 sudo pacman -Syu --needed git base-devel cmake qt6-base openssl mingw-w64-gcc python &&
