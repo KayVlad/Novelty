@@ -133,7 +133,8 @@ public:
     bool supervisorActive(const QString &id) const;
     QString recoveryIssue(const QString &id) const;
     QString status(const Game &game) const;
-    void recordStatus(const QString &id, const QString &state, const QString &message = {}) const;
+    void recordStatus(const QString &id, const QString &state, const QString &message = {},
+                      const QJsonObject &launchFailure = {}) const;
     QJsonObject settings() const;
     bool managedRuntimeStorage() const;
     void enableManagedRuntimeStorage();
@@ -165,6 +166,7 @@ Command extraLaunchCommand(const Library &, const Game &, const ExtraLaunch &);
 QStringList activeExtraPaths(const Library &, const Game &);
 int supervise(Library &, const QString &gameId, bool prepareOnly, const QString &tool = {},
               const std::optional<ExtraLaunch> &extra = {}, bool installing = false, bool debugWine = false,
-              const QString &winetricksApproval = {}, const QString &hookSession = {});
+              const QString &winetricksApproval = {}, const QString &hookSession = {},
+              const QString &retryFingerprint = {});
 
 } // namespace novelty

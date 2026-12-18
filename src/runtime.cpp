@@ -75,7 +75,9 @@ public:
         if (stopped) {
             if (playtime_) playtime_->complete();
             QFile::remove(path_);
-            QFile::remove(stopPath_);
+            // Leave a matching force-close request for the supervisor to distinguish
+            // a deliberate stop from a clean exit, including during descendant reaping.
+            if (!stopping_) QFile::remove(stopPath_);
         }
         prctl(PR_SET_CHILD_SUBREAPER, static_cast<long>(previous_));
 #endif
@@ -215,7 +217,7 @@ int runMonitorFromSpec(const QString &specPath) {
 #endif
 }
 int executeTracked(const Library &lib, const QString &id, const Command &cmd, QFile &log, bool trackPlaytime,
-                   const QString &hookSession) {
+                   const QString &hookSession, bool *forced) {
 #ifdef __linux__
     // The worker is the backend's parent and subreaper. If the headless caller is
     // killed, this worker still owns descendants and can clear the barrier safely.
@@ -296,11 +298,17 @@ int executeTracked(const Library &lib, const QString &id, const Command &cmd, QF
         throw std::runtime_error("Could not wait for the process monitor; recovery evidence was kept.");
     }
     if (!specPath.isEmpty()) QFile::remove(specPath);
+    const auto stop = lib.gamePath(id, "force-close.json");
+    if (forced) {
+        try { *forced = readJson(stop)["token"] == token; }
+        catch (const std::exception &) { *forced = true; }
+    }
+    QFile::remove(stop);
     if (log.isOpen()) log.seek(log.size());
     if (!WIFEXITED(status)) throw std::runtime_error("The process monitor stopped unexpectedly; recovery evidence was kept.");
     return WEXITSTATUS(status);
 #else
-    Q_UNUSED(lib); Q_UNUSED(id); Q_UNUSED(cmd); Q_UNUSED(log); Q_UNUSED(trackPlaytime); Q_UNUSED(hookSession);
+    Q_UNUSED(lib); Q_UNUSED(id); Q_UNUSED(cmd); Q_UNUSED(log); Q_UNUSED(trackPlaytime); Q_UNUSED(hookSession); Q_UNUSED(forced);
     throw std::runtime_error("Descendant process tracking requires Linux.");
 #endif
 }

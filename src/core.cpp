@@ -2,6 +2,7 @@
 #include "core.h"
 #include "hygiene.h"
 #include "setup.h"
+#include "launch_recovery.h"
 #include "runtime.h"
 #include "saves.h"
 #include "recipes.h"
@@ -18,6 +19,7 @@
 #include <QtCore/qjsondocument.h>
 #include <QtCore/qlockfile.h>
 #include <QtCore/qsavefile.h>
+#include <QtCore/qregularexpression.h>
 #include <QtCore/qset.h>
 #include <QtCore/qstandardpaths.h>
 #include <QtCore/quuid.h>
@@ -319,6 +321,90 @@ QJsonObject resolvedLibrarySettings(const QString &root, QJsonObject data) {
     return data;
 }
 }
+// Use the library's portable path encoding, but never snapshot metadata, saves,
+// recipe definitions, installer state or the inherited process environment.
+QJsonObject launchSettings(const Library &lib, const Game &game) {
+    auto g = game;
+    if (g.backend == "umu") {
+        if (g.runner.isEmpty()) {
+            const auto selector = g.runnerSelector.isEmpty() ? lib.settings()["runner"].toString() : g.runnerSelector;
+            g.runner = resolveRunnerSelector(lib.root(), selector);
+        }
+        g.runnerSelector.clear();
+        if (!g.runner.isEmpty()) {
+            g.runner = canonicalPath(g.runner);
+            if (g.runnerRevision.isEmpty()) g.runnerRevision = runnerVersion(g.runner);
+        }
+        g.umuResolved = launchUmu(lib, g);
+    }
+    const auto stored = storedGame(lib.root(), g);
+    QJsonObject result;
+    for (const auto key : {"schema", "id", "folder", "folder_identity", "backend", "executable",
+                           "cwd", "locale", "arguments", "environment"})
+        result[key] = stored[key];
+    if (g.backend == "umu")
+        for (const auto key : {"runner", "runner_revision", "umu_resolved", "umu_game_id", "store", "winetricks"})
+            result[key] = stored[key];
+    return result;
+}
+
+namespace {
+std::optional<WorkingLaunch> workingRecord(const Library &lib, const Game &current) {
+    if (current.uninstalled || current.installPending || current.backend == "steam") return {};
+    try {
+        const auto record = readJson(lib.gamePath(current.id, "last-working.json"));
+        const auto data = record["launch"].toObject();
+        if (data.isEmpty() || record["schema"] != 1 || data["id"] != current.id ||
+            record["fingerprint"] != launchFingerprint(data)) return {};
+        const auto saved = resolvedGame(lib.root(), data);
+        if (saved.folder != current.folder || saved.folderIdentity != current.folderIdentity ||
+            saved.backend != current.backend) return {};
+        return WorkingLaunch{saved, record["fingerprint"].toString()};
+    } catch (const std::exception &) {
+        // An optional recovery file must never break ordinary Play or library loading.
+        return {};
+    }
+}
+}
+
+// A disconnected game or missing launcher must not let cleanup delete its runner.
+QString lastWorkingRunner(const Library &lib, const Game &game) {
+    const auto record = workingRecord(lib, game);
+    return record ? record->game.runner : QString();
+}
+
+std::optional<WorkingLaunch> lastWorkingLaunch(const Library &lib, const Game &current) {
+    const auto record = workingRecord(lib, current);
+    if (!record) return {};
+    const auto &saved = record->game;
+    if (!QFileInfo(saved.executable).isFile() || !QFileInfo(saved.workingDirectory).isDir() ||
+        (!saved.folderIdentity.isEmpty() && saved.folderIdentity != folderIdentity(current.folder))) return {};
+    try {
+        auto g = current;
+        g.executable = saved.executable;
+        g.workingDirectory = saved.workingDirectory;
+        g.locale = saved.locale;
+        g.arguments = saved.arguments;
+        g.environment = saved.environment;
+        if (g.backend == "umu") {
+            if (saved.runner.isEmpty() || saved.umuResolved.isEmpty() ||
+                !runnerInstallationReady(lib.root(), saved.runner) ||
+                runnerVersion(saved.runner) != saved.runnerRevision || resolveProgram(saved.umuResolved).isEmpty()) return {};
+            g.selectRunner(saved.runner);
+            g.runnerRevision = saved.runnerRevision;
+            g.umuResolved = saved.umuResolved;
+            const auto version = QFileInfo(g.umuResolved).dir().dirName();
+            g.umuLauncher = g.umuResolved == lib.dataRoot() + "/tools/" + version + "/umu-run" &&
+                version.startsWith("umu-") ? version : g.umuResolved;
+            g.umuGameId = saved.umuGameId;
+            g.store = saved.store;
+            g.winetricks = saved.winetricks;
+        }
+        if (launchFingerprint(launchSettings(lib, g)) != record->fingerprint) return {};
+        return WorkingLaunch{g, record->fingerprint};
+    } catch (const std::exception &) { return {}; }
+}
+
 QJsonObject readJson(const QString &path) {
     QFile f(path);
     if (!f.exists()) return {};
@@ -644,7 +730,7 @@ Game Library::selectExecutable(const QString &id, const QString &chosen) {
     if (!mutation.tryLock()) fail("Library maintenance is in progress. Retry selecting the executable shortly.");
     auto g = game(id);
     if (busy(id)) fail("Wait until this game's installation or launch finishes before selecting an executable.");
-    if (!g.executable.isEmpty()) fail("This game already has an executable. Change it in Manage → Setup.");
+    if (!g.executable.isEmpty() && QFileInfo(g.executable).isFile()) fail("This game already has an executable. Change it in Manage → Setup.");
     if (!QFileInfo(g.folder).isDir() || (!g.folderIdentity.isEmpty() && folderIdentity(g.folder) != g.folderIdentity))
         fail("The game folder is missing or changed. Relink it before selecting an executable.");
     const QFileInfo selected(chosen);
@@ -880,9 +966,11 @@ bool Library::supervisorActive(const QString &id) const {
     if (lock.tryLock()) { lock.unlock(); return false; }
     return lock.error() == QLockFile::LockFailedError;
 }
-void Library::recordStatus(const QString &id, const QString &state, const QString &message) const {
+void Library::recordStatus(const QString &id, const QString &state, const QString &message, const QJsonObject &launchFailure) const {
     rememberSteamRequest(*this, id);
-    writeJson(gamePath(id, "status.json"), {{"state", state}, {"message", message}, {"updated", now()}});
+    QJsonObject status{{"state", state}, {"message", message}, {"updated", now()}};
+    if (!launchFailure.isEmpty()) status["launch_failure"] = launchFailure;
+    writeJson(gamePath(id, "status.json"), status);
 }
 QString Library::status(const Game &g) const {
     if (g.uninstalled && removalRecoveryIssue(g.id).isEmpty()) return "Uninstalled";
@@ -894,12 +982,18 @@ QString Library::status(const Game &g) const {
     if (!g.folderIdentity.isEmpty() && identity != g.folderIdentity) return "Folder changed";
     if (!launchPathIssue(g).isEmpty()) return "Path needs rename";
     const auto last = readJson(gamePath(g.id, "status.json"));
-    if (last["state"].toString() == "Needs attention") return "Needs attention";
+    if (last["state"] == "Needs attention") {
+        const auto failed = last["launch_failure"].toObject()["fingerprint"].toString();
+        try {
+            if (failed.isEmpty() || failed == launchFingerprint(launchSettings(*this, g))) return "Needs attention";
+        } catch (const std::exception &) { return "Needs attention"; }
+    }
     if (QStringList{"Preparing", "Running", "Starting", "Configuring"}.contains(last["state"].toString())) return "Interrupted";
     if (last["state"] == "Save needs attention" || !pendingSaveSnapshotIssue(*this, g.id).isEmpty()) return "Save needs attention";
     if (last["state"] == "Sync pending" || last["state"] == "Save conflict") return last["state"].toString();
     if (g.installPending) return "Installation pending";
     if (g.backend == "steam") return g.steamId.isEmpty() ? "Needs Steam shortcut" : "Steam shortcut";
+    if (!g.executable.isEmpty() && !QFileInfo(g.workingDirectory).isDir()) return "Working folder unavailable";
     if (g.backend == "native") return g.executable.isEmpty() ? "Choose executable" :
         nativeExecutable(g.executable) ? "Ready" : "Executable not runnable";
     if (g.executable.isEmpty()) return "Choose executable";
@@ -910,19 +1004,28 @@ QString Library::status(const Game &g) const {
     }
     if (effectiveRunner.isEmpty() && !effectiveSelector.isEmpty())
         effectiveRunner = resolveRunnerSelector(root_, effectiveSelector);
-    if (!runnerInstallationReady(root_, effectiveRunner))
-        return (g.runner.isEmpty() && effectiveSelector.isEmpty()) ? "Choose runner" : "Runner unavailable";
-    if (!g.runner.isEmpty() && !g.runnerRevision.isEmpty() && runnerVersion(effectiveRunner) != g.runnerRevision) return "Runner changed";
-    QString umu;
-    try { umu = g.umuLauncher.isEmpty() ? settings()["umu"].toString() : g.umuResolved; }
-    catch (const std::exception &) { return "Settings invalid"; }
-    if (umu == "umu-run" && resolveProgram(umu).isEmpty()) {
-        umu = dataRoot() + "/tools/umu-run"; // Keep an existing legacy selection stable.
-        if (resolveProgram(umu).isEmpty()) umu = managedUmuPath(root_);
+    if (!runnerInstallationReady(root_, effectiveRunner)) {
+        if (g.runner.isEmpty() && effectiveSelector.isEmpty()) {
+            const auto available = installedRunners(root_);
+            if (available.size() > 1 && resolveRunnerSelector(root_, "ge-proton-latest", &available).isEmpty())
+                return "Choose runner";
+            return "Setup on Play";
+        }
+        static const QRegularExpression downloadable("^GE-Proton[0-9]+-[0-9]+$");
+        if (g.runner.isEmpty() && (effectiveSelector == "ge-proton-latest" || downloadable.match(effectiveSelector).hasMatch()))
+            return "Setup on Play";
+        return "Runner unavailable";
     }
-    if (resolveProgram(umu).isEmpty()) return "umu missing";
+    if (!g.runner.isEmpty() && !g.runnerRevision.isEmpty() && runnerVersion(effectiveRunner) != g.runnerRevision) return "Runner changed";
+    try {
+        if (launchUmu(*this, g).isEmpty()) {
+            const bool automatic = g.umuLauncher.isEmpty() ? settings()["umu"] == "umu-run" :
+                !QDir::isAbsolutePath(g.umuLauncher);
+            return automatic ? "Setup on Play" : "umu missing";
+        }
+    } catch (const std::exception &) { return "Settings invalid"; }
     if (setupComplete(*this, g)) return "Ready";
-    return QFileInfo::exists(prefix(g.id)) || QFileInfo::exists(gamePath(g.id, "setup.json")) ? "Needs setup" : "New";
+    return QFileInfo::exists(prefix(g.id)) || QFileInfo::exists(gamePath(g.id, "setup.json")) ? "Setup on Play" : "New";
 }
 QJsonObject Library::settings() const {
     return resolvedLibrarySettings(root_, loadLibrarySettings(root_));

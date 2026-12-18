@@ -108,11 +108,13 @@ private:
     void updateRootLink();
     void removeGame(const QString &id, QDialog *manageDialog);
     void runExecutable(QDialog *manageDialog);
+    void manageTab(const QString &tab, const QString &component = {});
+    QPushButton *launchFix_;
     void forceCloseSelectedGame();
     void openGameDirectory(bool prefix);
     bool chooseExecutable(const QString &id);
     bool prepareLaunchRuntime(Game &game, std::function<void()> resume);
-    void launchGame(const QString &id, bool prepareOnly, const QString &tool = {}, const std::optional<ExtraLaunch> &extra = {}, bool installing = false, bool debugWine = false, bool withHook = false);
+    void launchGame(const QString &id, bool prepareOnly, const QString &tool = {}, const std::optional<ExtraLaunch> &extra = {}, bool installing = false, bool debugWine = false, bool withHook = false, const QString &retryFingerprint = {});
     QVBoxLayout *downloads_;
     LanConnection *downloadConnection_ = nullptr;
     DownloadProgress *geProgress_ = nullptr;

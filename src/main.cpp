@@ -69,7 +69,7 @@ int main(int argc, char **argv) {
     bool headless = false;
     for (int i = 1; i < argc; ++i) {
         const auto option = QByteArray(argv[i]).split('=').first();
-        if (option == "--lunahook" || option == "--hook" || option == "--monitor" || option == "--install" || option == "--debug-wine" || option == "--run" || option == "--prepare" || option == "--sync-server-game" || option == "--prefix-tool" || option == "--peer-checked" || option == "--approve-winetricks" || option.startsWith("--extra-") || option == "--list" || option == "--version" || option == "-v" || option == "--help" || option == "-h") headless = true;
+        if (option == "--retry-launch" || option == "--lunahook" || option == "--hook" || option == "--monitor" || option == "--install" || option == "--debug-wine" || option == "--run" || option == "--prepare" || option == "--sync-server-game" || option == "--prefix-tool" || option == "--peer-checked" || option == "--approve-winetricks" || option.startsWith("--extra-") || option == "--list" || option == "--version" || option == "-v" || option == "--help" || option == "-h") headless = true;
     }
     std::unique_ptr<QCoreApplication> app;
     if (headless) app = std::make_unique<QCoreApplication>(argc, argv);
@@ -93,6 +93,7 @@ int main(int argc, char **argv) {
     parser.addOption({"hook", "One-shot text inspector session for --run", "session"});
     parser.addOption({"debug-wine", "Enable Wine loader/exception traces for this --run only"});
     parser.addOption({"approve-winetricks", "Approval fingerprint for the pending recipe components", "fingerprint"});
+    parser.addOption({"retry-launch", "Retry a verified working configuration once with --run", "fingerprint"});
     parser.addOption({"peer-checked", "The window already checked reachable peers before this launch"});
     parser.addOption({"list", "Print installation IDs, names and statuses"});
     parser.addOption({"screenshot", "Render the library window to a PNG and exit (development)", "path"});
@@ -129,6 +130,10 @@ int main(int argc, char **argv) {
                 extra = novelty::ExtraLaunch{parser.value("extra-exe"), parser.value("extra-cwd"), parser.values("extra-arg")};
                 if (parser.isSet("extra-locale")) extra->locale = parser.value("extra-locale");
             }
+            if (parser.isSet("retry-launch") && (!parser.isSet("run") || parser.values("retry-launch").size() != 1 ||
+                parser.value("retry-launch").isEmpty() || parser.isSet("hook") || parser.isSet("prefix-tool") ||
+                parser.isSet("debug-wine") || extra))
+                throw std::runtime_error("--retry-launch requires a fingerprint and an ordinary --run.");
             if (parser.isSet("debug-wine") && (!parser.isSet("run") || parser.isSet("prefix-tool") || extra))
                 throw std::runtime_error("--debug-wine requires an ordinary --run game launch.");
             if (parser.isSet("hook") && (!parser.isSet("run") || !novelty::validHookId(parser.value("hook")) ||
@@ -154,7 +159,7 @@ int main(int argc, char **argv) {
                         std::fprintf(stderr, "Novelty: Paired device has different saves. Playing local progress. Review in Manage → Saves.\n");
                 } catch (const std::exception &) { /* A peer lookup cannot prevent offline Play. */ }
             }
-            return novelty::supervise(lib, parser.value(parser.isSet("install") ? "install" : parser.isSet("prepare") ? "prepare" : "run"), parser.isSet("prepare"), parser.value("prefix-tool"), extra, parser.isSet("install"), parser.isSet("debug-wine"), parser.value("approve-winetricks"), parser.value("hook"));
+            return novelty::supervise(lib, parser.value(parser.isSet("install") ? "install" : parser.isSet("prepare") ? "prepare" : "run"), parser.isSet("prepare"), parser.value("prefix-tool"), extra, parser.isSet("install"), parser.isSet("debug-wine"), parser.value("approve-winetricks"), parser.value("hook"), parser.value("retry-launch"));
         }
         configurePortableSettings();
         QApplication::setDesktopFileName("Novelty");

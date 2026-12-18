@@ -2,6 +2,8 @@
 #include "game_environment_bundle.h"
 #include "core.h"
 #include "setup.h"
+#include "launch_recovery.h"
+#include <QtCore/qelapsedtimer.h>
 #include "recipes.h"
 #include "runtime.h"
 #include "hook_session.h"
@@ -37,6 +39,15 @@ QProcessEnvironment externalToolEnvironment() {
         environment.remove("NOVELTY_ORIGINAL_QT_PLUGIN_PATH");
     }
     return environment;
+}
+QString launchUmu(const Library &lib, const Game &g) {
+    auto umu = g.umuLauncher.isEmpty() ? lib.settings()["umu"].toString() :
+               (g.umuResolved.isEmpty() ? resolveUmuSelector(lib.root(), g.umuLauncher) : g.umuResolved);
+    if (umu == "umu-run" && resolveProgram(umu).isEmpty()) {
+        umu = lib.dataRoot() + "/tools/umu-run";
+        if (resolveProgram(umu).isEmpty()) umu = managedUmuPath(lib.root());
+    }
+    return resolveProgram(umu);
 }
 Command launchCommand(const Library &lib, const Game &g, bool prepare) {
     if (g.uninstalled) fail("Reinstall the game and use Manage → Relink folder before playing.");
@@ -78,13 +89,7 @@ Command launchCommand(const Library &lib, const Game &g, bool prepare) {
         return c;
     }
     if (g.backend != "umu") fail("Unsupported launch backend.");
-    auto umu = g.umuLauncher.isEmpty() ? lib.settings()["umu"].toString() :
-               (g.umuResolved.isEmpty() ? resolveUmuSelector(lib.root(), g.umuLauncher) : g.umuResolved);
-    if (umu == "umu-run" && resolveProgram(umu).isEmpty()) {
-        umu = lib.dataRoot() + "/tools/umu-run";
-        if (resolveProgram(umu).isEmpty()) umu = managedUmuPath(lib.root());
-    }
-    c.program = resolveProgram(umu);
+    c.program = launchUmu(lib, g);
     if (c.program.isEmpty()) fail("umu-run was not found. Install umu-launcher or set its executable in Settings.");
     auto effectiveRunner = g.runner;
     if (effectiveRunner.isEmpty() && !g.runnerSelector.isEmpty())
@@ -206,16 +211,22 @@ QStringList activeExtraPaths(const Library &lib, const Game &g) {
     return {};
 }
 int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &tool, const std::optional<ExtraLaunch> &request,
-              bool installing, bool debugWine, const QString &winetricksApprovalToken, const QString &hookSession) {
+              bool installing, bool debugWine, const QString &winetricksApprovalToken, const QString &hookSession,
+              const QString &retryFingerprint) {
     auto extra = request;
     if (!lib.recoveryIssue(id).isEmpty()) return 2;
     QDir().mkpath(QFileInfo(lib.gamePath(id, "launch.lock")).absolutePath());
     QLockFile lock(lib.gamePath(id, "launch.lock")); lock.setStaleLockTime(0);
     if (!lock.tryLock() || !lib.recoveryIssue(id).isEmpty()) return 2;
-    QJsonObject operation;
+    QJsonObject operation, failure, settings;
     const auto operationPath = lib.gamePath(id, "extra-launch.json");
     try {
         auto g = lib.game(id);
+        const bool normal = !prepareOnly && !installing && !extra && tool.isEmpty() && !debugWine && g.backend != "steam";
+        if (!retryFingerprint.isEmpty()) {
+            if (!normal || !hookSession.isEmpty()) fail("Retry requires an ordinary game launch.");
+            g = checkedWorkingLaunch(lib, g, retryFingerprint);
+        }
         if (g.backend == "umu" && g.runner.isEmpty()) {
             const auto selector = !g.runnerSelector.isEmpty() ? g.runnerSelector : lib.settings()["runner"].toString();
             if (!selector.isEmpty()) {
@@ -241,6 +252,10 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
         if (prepareOnly && !tool.isEmpty()) fail("Choose preparation or a prefix tool, not both.");
         if (extra && (prepareOnly || !tool.isEmpty())) fail("Choose one executable operation at a time.");
         auto cmd = extra ? extraLaunchCommand(lib, g, *extra) : tool.isEmpty() ? launchCommand(lib, g, prepareOnly) : prefixToolCommand(lib, g, tool);
+        if (normal && retryFingerprint.isEmpty()) {
+            try { settings = launchSettings(lib, g); }
+            catch (const std::exception &) { /* Recovery is optional. */ }
+        }
         if (debugWine) cmd.environment.insert("WINEDEBUG", "+seh,+loaddll");
         if (extra) {
             // Publish temporary path references while removal/import/edit mutations are excluded.
@@ -280,6 +295,7 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
             lib.recordStatus(id, "Requested in Steam", "Steam owns the game process. Novelty cannot confirm shortcut startup or exit.");
             return 0;
         }
+        if (!settings.isEmpty()) failure["fingerprint"] = launchFingerprint(settings);
         // Explicit Prepare also repairs an already-completed Proton prefix without deleting it.
         if (g.backend == "umu" && (prepareOnly || !setupComplete(lib, g))) {
             lib.recordStatus(id, "Preparing");
@@ -292,6 +308,7 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
                 return executeTracked(lib, id, winetricksCommand(lib, g, verb), log);
             });
         }
+        failure = {};
         ensureGameMappings(lib, g);
         SaveServerConfig saveServer;
         bool serverMode = false;
@@ -363,11 +380,40 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
             catch (const std::exception &e) { snapshotIssue = QString::fromUtf8(e.what()); log.write(("Save snapshot pending: " + snapshotIssue + "\n").toUtf8()); }
         };
         int result = 0;
-        try { result = executeTracked(lib, id, cmd, log, ordinaryPlay, hookSession); }
+        if (!settings.isEmpty()) failure["fingerprint"] = launchFingerprint(settings);
+        bool forced = false;
+        const auto gameLogStart = log.size();
+        QElapsedTimer elapsed;
+        elapsed.start();
+        try { result = executeTracked(lib, id, cmd, log, ordinaryPlay, hookSession, &forced); }
         catch (...) {
             finishSaves();
             throw;
         }
+        // Backup and server work must not turn a quick exit into a successful session.
+        if (!settings.isEmpty() && !forced && result == 0 && elapsed.elapsed() >= 10000) {
+            try {
+                if (launchSettings(lib, g) == settings &&
+                    (g.backend != "umu" || (runnerVersion(g.runner) == settings["runner_revision"].toString() &&
+                                             launchUmu(lib, g) == cmd.program)))
+                    rememberWorkingLaunch(lib, settings);
+            } catch (const std::exception &error) {
+                log.write("Could not remember working launch: "); log.write(error.what()); log.write("\n");
+            }
+        }
+        if (result != 0 && !settings.isEmpty() && g.backend == "umu") {
+            QFile output(logPath);
+            if (output.open(QIODevice::ReadOnly) && output.seek(gameLogStart)) {
+                const auto verb = missingComponent(QString::fromUtf8(output.read(1024 * 1024)), g.executable);
+                if (!verb.isEmpty() && !g.winetricks.contains(verb)) {
+                    try {
+                        winetricksCommand(lib, g, verb);
+                        failure["component"] = verb;
+                    } catch (const std::exception &) { /* The runner cannot provide this fix. */ }
+                }
+            }
+        }
+        if (!result) failure = {};
         finishSaves();
         ServerSyncResult afterSync{ServerSyncStatus::Unavailable, {}};
         if (serverMode && ordinaryPlay && snapshotIssue.isEmpty()) {
@@ -408,6 +454,10 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
         if (!serverSetupIssue.isEmpty() && ordinaryPlay) {
             lib.recordStatus(id, "Sync pending", serverSetupIssue); return 0;
         }
+        if (!retryFingerprint.isEmpty()) {
+            lib.recordStatus(id, "Ready", "Retry finished. To keep these settings, use Manage → Compatibility → Pin last working setup.");
+            return 0;
+        }
         lib.recordStatus(id, "Ready", extra ? "Executable closed. The game's saved launch settings are unchanged." :
             tool.isEmpty() ? QString() : tool + " closed. Changes made in the tool stay in this game's prefix."); return 0;
     } catch (const std::exception &e) {
@@ -415,7 +465,7 @@ int supervise(Library &lib, const QString &id, bool prepareOnly, const QString &
             operation["state"] = "failed"; operation["message"] = QString::fromUtf8(e.what()); operation["finished_at"] = now();
             writeJson(operationPath, operation);
         }
-        lib.recordStatus(id, "Needs attention", QString::fromUtf8(e.what())); return 1;
+        lib.recordStatus(id, "Needs attention", QString::fromUtf8(e.what()), failure); return 1;
     }
 }
 } // namespace novelty

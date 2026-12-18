@@ -21,9 +21,17 @@ Click the library name beside **Novelty** or press **Ctrl+L**. **Add library** o
 
 **All libraries** searches local titles across connected libraries. Choose **Show in library** or **Play** to switch to the owning library. Novelty remembers the last active folder. Settings, Stats, LAN pairing, discovery and sync operate on the active library. Register separate libraries with separate folders. Moving a library preserves its identity, so two copies of the same library cannot be registered as independent peers.
 
-## Moving between devices
+## Play and recovery
 
-Use **All**, **Installed**, **LAN**, **Needs setup** or **Uninstalled** with the search box. Sort by title, last played, foreground playtime or developer.
+Use **All**, **Installed**, **LAN**, **Needs setup** or **Uninstalled** with the search box. Sort by title, last played, foreground playtime or developer. **Needs setup** lists games that need a decision, such as choosing an executable or reconnecting a folder. **Setup on Play** means Novelty can prepare the runtime when you press Play. Missing metadata, offline peers and save discovery before the first save are normal.
+
+After a game runs for at least ten seconds and exits successfully, Novelty remembers its launch settings in the installation’s `last-working.json`. This includes the executable, working directory, arguments, locale, game environment overrides and, for Windows games, the resolved Proton build and umu launcher. Preparation, installers, tools, debug runs, Steam requests and forced exits do not replace the record.
+
+If a changed setup fails, choose **Retry last working setup** for one launch. **Manage → Compatibility → Pin last working setup** makes that configuration the game’s default. Cleanup keeps the referenced managed Proton build. External tools must still be installed. Retry uses your current prefix and saves, including any changes a newer runtime already made.
+
+The game panel offers targeted fixes when Novelty can identify a problem. For example, a fatal Wine loader error for `quartz.dll` or `qasf.dll` can open **Compatibility** with the matching Winetricks request filled in. Review and save the request, then approve installation on Play. You can inspect the log in **Manage → Diagnostics**.
+
+## Moving between devices
 
 Paired devices exchange finished and interrupted play sessions for matching games while both libraries are open. Replay uses the original device’s dates. LAN installs follow their source’s title, VNDB details and preview cover. Editing these locally pauses updates. For an existing linked game, choose **Sync title, VNDB and cover…** to select a source or keep local details.
 
@@ -78,6 +86,10 @@ Minimal example:
 
 - `settings.winetricks` is restricted to a reviewed allowlist (`cjkfonts`, `corefonts`, `quartz`, `wmp11`, `qasf`) and requires explicit approval before modifying a prefix.
 - `settings.environment` is restricted to reviewed game/runtime variables (`DXVK_*`, `VKD3D_*`, `LC_*`, `TZ`, `LANG`, `NOVELTY_APP_*`, and reviewed Wine/Proton options).
+
+## Roadmap
+
+A centralized community recipe catalog is planned once the launcher and its contributor community are established. Match builds using executable fingerprints and engine signatures alongside VNDB IDs. Distinguish editions, patches, fan builds and recreations. Show the proposed changes for approval and preserve local overrides. Local recipe files remain usable offline.
 
 ## Self-Hosted Save Server
 

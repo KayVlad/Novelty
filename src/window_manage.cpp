@@ -1,5 +1,6 @@
 #include "game_environment.h"
 #include "window_internal.h"
+#include "launch_recovery.h"
 #include "save_server_state.h"
 #include <QtCore/qlocale.h>
 #include <QtCore/qregularexpression.h>
@@ -56,11 +57,6 @@ QLabel *manageHeading(const QString &text, QWidget *parent) {
     auto *label = new QLabel(text.toUpper(), parent);
     label->setProperty("sectionHeading", true);
     return label;
-}
-QString overviewStatusText(const QString &status) {
-    if (QStringList{"umu missing", "Choose runner", "Runner unavailable", "Runner changed"}.contains(status))
-        return "Needs setup";
-    return status;
 }
 QJsonArray mappingArray(const QList<SaveMapping> &mappings) {
     QJsonArray values;
@@ -130,6 +126,23 @@ public:
         wireValidationAndPolling();
     }
 
+    void showSection(const QString &tab, const QString &component) {
+        for (int i = 0; i < tabs_->count(); ++i)
+            if (tabs_->tabText(i) == tab) tabs_->setCurrentIndex(i);
+        if (!component.isEmpty()) {
+            auto verbs = g_.winetricks;
+            verbs.append(component);
+            requestedWinetricks_->setText(verbs.join(", "));
+            requestedWinetricks_->setFocus();
+            componentNotice_ = "Review " + component + ". Save to request it, then choose Play to approve installation.";
+            updateEditing();
+        } else if (tab == "Compatibility") runner_->setFocus();
+        else if (tab == "Setup" && !QFileInfo(g_.workingDirectory).isDir()) {
+            findChild<QToolButton *>("setupOptions")->setChecked(true);
+            cwd_->setFocus();
+        }
+    }
+
 private:
     Library &lib() const { return *window_.library_; }
 
@@ -183,7 +196,7 @@ private:
         identity->addLayout(identityDetails, 1);
         heroCardBody->addLayout(identity);
 
-        overviewStatus_ = manageDetail(overviewForm_, "Status", overviewStatusText(lib().status(g_)));
+        overviewStatus_ = manageDetail(overviewForm_, "Status", lib().status(g_));
         overviewStatus_->setObjectName("manageStatus");
         overviewRecipe_ = manageDetail(overviewForm_, "Recipe", recipeName_);
         overviewExecutable_ = manageDetail(overviewForm_, "Executable", QFileInfo(g_.executable).fileName());
@@ -557,7 +570,7 @@ private:
         connect(applyMatchedRecipe_, &QPushButton::clicked, this, [this] { applySelectedRecipe(); });
 
         setupForm_->addRow("Executable", pathField(exe_, this, false, "Select game executable"));
-        if (g_.executable.isEmpty()) {
+        if (!QFileInfo(g_.executable).isFile()) {
             auto *choose = new QPushButton("Choose executable…", this);
             choose->setObjectName("chooseGameExecutable");
             setupForm_->addRow("", manageActions(setupTab, {choose}));
@@ -1203,6 +1216,36 @@ private:
         return row;
     }
 
+    void pinWorkingLaunch(const QString &fingerprint) {
+        try {
+            if (hasPending()) {
+                QMessageBox::information(this, "Unsaved changes", "Save or discard your edits before pinning a configuration.");
+                return;
+            }
+            const auto saved = checkedWorkingLaunch(lib(), lib().game(g_.id), fingerprint);
+            QMessageBox confirm(QMessageBox::Question, "Pin last working setup?",
+                "Use the last working launch settings every time you play " + g_.name + "?",
+                QMessageBox::Cancel, this);
+            confirm.setObjectName("pinWorkingConfirmation");
+            confirm.setTextFormat(Qt::PlainText);
+            confirm.setInformativeText("This replaces the launch settings for this game only. Your existing saves, playtime and prefix stay in place.");
+            confirm.setDetailedText(QString::fromUtf8(QJsonDocument(launchSettings(lib(), saved)).toJson()));
+            auto pin = confirm.addButton("Pin setup", QMessageBox::AcceptRole);
+            confirm.setDefaultButton(QMessageBox::Cancel);
+            confirm.exec();
+            if (confirm.clickedButton() != pin) return;
+            const auto current = lib().game(g_.id);
+            if (launchSettings(lib(), current) != launchSettings(lib(), g_) || current.runnerSelector != g_.runnerSelector ||
+                current.umuLauncher != g_.umuLauncher)
+                throw std::runtime_error("Launch settings changed. Reopen Manage before pinning.");
+            lib().save(checkedWorkingLaunch(lib(), current, fingerprint));
+            accept();
+            window_.message("Last working launch settings pinned for " + g_.name + ".");
+        } catch (const std::exception &error) {
+            QMessageBox::warning(this, "Could not pin setup", QString::fromUtf8(error.what()));
+        }
+    }
+
     QWidget *buildCompatibilityTab() {
         auto *compatTab = new QWidget(this);
         auto *compatOuter = new QVBoxLayout(compatTab);
@@ -1250,6 +1293,22 @@ private:
         prepare_->setToolTip("Set up or repair the game's Windows environment without launching it. Play normally handles setup automatically. Uses saved settings and keeps saves.");
         connect(prepare_, &QPushButton::clicked, this, [this] { if (!ensureSaved()) return; reject(); window_.launch(true); });
         compatibilityForm_->addRow("", manageActions(compatTab, {prepare_}));
+
+        if (const auto saved = lastWorkingLaunch(lib(), g_)) {
+            const auto &game = saved->game;
+            auto summary = QFileInfo(game.executable).fileName();
+            if (game.backend == "umu") summary += " · " + QFileInfo(game.runner).fileName();
+            auto label = manageDetail(compatibilityForm_, "Last working setup", summary);
+            label->setToolTip(game.executable + "\n" + game.runner);
+            if (game.json() != g_.json()) {
+                auto pin = new QPushButton("Pin last working setup…", this);
+                pin->setObjectName("pinWorkingLaunch");
+                connect(pin, &QPushButton::clicked, this, [this, fingerprint = saved->fingerprint] {
+                    pinWorkingLaunch(fingerprint);
+                });
+                compatibilityForm_->addRow("", manageActions(compatTab, {pin}));
+            }
+        }
 
         connect(runner_, &QComboBox::currentTextChanged, this, [this] { markCustom("runner"); });
         connect(locale_, &QComboBox::currentTextChanged, this, [this] { markCustom("locale"); });
@@ -1823,10 +1882,10 @@ private:
         const auto recovery = lib().recoveryIssue(g_.id);
         const bool editable = !active && recovery.isEmpty();
         const auto state = lib().status(lib().game(g_.id));
-        overviewStatus_->setText(overviewStatusText(state));
+        overviewStatus_->setText(state);
         editingStatus_->setText(active ? (state == "Running" ? "Game running · inspection only" : "Operation in progress · inspection only") :
-            recovery.isEmpty() ? QString() : "Recovery required · " + recovery);
-        editingStatus_->setVisible(!editable);
+            recovery.isEmpty() ? componentNotice_ : "Recovery required · " + recovery);
+        editingStatus_->setVisible(!editable || !componentNotice_.isEmpty());
         tabs_->widget(1)->setEnabled(editable);
         tabs_->widget(3)->setEnabled(editable);
         tabs_->widget(4)->setEnabled(editable);
@@ -1925,6 +1984,7 @@ private:
     QByteArray savedFormState_;
 
     QTabWidget *tabs_ = nullptr;
+    QString componentNotice_;
     QLabel *editingStatus_ = nullptr;
     QLabel *removalNote_ = nullptr;
     QPushButton *remove_ = nullptr;
@@ -1996,7 +2056,8 @@ private:
     qint64 lastLogSize_ = -1, lastLogMtime_ = -1, lastOpMtime_ = -1;
 };
 
-void Window::manage() {
+void Window::manage() { manageTab({}); }
+void Window::manageTab(const QString &tab, const QString &component) {
     auto g = selected();
     if (!library_ || g.id.isEmpty() || g.id == model_->preparingGame ||
         g.id == model_->peerDownload || model_->remoteGames.contains(g.id)) return;
@@ -2004,6 +2065,7 @@ void Window::manage() {
     try { librarySettings = library_->settings(); }
     catch (const std::exception &error) { message(QString::fromUtf8(error.what())); return; }
     ManageDialog dialog(*this, std::move(g), std::move(librarySettings));
+    dialog.showSection(tab, component);
     dialog.exec();
     refresh();
 }

@@ -1,4 +1,5 @@
 #include "runner_manager.h"
+#include "launch_recovery.h"
 #include "recipes.h"
 #include "app_settings.h"
 #include <QtCore/qdir.h>
@@ -57,6 +58,8 @@ QString issue(const Library &lib, const QString &version, bool checkBusy) {
         if (game.runner == path || game.runnerSelector == version ||
             (!game.runnerSelector.isEmpty() && resolveRunnerSelector(lib.root(), game.runnerSelector) == path))
             return "This build is selected by game " + game.name + ".";
+        if (lastWorkingRunner(lib, game) == path)
+            return "This build is the last working Proton for " + game.name + ".";
     }
     for (const auto &recipe : loadRecipes(lib.root())) {
         const auto selector = recipe.settings["runner"].toString();

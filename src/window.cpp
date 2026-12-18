@@ -7,6 +7,7 @@
 #include "library_setup.h"
 #include "library_picker.h"
 #include "window_internal.h"
+#include "launch_recovery.h"
 #include <QtGui/qpainter.h>
 #include <QtGui/qshortcut.h>
 #include <QtWidgets/qscrollbar.h>
@@ -36,9 +37,7 @@ protected:
         switch (filter) {
         case 1: return !remote && !game.uninstalled && !game.installPending && QFileInfo(game.folder).isDir();
         case 2: return remote;
-        case 3: return !remote && !game.uninstalled && (model->setupPending.value(row) ||
-            game.installPending || game.executable.isEmpty() || model->states.value(row) == "Unavailable" ||
-            model->states.value(row) == "Folder changed" || model->states.value(row) == "Recovery required");
+        case 3: return !remote && !game.uninstalled && model->setupPending.value(row);
         case 4: return game.uninstalled;
         default: return true;
         }
@@ -58,29 +57,79 @@ protected:
         return left.name.compare(right.name, Qt::CaseInsensitive) < 0;
     }
 };
-struct SetupHint { bool pending = false; QString message; };
+enum class Fix { Diagnostics, Reinstall, Executable, Setup, Compatibility, Advanced, Saves, Settings, Relink, Retry, Component };
+struct SetupHint {
+    QString message, button;
+    Fix action = Fix::Diagnostics;
+    QString value = {};
+    bool pending() const { return !message.isEmpty(); }
+};
 QString statusPillStyle(const QColor &accent) {
     return QString("QLabel#gameStatus { background: rgba(%1,%2,%3,28); border: 1px solid rgba(%1,%2,%3,92); "
                    "border-radius: 11px; padding: 3px 10px; color: %4; font-size: 12px; font-weight: 600; }")
         .arg(accent.red()).arg(accent.green()).arg(accent.blue()).arg(accent.name());
 }
 SetupHint setupHint(const Library &lib, const Game &game, const QString &status) {
-    if (game.uninstalled) return {};
-    // Active and failure states should retain their more urgent status colour.
-    if (QStringList{"Unavailable", "Folder changed", "Path needs rename", "Recovery required",
-                    "Needs attention", "Save needs attention", "Sync pending", "Save conflict",
-                    "Interrupted", "Starting", "Preparing", "Configuring", "Running"}.contains(status)) return {};
-    QStringList messages;
-    if (game.executable.isEmpty())
-        messages.append(game.installPending ? "Choose a game executable after installation finishes." :
-                        "No executable selected yet. Choose one on Play or in Manage → Setup.");
-    try {
-        if (loadSaveConfig(lib, game.id).mappings.isEmpty())
-            messages.append("No save folder found yet. Novelty checks again after you play.");
-    } catch (const std::exception &) {
-        messages.append("Save settings need review in Manage → Saves.");
+    if (game.uninstalled || QStringList{"Starting", "Preparing", "Configuring", "Running"}.contains(status)) return {};
+    if (status == "Recovery required") return {"Review recovery details before playing.", "View diagnostics", Fix::Diagnostics};
+    if (status == "Folder changed" || (status == "Unavailable" && !QFileInfo(game.folder).isDir()))
+        return {"Reconnect the original game folder or relink it.", "Relink game folder…", Fix::Relink};
+    if (status == "Path needs rename") return {launchPathIssue(game), "Review setup", Fix::Setup};
+    if (game.installPending || status == "Installation pending")
+        return {"Finish installing this game before playing.", "Review setup", Fix::Setup};
+    const bool missing = game.backend != "steam" && !QFileInfo(game.executable).isFile();
+    const bool runner = status == "Runner unavailable" || status == "Runner changed";
+    if (missing || runner || status == "Working folder unavailable" || status == "umu missing" ||
+        status == "Needs attention" || status == "Executable not runnable") {
+        try {
+            const auto failure = readJson(lib.gamePath(game.id, "status.json"))["launch_failure"].toObject();
+            const auto current = launchFingerprint(launchSettings(lib, game));
+            const bool failed = status == "Needs attention" && failure["fingerprint"] == current;
+            if (failed || status != "Needs attention") {
+                if (const auto saved = lastWorkingLaunch(lib, game); saved && saved->fingerprint != current) {
+                    const auto runtime = saved->game.backend == "umu" ? QFileInfo(saved->game.runner).fileName() :
+                        QFileInfo(saved->game.executable).fileName();
+                    return {"Last worked with " + runtime + ". Retry once without changing your settings.",
+                            "Retry last working setup", Fix::Retry, saved->fingerprint};
+                }
+                const auto verb = failure["component"].toString();
+                if (failed && (verb == "quartz" || verb == "qasf")) {
+                    auto check = game;
+                    check.winetricks = {verb};
+                    if (pendingWinetricks(lib, check).contains(verb))
+                        return {"Wine couldn’t load " + verb + ".dll. Review the component before installing it.",
+                                "Review " + verb + "…", Fix::Component, verb};
+                }
+            }
+        } catch (const std::exception &) { /* Keep the original issue and diagnostics available. */ }
     }
-    return {!messages.isEmpty(), messages.join(" ")};
+    if (missing)
+        return {game.executable.isEmpty() ? QString("No executable selected yet.") :
+                QFileInfo(game.executable).fileName() + " is missing.", "Choose executable…", Fix::Executable};
+    if (status == "Executable not runnable" || status == "Working folder unavailable")
+        return {"Check the executable and working directory.", "Review setup", Fix::Setup};
+    if (status == "Runner unavailable" && !game.runner.isEmpty() && !QFileInfo::exists(game.runner)) {
+        const auto version = QFileInfo(game.runner).fileName();
+        if (game.runner == lib.dataRoot() + "/runners/" + version && resolveRunnerSelector(lib.root(), version).isEmpty()) {
+            try {
+                for (const auto &release : cachedGeCatalog(lib.root()))
+                    if (release.version == version)
+                        return {version + " is missing from this library.", "Reinstall " + version, Fix::Reinstall, version};
+            } catch (const std::exception &) { /* Still offer an installed runner if the catalog is unavailable. */ }
+        }
+    }
+    if (runner || status == "Choose runner")
+        return {status == "Runner changed" ? "The selected Proton build changed. Review it before playing." :
+                status == "Choose runner" ? "Choose which installed Proton to use." : "The selected Proton build is missing or unverified.",
+                "Choose Proton…", Fix::Compatibility};
+    if (status == "umu missing")
+        return {"The selected umu launcher is unavailable.", "Review launcher…", game.umuLauncher.isEmpty() ? Fix::Settings : Fix::Advanced};
+    if (status == "Settings invalid") return {"Check the library settings.", "Open settings", Fix::Settings};
+    if (status == "Needs Steam shortcut") return {"Enter the Steam shortcut ID.", "Review shortcut", Fix::Advanced};
+    if (status == "Save conflict") return {"Choose which saves to keep.", "Review saves", Fix::Saves};
+    try { loadSaveConfig(lib, game.id); }
+    catch (const std::exception &) { return {"Save settings need review.", "Review saves", Fix::Saves}; }
+    return {};
 }
 }
 QVariant GameModel::data(const QModelIndex &i, int role) const {
@@ -127,7 +176,7 @@ void GameModel::load(const Library &lib, const QList<PeerGame> &peers) {
             for (const auto &link : config.peerLinks) linked.insert(link.fingerprint + ':' + link.profileGameId);
         } catch (const std::exception &) { /* The local status already indicates settings recovery. */ }
         const auto state = lib.status(g);
-        states.append(state); setupPending.append(setupHint(lib, g, state).pending);
+        states.append(state); setupPending.append(setupHint(lib, g, state).pending());
         const bool available = !lib.busy(g.id);
         manageable.append(true);
         launchable.append(available && !g.uninstalled && !g.installPending && !QFileInfo::exists(g.folder + "/.novelty-transfer.json") && QFileInfo(g.folder).isDir() &&
@@ -178,7 +227,7 @@ bool GameModel::updateState(const Library &lib, const QString &id) {
     if (launchable.size() != games.size() || manageable.size() != games.size()) return false;
     for (int row = 0; row < games.size(); ++row) if (games[row].id == id) {
         const auto state = lib.status(games[row]);
-        const bool pendingSetup = setupHint(lib, games[row], state).pending;
+        const bool pendingSetup = setupHint(lib, games[row], state).pending();
         const bool canManage = true;
         const bool canLaunch = !lib.busy(id) && !games[row].uninstalled && !games[row].installPending && !QFileInfo::exists(games[row].folder + "/.novelty-transfer.json") && QFileInfo(games[row].folder).isDir() &&
                                (games[row].executable.isEmpty() || QFileInfo(games[row].executable).isFile());
@@ -453,6 +502,47 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     status_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     info->addWidget(status_, 0, Qt::AlignLeft);
 
+    setupState_ = new QLabel(content); setupState_->setObjectName("gameSetupStatus");
+    setupState_->setWordWrap(true); setupState_->setTextFormat(Qt::PlainText); setupState_->hide(); info->addWidget(setupState_);
+    launchFix_ = new QPushButton(content);
+    launchFix_->setObjectName("launchFix");
+    launchFix_->hide();
+    info->addWidget(launchFix_);
+    auto logButton = new QPushButton("View launch log", content);
+    logButton->setObjectName("viewLaunchLog");
+    logButton->hide();
+    info->addWidget(logButton);
+    connect(logButton, &QPushButton::clicked, this, [this] { manageTab("Diagnostics"); });
+    connect(launchFix_, &QPushButton::clicked, this, [this] {
+        try {
+            if (!library_ || !rootAvailable() || !model_->actionsAllowed) return;
+            const auto g = library_->game(selected().id);
+            if (library_->supervisorActive(g.id)) return;
+            const auto hint = setupHint(*library_, g, library_->status(g));
+            if (hint.button != launchFix_->text() || hint.value != launchFix_->property("value").toString()) {
+                refresh(); return;
+            }
+            switch (hint.action) {
+            case Fix::Reinstall:
+                if (geUpdates_ && !geUpdates_->checking() && geUpdates_->installingVersion().isEmpty()) {
+                    geUpdates_->install(hint.value);
+                    message(geUpdates_->status());
+                } else message("Another Proton operation is in progress. Try again when it finishes.");
+                break;
+            case Fix::Retry: launchGame(g.id, false, {}, {}, false, false, false, hint.value); break;
+            case Fix::Executable: chooseExecutable(g.id); break;
+            case Fix::Setup: manageTab("Setup"); break;
+            case Fix::Compatibility: manageTab("Compatibility"); break;
+            case Fix::Advanced: manageTab("Advanced"); break;
+            case Fix::Settings: settings(); break;
+            case Fix::Saves: manageTab("Saves"); break;
+            case Fix::Relink: relinkGame(); break;
+            case Fix::Component: manageTab("Compatibility", hint.value); break;
+            case Fix::Diagnostics: manageTab("Diagnostics"); break;
+            }
+        } catch (const std::exception &error) { message(QString::fromUtf8(error.what())); }
+    });
+
     cover_ = new Cover(content); info->addWidget(cover_);
 
     detailActionBar_ = new QWidget(panel); detailActionBar_->setObjectName("detailActionBar");
@@ -518,8 +608,6 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     info->addWidget(metaCard);
 
     detail_ = new QLabel(content); detail_->setObjectName("gameDetailNote"); detail_->setWordWrap(true); detail_->setTextFormat(Qt::PlainText); detail_->setProperty("muted", true); info->addWidget(detail_);
-    setupState_ = new QLabel(content); setupState_->setObjectName("gameSetupStatus");
-    setupState_->setWordWrap(true); setupState_->setTextFormat(Qt::PlainText); setupState_->hide(); info->addWidget(setupState_);
     syncState_ = new QLabel(content); syncState_->setObjectName("gameSyncStatus");
     syncState_->setWordWrap(true); syncState_->setTextFormat(Qt::PlainText); syncState_->hide(); info->addWidget(syncState_);
 
@@ -1022,6 +1110,7 @@ void Window::openRoot(const QString &root, bool allowCreation, const QString &in
         } else if (geProgress_) {
             delete geProgress_; geProgress_ = nullptr;
             message(geUpdates_->status());
+            refresh();
         }
     };
     QTimer::singleShot(0, geUpdates_.get(), [updates = geUpdates_.get()] { updates->checkAtStartup(); });
@@ -1202,6 +1291,9 @@ void Window::selectGame() {
     listPlay_->setIcon(uiIcon(g.uninstalled ? "folder" : "play"));
     listPlay_->setEnabled(g.uninstalled ? canManage : canLaunch); listManage_->setEnabled(canManage);
 
+    launchFix_->hide();
+    auto logButton = findChild<QPushButton *>("viewLaunchLog");
+    logButton->hide();
     detailActionBar_->setVisible(valid);
     const auto primary = remote ? listInstall_ : listPlay_;
     const bool playing = valid && pendingLaunch_ == g.id && index.data(StatusRole).toString() == "Running";
@@ -1258,8 +1350,13 @@ void Window::selectGame() {
         originalTitle_->setVisible(!originalTitle_->text().isEmpty() && originalTitle_->text() != g.name);
         const auto setup = accessible ? setupHint(*library_, g, state) : SetupHint{};
         status_->setText("●  " + state);
-        status_->setStyleSheet(statusPillStyle(statusColor(state, setup.pending)));
-        setupState_->setText(setup.message); setupState_->setVisible(setup.pending);
+        status_->setStyleSheet(statusPillStyle(statusColor(state, setup.pending())));
+        setupState_->setText(setup.message); setupState_->setVisible(setup.pending());
+        launchFix_->setText(setup.button);
+        launchFix_->setProperty("value", setup.value);
+        launchFix_->setVisible(!setup.button.isEmpty());
+        launchFix_->setEnabled(model_->actionsAllowed && g.id != model_->preparingGame && g.id != model_->peerDownload);
+        logButton->setVisible(state == "Needs attention");
         syncState_->clear();
         if (accessible && QFileInfo::exists(library_->gamePath(g.id, "save-transfer-undo.json"))) {
             try {
@@ -1268,11 +1365,9 @@ void Window::selectGame() {
             } catch (const std::exception &) { /* The status gives the settings issue. */ }
         }
         syncState_->setVisible(!syncState_->text().isEmpty());
-        detail_->setText(!accessible ? "Reconnect your Games folder and press Rescan." : launchPathIssue(g));
+        detail_->setText(!accessible ? "Reconnect your Games folder and press Rescan." : QString());
         if (accessible && state == "Uninstalled")
             detail_->setText("Playtime and backups kept. Relink a reinstalled folder, then restore a snapshot in Manage → Saves.");
-        if (accessible && state == "Needs setup")
-            detail_->setText("Play will verify setup in the existing prefix before starting the game. You can also use Setup Prefix in Manage → Compatibility.");
         if (accessible && state == "Recovery required") detail_->setText(library_->recoveryIssue(g.id));
         if (accessible && (state == "Save needs attention" || state == "Needs attention" ||
                            state == "Sync pending" || state == "Save conflict")) {
@@ -1507,7 +1602,7 @@ bool Window::chooseExecutable(const QString &id) {
     if (!library_ || id.isEmpty()) return false;
     try {
         const auto g = library_->game(id);
-        if (!g.executable.isEmpty() || library_->busy(id)) return false;
+        if (QFileInfo(g.executable).isFile() || library_->busy(id)) return false;
         const auto candidates = inspect(g.folder, library_->root()).executables;
         QDialog dialog(this); dialog.setObjectName("selectExecutableDialog");
         dialog.setWindowTitle("Choose game executable — " + g.name); dialog.resize(620, 400);

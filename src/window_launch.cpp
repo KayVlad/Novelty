@@ -1,6 +1,7 @@
 #include "hook_inspector.h"
 #include "hook_session.h"
 #include "window_internal.h"
+#include "launch_recovery.h"
 
 namespace novelty {
 void Window::runExecutable(QDialog *manageDialog) {
@@ -194,11 +195,12 @@ void Window::launch(bool prepareOnly, const QString &tool, const std::optional<E
     }
     launchGame(id, prepareOnly, tool, extra, installing, debugWine);
 }
-void Window::launchGame(const QString &id, bool prepareOnly, const QString &tool, const std::optional<ExtraLaunch> &extra, bool installing, bool debugWine, bool withHook) {
+void Window::launchGame(const QString &id, bool prepareOnly, const QString &tool, const std::optional<ExtraLaunch> &extra, bool installing, bool debugWine, bool withHook, const QString &retryFingerprint) {
     if (!library_ || id.isEmpty() || !pendingLaunch_.isEmpty() || importing_ || id == model_->preparingGame || id == model_->peerDownload) return;
     try {
         if (!rootAvailable()) throw std::runtime_error("Games library unavailable. Reconnect it and press Rescan.");
         auto g = library_->game(id);
+        if (!retryFingerprint.isEmpty()) g = checkedWorkingLaunch(*library_, g, retryFingerprint);
         if (withHook && !hookGameEligible(g)) throw std::runtime_error("Choose a locally installed Windows game.");
         if (!library_->recoveryIssue(g.id).isEmpty()) throw std::runtime_error(library_->recoveryIssue(g.id).toStdString());
         if (library_->busy(g.id)) throw std::runtime_error("This game is already running or preparing.");
@@ -208,7 +210,7 @@ void Window::launchGame(const QString &id, bool prepareOnly, const QString &tool
             if (!chooseExecutable(g.id)) return;
             g = library_->game(g.id);
         }
-        if (!prepareLaunchRuntime(g, [=, this] { launchGame(id, prepareOnly, tool, extra, installing, debugWine, withHook); })) return;
+        if (retryFingerprint.isEmpty() && !prepareLaunchRuntime(g, [=, this] { launchGame(id, prepareOnly, tool, extra, installing, debugWine, withHook); })) return;
         if (!installing && !prepareOnly && tool.isEmpty() && !extra) {
             QStringList differences;
             QList<TrustedPeer> peers;
@@ -250,6 +252,7 @@ void Window::launchGame(const QString &id, bool prepareOnly, const QString &tool
         QStringList arguments{"--root", library_->root(), installing ? "--install" : prepareOnly ? "--prepare" : "--run", g.id};
         if (!installing && !prepareOnly && tool.isEmpty() && !extra) arguments.append("--peer-checked");
         if (!tool.isEmpty()) arguments.append({"--prefix-tool", tool});
+        if (!retryFingerprint.isEmpty()) arguments.append("--retry-launch=" + retryFingerprint);
         if (debugWine) arguments.append("--debug-wine");
         if (!approvedWinetricks.isEmpty()) arguments.append("--approve-winetricks=" + approvedWinetricks);
         if (extra) {

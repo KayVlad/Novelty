@@ -168,12 +168,12 @@ int main(int argc, char **argv) {
         auto grid = window.findChild<QListView *>("gameGrid");
         require(grid && grid->currentIndex().data(LaunchableRole).toBool(), "Chosen game did not reach Play");
         auto setupStatus = window.findChild<QLabel *>("gameSetupStatus");
-        require(setupStatus && setupStatus->isVisible() &&
-                setupStatus->text().contains("No save folder found yet") &&
-                !setupStatus->text().contains("No executable selected yet") &&
-                grid->currentIndex().data(SetupPendingRole).toBool() &&
-                grid->currentIndex().siblingAtColumn(2).data(Qt::ForegroundRole).value<QColor>() == QColor("#8dcfff"),
-                "Missing save folder did not show the light blue setup status and explanation");
+        require(setupStatus && !setupStatus->isVisible() && !grid->currentIndex().data(SetupPendingRole).toBool(),
+                "Automatic save discovery before first Play must not require setup");
+        auto setupFilter = window.findChild<QPushButton *>("libraryFilter3");
+        setupFilter->click();
+        require(grid->model()->rowCount() == 0, "A playable game appeared under Needs setup");
+        window.findChild<QPushButton *>("libraryFilter0")->click();
         const auto id = games.first().id;
         addFolder(window, missing, {}, true);
         games = library.games();
@@ -182,10 +182,10 @@ int main(int argc, char **argv) {
         for (const auto &game : games) if (game.name == "No executable") pending = game;
         require(!pending.id.isEmpty() && pending.executable.isEmpty(), "No-candidate game was not left pending");
         require(setupStatus->isVisible() && setupStatus->text().contains("No executable selected yet") &&
-                setupStatus->text().contains("No save folder found yet") &&
+                !setupStatus->text().contains("save folder") &&
                 grid->currentIndex().data(SetupPendingRole).toBool() &&
                 grid->currentIndex().siblingAtColumn(2).data(Qt::ForegroundRole).value<QColor>() == QColor("#8dcfff"),
-                "Missing executable and save folder did not explain both setup steps");
+                "Only the missing executable should need setup");
         touch(pending.folder + "/Manual.EXE");
         require(grid->currentIndex().data(LaunchableRole).toBool(), "Missing executable did not allow first Play selection");
         bool firstPlayPicker = false;

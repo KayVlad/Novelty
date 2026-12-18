@@ -1647,7 +1647,7 @@ exit 0
     // A legacy registry/snapshot without successful completion must be verified in place.
     touch(prefix + "/system.reg"); touch(prefix + "/save.dat", "keep my save");
     writeJson(recipePath, {{"schema", 1}, {"preset", "generic-proton-v1"}});
-    require(lib.status(g) == "Needs setup", "legacy prefix is not assumed ready");
+    require(lib.status(g) == "Setup on Play", "legacy prefix is not assumed ready");
     require(supervise(lib, id, false) == 0 && attempts() == 1, "legacy prefix gets preparation before launch");
     require(setupComplete(lib, g) && lib.status(g) == "Ready", "explicit setup completion is ready"); savesKept();
     auto recipe = readJson(recipePath);
@@ -1706,9 +1706,9 @@ exit 0
     state = readJson(statePath); state["attempt"] = "different-attempt"; writeJson(statePath, state);
     require(!setupComplete(lib, g) && supervise(lib, id, false) == 0, "mismatched completion records require setup");
     touch(statePath, "broken JSON");
-    require(lib.status(g) == "Needs setup" && supervise(lib, id, false) == 0, "corrupt completion receipt can be repaired");
+    require(lib.status(g) == "Setup on Play" && supervise(lib, id, false) == 0, "corrupt completion receipt can be repaired");
     touch(runner + "/version", "two"); lib.save(g); g = lib.game(id);
-    require(lib.status(g) == "Needs setup", "accepted runner change invalidates preparation");
+    require(lib.status(g) == "Setup on Play", "accepted runner change invalidates preparation");
     require(supervise(lib, id, false) == 0 && readJson(recipePath)["inputs"].toObject()["runner_version"] == "two", "runner change prepares and records new version");
     g.locale = "ja_JP.UTF-8"; lib.save(g);
     require(!setupComplete(lib, g) && supervise(lib, id, false) == 0, "locale change receives setup verification");
