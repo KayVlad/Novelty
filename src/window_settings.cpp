@@ -2,6 +2,7 @@
 #include "hygiene.h"
 #include "window_internal.h"
 #include "library_setup.h"
+#include "library_picker.h"
 #include <QtCore/qlocale.h>
 #include <QtGui/qfontdatabase.h>
 
@@ -634,6 +635,7 @@ void Window::settings() {
         const SettingsFlagGuard guard(changingRoot);
         const auto path = setupLibraryPath(folderField->text());
         if (path == selectedRoot) return true;
+        libraryPicker_->validateRoot(path);
         if (hookRunning_ || !hookRequest_.isEmpty() || (library_ && hookSessionInUse()))
             throw std::runtime_error("Finish the active hook session before switching Games folders.");
         if (runtimeJob_ || umuJob_ || !model_->peerDownload.isEmpty() || geProgress_)

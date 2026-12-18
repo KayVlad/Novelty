@@ -67,8 +67,10 @@ public:
 class HookInspector;
 class ManageDialog;
 class SynopsisView;
+class LibraryPicker;
 class Window : public QMainWindow {
     friend class ManageDialog;
+    friend class LibraryPicker;
 public:
     explicit Window(const QString &root = {}, const QString &launcherExecutable = {},
                     QUrl metadataApiBase = QUrl("https://api.vndb.org/kana/"));
@@ -136,6 +138,7 @@ private:
     GameModel *model_;
     QSortFilterProxyModel *proxy_;
     QButtonGroup *filterGroup_;
+    LibraryPicker *libraryPicker_;
     QTableView *table_;
     GameGrid *grid_;
     QStackedWidget *views_;

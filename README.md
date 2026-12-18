@@ -15,6 +15,12 @@ Novelty aims to be as simple as you want and as complex as you need: opinionated
 - **Playtime tracking:** Detached process-lifetime tracking (**Opened time**) plus active, non-minimized window tracking (**Playtime**) on KDE Plasma 6 / KWin, stored locally in SQLite with 30-day bar/cumulative charts and a 365-day activity heatmap.
 - **Saves, LAN & self-hosted server:** Verified local save snapshots with guarded restore, six-digit-code LAN device pairing, staged P2P game installation (reproducing prefix, recipe, and runner) and save transfer with Undo, plus an optional self-hosted save sync server (`novelty-save-server`).
 
+## Multiple libraries
+
+Click the library name beside **Novelty** or press **Ctrl+L**. **Add library** opens an existing Games folder or creates a new one. Use **Manage libraries** to rename a shortcut or forget an inactive library. Neither action changes the folder on disk. Disconnected drives remain listed. Reopen the menu after reconnecting one.
+
+**All libraries** searches local titles across connected libraries. Choose **Show in library** or **Play** to switch to the owning library. Novelty remembers the last active folder. Settings, Stats, LAN pairing, discovery and sync operate on the active library. Register separate libraries with separate folders. Moving a library preserves its identity, so two copies of the same library cannot be registered as independent peers.
+
 ## Moving between devices
 
 Use **All**, **Installed**, **LAN**, **Needs setup** or **Uninstalled** with the search box. Sort by title, last played, foreground playtime or developer.
@@ -36,6 +42,7 @@ Novelty keeps its own state inside the application directory and your chosen Gam
 | Path | Purpose |
 | --- | --- |
 | `<app>/data/settings.json` | App preferences (selected Games folder, library view, auto GE update check) |
+| `<app>/data/libraries.json` | Library shortcuts, local names and profile IDs |
 | `<app>/data/local-settings.json` | External Proton paths registered on this machine |
 | `<Games>/.novelty/settings.json` | Library defaults (default recipe, backend, runner, `umu`, `steam`) |
 | `<Games>/.novelty/library.sqlite` | Registered games, overrides, and playtime tables |

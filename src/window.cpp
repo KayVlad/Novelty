@@ -5,6 +5,7 @@
 #include "hygiene.h"
 #include "runtime.h"
 #include "library_setup.h"
+#include "library_picker.h"
 #include "window_internal.h"
 #include <QtGui/qpainter.h>
 #include <QtGui/qshortcut.h>
@@ -211,8 +212,10 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     libraryCount_->setTextFormat(Qt::PlainText);
     libraryCount_->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
     top->addWidget(brand);
+    libraryPicker_ = new LibraryPicker(*this, headerBar);
+    top->addWidget(libraryPicker_);
     top->addWidget(libraryCount_);
-    top->addSpacing(8);
+    top->addSpacing(2);
 
     search_ = new QLineEdit(headerBar); search_->setObjectName("librarySearch"); search_->setPlaceholderText("Search library");
     search_->setAccessibleName("Search library");
@@ -819,7 +822,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     selectGame();
     const auto initial = root.isEmpty() ? loadAppSettings()["gamesRoot"].toString() : root;
     if (!initial.isEmpty()) {
-        rootPath_ = canonicalPath(initial); updateRootLink();
+        rootPath_ = canonicalPath(initial); updateRootLink(); libraryPicker_->showRoot(rootPath_);
         const auto remembered = loadAppSettings()["gamesRoot"].toString();
         rootRequiresDatabase_ = !remembered.isEmpty() && canonicalPath(remembered) == rootPath_;
         try { openRoot(initial, !rootRequiresDatabase_); } catch (const std::exception &e) { selectGame(); message(QString::fromUtf8(e.what())); }
@@ -986,12 +989,15 @@ bool Window::rootAvailable() const {
     return library_ && QFileInfo(library_->root()).isDir() && QFileInfo(library_->dataRoot() + "/library.sqlite").isFile();
 }
 void Window::openRoot(const QString &root, bool allowCreation, const QString &initialRecipe) {
+    if (!pendingLaunch_.isEmpty() || removing_ || importing_ || serverRetryProcess_)
+        throw std::runtime_error("Wait for the current operation to finish before switching libraries.");
     if (hookRunning_ || !hookRequest_.isEmpty() || (library_ && hookSessionInUse()))
         throw std::runtime_error("Finish the active hook session before switching Games folders.");
     if (runtimeJob_ || umuJob_ || !model_->peerDownload.isEmpty() || geProgress_)
         throw std::runtime_error("Finish or cancel the active download before switching Games folders.");
     if (!allowCreation && !QFileInfo(QDir(root).filePath(".novelty/library.sqlite")).isFile())
         throw std::runtime_error("Your Games library is unavailable. Reconnect it and press Rescan, or choose another Games folder.");
+    libraryPicker_->validateRoot(canonicalPath(root));
     auto next = initialRecipe.isEmpty() ? std::make_unique<Library>(root) : prepareSetupLibrary(root, initialRecipe);
     auto saveRecovery = next->recoverSettingsChanges();
     saveRecovery.append(recoverSaveRestores(*next));
@@ -1002,8 +1008,10 @@ void Window::openRoot(const QString &root, bool allowCreation, const QString &in
     peerDiscovery_.reset();
     for (auto connection : catalogueConnections_) { connection->close(); delete connection; }
     catalogueConnections_.clear(); cataloguePeers_.clear(); peerGames_.clear(); peerLastAttempt_.clear();
+    onlinePeers_.clear(); serverNextRetry_.clear(); serverRetryFailures_.clear();
     saveListener_.reset();
     library_ = std::move(next); rootPath_ = library_->root(); copyTracker_.clear(); scanDelay_.stop();
+    libraryPicker_->rememberRoot(rootPath_, library_->profileId());
     geUpdates_ = std::make_unique<GeUpdateManager>(rootPath_, this);
     geUpdates_->installOutput = [this](const QByteArray &bytes) { if (geProgress_) geProgress_->readInstallerOutput(bytes); };
     geUpdates_->installChanged = [this] {
@@ -1059,6 +1067,7 @@ void Window::openRoot(const QString &root, bool allowCreation, const QString &in
     for (auto g : library_->games()) if (library_->supervisorActive(g.id)) {
         pendingLaunch_ = g.id; launchStarted_ = QDateTime::currentMSecsSinceEpoch(); launchPoll_.start(); break;
     }
+    detailGameId_.clear();
     updateRootLink(); refresh();
     if (!saveRecovery.isEmpty()) message(saveRecovery.join("\n"));
     QTimer::singleShot(0, this, [this, quiet = !saveRecovery.isEmpty()] { startScan(quiet); });

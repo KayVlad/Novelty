@@ -62,6 +62,110 @@ QComboBox *defaultRecipe(QDialog *d) { return control<QComboBox>(d, "defaultReci
 QComboBox *runner(QDialog *d) { return control<QComboBox>(d, "settingsRunner"); }
 QTabWidget *tabs(QDialog *d) { return control<QTabWidget>(d, "settingsTabs"); }
 void save(QDialog *d) { control<QDialogButtonBox>(d, "settingsButtons")->button(QDialogButtonBox::Save)->click(); }
+void libraries(const QString &base, const QString &launcher, const QString &shots) {
+    const auto a = base + "/A", b = base + "/B";
+    write(a + "/First/game.exe");
+    write(b + "/Second/game.exe");
+    QString firstProfile;
+    {
+        Library first(a), second(b);
+        first.import(discover(a), {}); second.import(discover(b), {});
+        firstProfile = first.profileId();
+    }
+    const auto select = [](Window &win, const QString &key) {
+        auto picker = win.findChild<QPushButton *>("libraryPicker");
+        require(picker && picker->isVisible(), "library picker missing");
+        auto menu = picker->menu();
+        menu->popup(picker->mapToGlobal(QPoint(0, picker->height())));
+        QCoreApplication::processEvents();
+        menu->hide();
+        for (auto action : menu->actions())
+            if (action->data().toString() == key || action->objectName() == key) return action;
+        throw std::runtime_error("Missing library action");
+    };
+    const auto inspect = [&](Window &win, const char *name, const std::function<void()> &trigger,
+                             const std::function<void(QDialog *)> &test) {
+        std::exception_ptr failure;
+        bool handled = false;
+        QTimer::singleShot(0, &win, [&] {
+            auto dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            try {
+                require(dialog && dialog->objectName() == name, "wrong library or Settings dialog");
+                handled = true;
+                test(dialog);
+            } catch (...) { failure = std::current_exception(); }
+            if (dialog && dialog->isVisible()) dialog->reject();
+        });
+        trigger();
+        if (failure) std::rethrow_exception(failure);
+        require(handled, "no dialog opened");
+    };
+    {
+        Window win(a, launcher); win.show();
+        auto add = select(win, "addLibraryAction");
+        const auto clone = base + "/Clone";
+        require(QDir().mkpath(clone + "/.novelty") &&
+                QFile::copy(a + "/.novelty/library.sqlite", clone + "/.novelty/library.sqlite"), "copy fixture identity");
+        inspect(win, "addLibraryDialog", [&] { add->trigger(); }, [&](QDialog *dialog) {
+            control<QLineEdit>(dialog, "addLibraryPath")->setText(clone);
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+            require(dialog->isVisible() && loadAppSettings()["gamesRoot"] == a &&
+                    !QFileInfo::exists(clone + "/.novelty/devices"), "duplicate profile activated");
+        });
+        inspect(win, "addLibraryDialog", [&] { add->trigger(); }, [&](QDialog *dialog) {
+            control<QLineEdit>(dialog, "addLibraryPath")->setText(b);
+            control<QLineEdit>(dialog, "addLibraryName")->setText("Japanese");
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+            require(!dialog->isVisible(), "library add was rejected");
+        });
+        require(loadAppSettings()["gamesRoot"] == b && win.findChild<QPushButton *>("libraryPicker")->text() == "Japanese",
+                "library registration or selection did not persist");
+        inspect(win, "settingsDialog", [&] { win.findChild<QPushButton *>("settingsButton")->click(); }, [&](QDialog *dialog) {
+            require(control<QLineEdit>(dialog, "settingsGamesFolder")->text() == b, "Settings did not use active library");
+        });
+        auto all = select(win, "allLibrariesAction");
+        inspect(win, "allLibrariesDialog", [&] { all->trigger(); }, [&](QDialog *dialog) {
+            auto grid = control<QListView>(dialog, "allLibrariesGrid");
+            require(grid->model()->rowCount() == 2, "All libraries omitted a library");
+            if (!shots.isEmpty()) dialog->grab().save(shots + "/libraries-all.png");
+            control<QLineEdit>(dialog, "allLibrariesSearch")->setText("First");
+            require(grid->model()->rowCount() == 1, "combined search");
+            control<QPushButton>(dialog, "showInLibrary")->click();
+        });
+        require(loadAppSettings()["gamesRoot"] == a && win.findChild<QListView *>("gameGrid")->currentIndex().data() == "First",
+                "wrong game or library after combined search");
+    }
+    require(QDir().rename(b, b + "-offline"), "simulate disconnected drive");
+    {
+        Window win({}, launcher); win.show();
+        auto item = select(win, b);
+        require(!item->isEnabled() && item->text().contains("Disconnected") && !QFileInfo::exists(b), "offline folder recreated");
+        require(QDir().rename(b + "-offline", b), "simulate reconnect");
+        auto back = select(win, b);
+        if (!shots.isEmpty()) {
+            win.resize(900, 620);
+            QCoreApplication::processEvents();
+            win.grab().save(shots + "/libraries-compact.png");
+            win.resize(1280, 800);
+            QCoreApplication::processEvents();
+            win.grab().save(shots + "/libraries-wide.png");
+        }
+        require(back->isEnabled() && back->text().contains("Japanese"), "library did not reconnect");
+        back->trigger();
+        require(loadAppSettings()["gamesRoot"] == b, "hot switching after reconnect failed");
+        auto manage = select(win, "manageLibrariesAction");
+        inspect(win, "manageLibrariesDialog", [&] { manage->trigger(); }, [&](QDialog *dialog) {
+            auto list = control<QListWidget>(dialog, "registeredLibraries");
+            require(list->count() == 2 && !control<QPushButton>(dialog, "forgetLibrary")->isEnabled(), "active library removable");
+            list->setCurrentRow(0);
+            if (!shots.isEmpty()) dialog->grab().save(shots + "/libraries-manage.png");
+            control<QPushButton>(dialog, "forgetLibrary")->click();
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+        require(readJson(appDataDirectory() + "/libraries.json")["libraries"].toArray().size() == 1 &&
+                Library(a).profileId() == firstProfile && QFileInfo::exists(a + "/First/game.exe"), "forget modified library");
+    }
+}
 void edit(Window &window, const std::function<void(QDialog *)> &action) {
     bool handled = false; std::exception_ptr failure;
     QTimer::singleShot(0, &window, [&] {
@@ -375,6 +479,9 @@ int main(int argc, char **argv) {
         switching(base + "/Switching", launcher, shots);
         operationsAndPresets(base + "/Operations", launcher, shots);
         serverSettings(base + "/Server", launcher, server);
+        qputenv("NOVELTY_TEST_APP_DATA_DIR", QFile::encodeName(base + "/picker-config"));
+        setAppSetting("autoGeUpdates", false);
+        libraries(base + "/Libraries", launcher, shots);
         std::printf("PASS: %d Settings layout, JSON, switching, cancel/retry, presets, tools and authenticated-server checks\n", checks); return 0;
     } catch (const std::exception &failure) { std::fprintf(stderr, "FAIL: %s\n", failure.what()); return 1; }
 }
