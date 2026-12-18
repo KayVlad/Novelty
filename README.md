@@ -6,7 +6,49 @@ type this command on your linux terminal
 git clone --depth 1 https://github.com/KayVlad/Novelty.git && cd Novelty && ./scripts/build.sh --launcher-only && ./run.sh
 ```
 
-This builds Novelty from source. You’ll need the [build dependencies](docs/guide.md#build-from-source) first, including Qt 6.5+ and MinGW. Next time, run `./run.sh` from the Novelty folder.
+Already have the [build dependencies](docs/guide.md#build-from-source)? The command above is all you need. Otherwise, pick your distro and paste the whole block below to install the dependencies, build Novelty in `~/Novelty` and launch it.
+
+<details>
+<summary><strong>Ubuntu 26.04 LTS and Debian 13</strong></summary>
+
+Ubuntu 24.04 ships Qt 6.4. Novelty currently requires Qt 6.5 or newer.
+
+```sh
+sudo apt update &&
+sudo apt install git ca-certificates build-essential cmake qt6-base-dev qt6-wayland \
+  libqt6sql6-sqlite libxkbcommon-dev libssl-dev g++-mingw-w64-x86-64 python3 &&
+git clone --depth 1 https://github.com/KayVlad/Novelty.git "$HOME/Novelty" &&
+cd "$HOME/Novelty" && ./scripts/build.sh --launcher-only && ./run.sh
+```
+
+</details>
+
+<details>
+<summary><strong>Fedora Workstation 44</strong></summary>
+
+```sh
+sudo dnf install git gcc-c++ make cmake qt6-qtbase-devel qt6-qtwayland \
+  openssl-devel mingw64-gcc-c++ mingw64-winpthreads-static python3 &&
+git clone --depth 1 https://github.com/KayVlad/Novelty.git "$HOME/Novelty" &&
+cd "$HOME/Novelty" && ./scripts/build.sh --launcher-only && ./run.sh
+```
+
+</details>
+
+<details>
+<summary><strong>Arch Linux</strong></summary>
+
+This includes a full system upgrade with `pacman -Syu`. On Steam Deck, see the [SteamOS build notes](docs/guide.md#build-from-source) instead.
+
+```sh
+sudo pacman -Syu --needed git base-devel cmake qt6-base openssl mingw-w64-gcc python &&
+git clone --depth 1 https://github.com/KayVlad/Novelty.git "$HOME/Novelty" &&
+cd "$HOME/Novelty" && ./scripts/build.sh --launcher-only && ./run.sh
+```
+
+</details>
+
+**Next time**, run `~/Novelty/run.sh` or `./run.sh` from your checkout. Already cloned it? [Build or update your existing copy](docs/guide.md#build-from-source).
 
 ## Novelty
 
