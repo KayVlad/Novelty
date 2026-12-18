@@ -23,6 +23,17 @@ constexpr int landscapeHeight = 160;
 constexpr int cardWidth = 220;
 constexpr int cardInset = 10;
 int cardHeight(int width) { return qRound((width - cardInset) * 4.0 / 3.0) + cardInset; }
+void paintStatusDot(QPainter &p, const QPointF &center, QColor color, qreal beat, bool compact = false) {
+    const qreal radius = (compact ? 3.5 : 4.0) + beat;
+    const qreal glow = (compact ? 6.0 : 7.0) + 3 * beat;
+    QColor halo = color;
+    halo.setAlpha((compact ? 45 : 48) + qRound(48 * beat));
+    p.setPen(Qt::NoPen);
+    p.setBrush(halo);
+    p.drawEllipse(center, glow, glow);
+    p.setBrush(color.lighter(100 + qRound(30 * beat)));
+    p.drawEllipse(center, radius, radius);
+}
 QCache<QString, QImage> &coverCache() { static QCache<QString, QImage> cache(32 * 1024); return cache; }
 
 QImage renderAsset(const QString &name) {
@@ -187,7 +198,7 @@ QImage cachedCover(const QString &path) {
 void invalidateCover(const QString &path) { coverCache().remove(path); }
 
 QColor statusColor(const QString &status, bool setupPending) {
-    if (setupPending) return QColor("#8dcfff");
+    if (setupPending || status == "Starting" || status == "Preparing" || status == "Downloading") return QColor("#8dcfff");
     if (status == "Ready" || status == "Running") return QColor("#83ce9c");
     if (status == "Sync pending" || status == "Save conflict") return QColor("#dfb676");
     if (status.contains("attention", Qt::CaseInsensitive) || status.contains("rename", Qt::CaseInsensitive)) return QColor("#dfb676");
@@ -382,13 +393,7 @@ void CardDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o, const
     textLine(p, QRect(r.left() + 12, r.bottom() - 37, r.width() - 46, 20), subtitle, QColor("#b7cce3"), QFont::Normal, 13);
 
     const QColor dotColor = statusColor(i.data(StatusRole).toString(), i.data(SetupPendingRole).toBool());
-    const QPointF dotCenter(r.right() - 18, r.bottom() - 27);
-    QColor halo = dotColor; halo.setAlpha(48);
-    p.setPen(Qt::NoPen);
-    p.setBrush(halo);
-    p.drawEllipse(dotCenter, 7.0, 7.0);
-    p.setBrush(dotColor);
-    p.drawEllipse(dotCenter, 4.0, 4.0);
+    paintStatusDot(p, {qreal(r.right() - 18), qreal(r.bottom() - 27)}, dotColor, i.data(HeartbeatRole).toReal());
     p.restore();
 }
 
@@ -482,13 +487,7 @@ void LibraryRowDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
         }
     } else {
         const QColor dotColor = statusColor(index.data(StatusRole).toString(), index.data(SetupPendingRole).toBool());
-        const QPointF dotCenter(r.left() + 14, r.center().y());
-        QColor halo = dotColor; halo.setAlpha(45);
-        p.setPen(Qt::NoPen);
-        p.setBrush(halo);
-        p.drawEllipse(dotCenter, 6.0, 6.0);
-        p.setBrush(dotColor);
-        p.drawEllipse(dotCenter, 3.5, 3.5);
+        paintStatusDot(p, QPointF(r.left() + 14, r.center().y()), dotColor, index.data(HeartbeatRole).toReal(), true);
 
         QFont f = option.font;
         f.setPixelSize(13);

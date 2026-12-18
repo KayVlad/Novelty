@@ -25,6 +25,7 @@
 #include <QtCore/qdir.h>
 #include <QtCore/qelapsedtimer.h>
 #include <QtCore/qfile.h>
+#include <QtCore/qlockfile.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qjsondocument.h>
 #include <QtCore/qsettings.h>
@@ -387,12 +388,17 @@ int main(int argc, char **argv) {
             const auto bar = firstPlay.findChild<QProgressBar *>("downloadProgress");
             return bar && bar->isVisible() && !QApplication::activeModalWidget();
         }), "first Play should show progress and return to the library");
+        auto pill = firstPlay.findChild<QLabel *>("gameStatus");
+        require(pill->text().contains("Preparing") && table->currentIndex().data(HeartbeatRole).isValid(),
+                "first Play download should pulse while waiting for the runtime");
         for (int row = 0; row < table->model()->rowCount(); ++row) {
             const auto index = table->model()->index(row, 0);
             if (index.data().toString() == "Many") table->setCurrentIndex(index);
         }
         require(table->currentIndex().data().toString() == "Many" &&
                 table->currentIndex().data(LaunchableRole).toBool(), "installed game remains playable during a download");
+        require(!pill->text().contains("Preparing") && !table->currentIndex().data(HeartbeatRole).isValid(),
+                "selecting another game inherited the runtime download heartbeat");
         QFile::remove(library.prefix(id) + "/played");
         firstPlay.launch();
         require(waitFor([&] {
@@ -625,6 +631,40 @@ int main(int argc, char **argv) {
             require(submitted && added.size() == 1 && added.first().backend == "native" &&
                     added.first().executable == nativeRoot + "/Native UI source/start",
                     "Add game infers the native executable without additional input");
+        }
+        {
+            const auto stateRoot = temporary.path() + "/Heartbeat";
+            touch(stateRoot + "/First/game.exe"); touch(stateRoot + "/Second/game.exe");
+            Library states(stateRoot); states.import(discover(stateRoot), runner);
+            const auto g = states.games().first();
+            states.recordStatus(g.id, "Starting");
+            QLockFile lock(states.gamePath(g.id, "launch.lock"));
+            if (!lock.tryLock()) throw std::runtime_error("Cannot lock heartbeat fixture");
+            Window active(stateRoot, argv[1]); active.show();
+            auto grid = active.findChild<QListView *>("gameGrid");
+            auto pill = active.findChild<QLabel *>("gameStatus");
+            const auto card = grid->model()->index(0, 0);
+            grid->setCurrentIndex(card);
+            if (card.data().toString() != g.name || !pill->text().contains("Starting") ||
+                !card.data(HeartbeatRole).isValid() || grid->model()->index(1, 0).data(HeartbeatRole).isValid())
+                throw std::runtime_error("Heartbeat must follow only the starting game");
+            states.recordStatus(g.id, "Preparing");
+            if (!waitFor([&] { return pill->text().contains("Preparing") && card.data(HeartbeatRole).toReal() > .7; }))
+                throw std::runtime_error("Preparing game did not pulse");
+            const auto dot = [&] {
+                const auto center = grid->visualRect(card).bottomRight() - QPoint(23, 32);
+                return grid->viewport()->grab(QRect(center - QPoint(10, 10), QSize(21, 21))).toImage();
+            };
+            const auto brightDot = dot(), brightPill = pill->grab().toImage();
+            const auto previews = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
+            if (!previews.isEmpty()) active.grab().save(previews + "/heartbeat-peak.png");
+            if (!waitFor([&] { return card.data(HeartbeatRole).toReal() == 0; }) ||
+                dot() == brightDot || pill->grab().toImage() == brightPill)
+                throw std::runtime_error("Game card and status pill did not both animate");
+            if (!previews.isEmpty()) active.grab().save(previews + "/heartbeat-rest.png");
+            states.recordStatus(g.id, "Running");
+            if (!waitFor([&] { return pill->text().contains("Running") && !card.data(HeartbeatRole).isValid(); }))
+                throw std::runtime_error("Heartbeat did not settle once running");
         }
         std::printf("Executable UI flow passed\n");
     } catch (const std::exception &error) {

@@ -60,6 +60,8 @@ public:
     QString coverDataRoot;
     bool actionsAllowed = true;
     QString preparingGame, peerDownload;
+    QHash<int, QString> activity;
+    qreal heartbeat = 0;
     bool inspectionAllowed = true;
     QHash<QString, PeerGame> remoteGames;
 };
@@ -68,6 +70,7 @@ class HookInspector;
 class ManageDialog;
 class SynopsisView;
 class LibraryPicker;
+class StatusPill;
 class Window : public QMainWindow {
     friend class ManageDialog;
     friend class LibraryPicker;
@@ -102,6 +105,7 @@ private:
     void revealGame(const QString &id);
     void startScan(bool background);
     void selectGame();
+    void updateActivity(bool accessible);
     void updatePlaytime();
     enum class Notice { General, Scanning, Copying, Starting };
     void message(const QString &, Notice kind = Notice::General);
@@ -152,7 +156,8 @@ private:
     Cover *cover_;
     QWidget *playedTimeRow_, *developerRow_, *vndbRow_, *detailActionBar_;
     SynopsisView *synopsis_;
-    QLabel *status_, *setupState_, *syncState_, *playtimeValue_, *tags_;
+    StatusPill *status_;
+    QLabel *setupState_, *syncState_, *playtimeValue_, *tags_;
     QLabel *timePlayed_, *lastPlayed_, *detailDeveloper_, *detailVndbLink_;
     QLabel *rootLabel_, *title_, *originalTitle_, *detail_, *notice_, *libraryCount_;
     Notice noticeKind_ = Notice::General;
@@ -164,6 +169,8 @@ private:
     QLineEdit *search_;
     QFileSystemWatcher watcher_;
     QTimer scanDelay_, scanPoll_, launchPoll_, syncTimer_, playtimeTimer_;
+    QTimer heartbeatTimer_;
+    QElapsedTimer heartbeatClock_;
     QProcess *serverRetryProcess_ = nullptr;
     QHash<QString, qint64> serverNextRetry_;
     QHash<QString, int> serverRetryFailures_;

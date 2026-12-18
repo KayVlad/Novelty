@@ -132,18 +132,45 @@ SetupHint setupHint(const Library &lib, const Game &game, const QString &status)
     return {};
 }
 }
+class StatusPill final : public QLabel {
+public:
+    using QLabel::QLabel;
+    void setHeartbeat(qreal beat) {
+        if (beat_ == beat) return;
+        beat_ = beat;
+        update();
+    }
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        QLabel::paintEvent(event);
+        if (!beat_) return;
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        auto accent = palette().color(foregroundRole());
+        accent.setAlpha(qRound(145 * beat_));
+        p.setPen(accent);
+        accent.setAlpha(qRound(42 * beat_));
+        p.setBrush(accent);
+        p.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 11, 11);
+    }
+private:
+    qreal beat_ = 0;
+};
+
 QVariant GameModel::data(const QModelIndex &i, int role) const {
     if (!i.isValid() || i.row() < 0 || i.row() >= games.size() || i.column() < 0 || i.column() >= 3) return {};
     const auto &g = games[i.row()];
+    if (role == HeartbeatRole) return activity.contains(i.row()) ? QVariant(heartbeat) : QVariant();
+    const auto state = activity.value(i.row(), states.value(i.row()));
     const auto developerText = metadataStrings(g.metadata["developers"]).join(" · ");
     if (role == Qt::DisplayRole) {
-        switch (i.column()) { case 0: return g.name; case 1: return developerText.isEmpty() ? QStringLiteral("—") : developerText; default: return states.value(i.row()); }
+        switch (i.column()) { case 0: return g.name; case 1: return developerText.isEmpty() ? QStringLiteral("—") : developerText; default: return state; }
     }
     if (role == Qt::TextAlignmentRole) return int(Qt::AlignLeft | Qt::AlignVCenter);
     if (role == Qt::ForegroundRole && i.column() == 2)
-        return statusColor(states.value(i.row()), setupPending.value(i.row()));
+        return statusColor(state, setupPending.value(i.row()));
     if (role == DeveloperRole) return developerText;
-    if (role == StatusRole) return states.value(i.row());
+    if (role == StatusRole) return state;
     if (role == SetupPendingRole) return setupPending.value(i.row());
     const bool preparing = g.id == peerDownload || g.id == preparingGame;
     if (role == LaunchableRole) {
@@ -156,7 +183,7 @@ QVariant GameModel::data(const QModelIndex &i, int role) const {
     if (role == CoverRole) return games[i.row()].metadata.isEmpty() ? QString() :
         metadataCoverPath(coverDataRoot, games[i.row()].id);
     if (role == Qt::ToolTipRole) {
-        QStringList lines{g.name, developerText, states.value(i.row()), g.folder};
+        QStringList lines{g.name, developerText, state, g.folder};
         lines.removeAll(QString());
         return "<qt>" + lines.join("\n").toHtmlEscaped().replace("\n", "<br>") + "</qt>";
     }
@@ -498,7 +525,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     titleBlock->addWidget(originalTitle_);
     info->addLayout(titleBlock);
 
-    status_ = new QLabel(content); status_->setObjectName("gameStatus");
+    status_ = new StatusPill(content); status_->setObjectName("gameStatus");
     status_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     info->addWidget(status_, 0, Qt::AlignLeft);
 
@@ -852,6 +879,25 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
             if (!found.recoveryMessages.isEmpty()) message(found.recoveryMessages.join('\n'));
         } catch (const std::exception &e) { copyTracker_.clear(); refresh(); message(QString::fromUtf8(e.what())); }
     });
+    connect(&heartbeatTimer_, &QTimer::timeout, this, [this] {
+        if (!isVisible() || isMinimized()) return;
+        // Two soft beats and a pause. Both views use the same monotonic clock.
+        const auto phase = heartbeatClock_.elapsed() % 1450;
+        const auto pulse = [phase](int peak, int width) {
+            const qreal t = qMax(0., 1. - qAbs(phase - peak) / qreal(width));
+            return t * t * (3 - 2 * t);
+        };
+        const auto beat = pulse(180, 180) + .65 * pulse(560, 200);
+        if (beat == model_->heartbeat) return;
+        model_->heartbeat = beat;
+        status_->setHeartbeat(table_->currentIndex().data(HeartbeatRole).toReal());
+        const bool grid = grid_->isVisible();
+        auto view = grid ? static_cast<QAbstractItemView *>(grid_) : table_;
+        for (auto it = model_->activity.cbegin(); it != model_->activity.cend(); ++it) {
+            const auto index = proxy_->mapFromSource(model_->index(it.key(), grid ? 0 : 2));
+            if (index.isValid()) view->update(index);
+        }
+    });
     launchPoll_.setInterval(500);
     connect(&launchPoll_, &QTimer::timeout, this, [this] {
         try {
@@ -898,7 +944,11 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
                 launchPoll_.stop(); finishHook(); pendingLaunch_.clear(); pendingInstaller_ = false; pendingPrepare_ = false;
                 message("The launch supervisor did not start. Check the command-line output."); selectGame();
             }
-        } catch (const std::exception &e) { launchPoll_.stop(); finishHook(); pendingLaunch_.clear(); pendingInstaller_ = false; pendingPrepare_ = false; message(QString::fromUtf8(e.what())); }
+        } catch (const std::exception &e) {
+            launchPoll_.stop(); finishHook(); pendingLaunch_.clear(); pendingInstaller_ = false; pendingPrepare_ = false;
+            updateActivity(rootAvailable());
+            message(QString::fromUtf8(e.what()));
+        }
     });
     syncTimer_.setInterval(30000);
     connect(&syncTimer_, &QTimer::timeout, this, [this] {
@@ -975,7 +1025,7 @@ void Window::runHookManager(const QString &action, const QString &id) {
         if (!id.isEmpty()) { hookRequest_.clear(); selectGame(); }
         if (exit != QProcess::NormalExit) { message("LunaHook operation stopped."); return; }
         if (action == "status" && (code || !QFileInfo(result["path"].toString() + "/kimochi-hookd-x64.exe").isFile())) {
-            hookRequest_ = id;
+            hookRequest_ = id; selectGame();
             if (QMessageBox::question(this, "Install text tools?", "Download and verify the shared LunaHook text tools for this game?",
                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes) runHookManager("install", id);
             else { hookRequest_.clear(); selectGame(); }
@@ -1220,6 +1270,35 @@ void Window::updatePlaytime() {
     lastPlayed_->setText(last);
     playedTimeRow_->setVisible(showTime);
 }
+void Window::updateActivity(bool accessible) {
+    QHash<int, QString> activity;
+    if (accessible && (!pendingLaunch_.isEmpty() || !model_->preparingGame.isEmpty() ||
+                       !model_->peerDownload.isEmpty() || !hookRequest_.isEmpty())) {
+        for (int row = 0; row < model_->games.size(); ++row) {
+            const auto &id = model_->games.at(row).id;
+            if (id == pendingLaunch_) {
+                // The supervisor takes its lock just after startDetached returns.
+                const auto state = model_->states.value(row);
+                if (state != "Running" && state != "Configuring")
+                    activity.insert(row, state == "Preparing" ? "Preparing" : "Starting");
+            } else if (id == model_->peerDownload) activity.insert(row, "Downloading");
+            else if (id == model_->preparingGame || id == hookRequest_) activity.insert(row, "Preparing");
+        }
+    }
+    if (activity != model_->activity) {
+        model_->activity = activity;
+        table_->viewport()->update();
+        grid_->viewport()->update();
+    }
+    if (activity.isEmpty()) {
+        heartbeatTimer_.stop();
+        model_->heartbeat = 0;
+    } else if (!heartbeatTimer_.isActive()) {
+        heartbeatClock_.start();
+        heartbeatTimer_.start(40);
+    }
+    status_->setHeartbeat(table_->currentIndex().data(HeartbeatRole).toReal());
+}
 void Window::selectGame() {
     const int totalCount = model_->games.size();
     const int shownCount = proxy_->rowCount();
@@ -1229,6 +1308,7 @@ void Window::selectGame() {
         : QString("%1 of %2").arg(shownCount).arg(totalCount));
     const auto g = selected(); const bool valid = library_ && !g.id.isEmpty();
     const bool accessible = rootAvailable();
+    updateActivity(accessible);
     views_->setVisible(shownCount > 0);
     detailPanel_->setVisible(valid);
     emptyLibrary_->setVisible(shownCount == 0);
@@ -1336,16 +1416,19 @@ void Window::selectGame() {
     tagsHeading_->setVisible(hasTags);
     tags_->setVisible(hasTags);
     if (valid) {
+        const auto activity = model_->activity.value(proxy_->mapToSource(index).row());
         if (remote) {
             const auto peer = model_->remoteGames.value(g.id);
             title_->setText(g.name); originalTitle_->hide(); setupState_->hide(); syncState_->hide();
-            status_->setText(peer.online ? "●  Not installed" : "●  Device offline");
-            status_->setStyleSheet(statusPillStyle(QColor("#91a3b8")));
+            const auto state = index.data(StatusRole).toString();
+            status_->setText("●  " + state);
+            status_->setStyleSheet(statusPillStyle(statusColor(state)));
             detail_->setText(peer.online ? "Available to install from " + peer.peer.name + "." :
                 "Open Novelty on " + peer.peer.name + " to install this game.");
             detail_->show(); return;
         }
-        title_->setText(g.name); const auto state = accessible ? library_->status(g) : "Unavailable";
+        title_->setText(g.name);
+        const auto state = !activity.isEmpty() ? activity : accessible ? library_->status(g) : "Unavailable";
         originalTitle_->setText(g.metadata["original_title"].toString());
         originalTitle_->setVisible(!originalTitle_->text().isEmpty() && originalTitle_->text() != g.name);
         const auto setup = accessible ? setupHint(*library_, g, state) : SetupHint{};
