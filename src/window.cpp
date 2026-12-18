@@ -1071,6 +1071,8 @@ void Window::chooseRoot() {
     try { openRoot(path); } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }
 }
 void Window::refresh() {
+    // Add game publishes the new row after the cover lookup or its deadline.
+    if (importing_) return;
     const auto id = selected().id;
     QList<PeerGame> peers;
     for (const auto &catalogue : peerGames_) peers.append(catalogue);
@@ -1413,6 +1415,18 @@ void Window::addGame() {
                 });
                 poll.start(40); progress.show(); wait.exec(); poll.stop();
                 const auto result = transfer.get(); addedId = result.game.id; importWarning = result.warning; movedFolder = result.moved;
+                queueAutomaticMetadata(addedId);
+                if (autoMetadataQueued_.contains(addedId)) {
+                    progressText->setText("Fetching game info and cover…");
+                    // Bound the visible wait, but let a slow lookup finish without restarting it.
+                    QTimer metadataPoll;
+                    connect(&metadataPoll, &QTimer::timeout, &wait, [&] {
+                        if (!autoMetadataQueued_.contains(addedId)) wait.quit();
+                    });
+                    metadataPoll.start(40);
+                    QTimer::singleShot(6000, &wait, &QEventLoop::quit);
+                    wait.exec();
+                }
                 progress.close(); importing_ = false;
             }
             dialog.accept();
@@ -1426,7 +1440,6 @@ void Window::addGame() {
         message(importWarning.isEmpty() ? (movedFolder ? "Game folder moved into Games and scanned." : "Game folder scanned in Games.") : importWarning);
         scanDelay_.start();
         if (library_->game(addedId).executable.isEmpty()) chooseExecutable(addedId);
-        queueAutomaticMetadata(addedId);
     }
 }
 void Window::queueAutomaticMetadata(const QString &id) {
@@ -1434,7 +1447,9 @@ void Window::queueAutomaticMetadata(const QString &id) {
     try {
         const auto g = library_->game(id);
         if (!g.metadata.isEmpty() || g.name.trimmed().isEmpty() || g.installPending) return;
-        autoMetadataQueued_.insert(id); autoMetadataQueue_.append(id);
+        autoMetadataQueued_.insert(id);
+        if (importing_) autoMetadataQueue_.prepend(id);
+        else autoMetadataQueue_.append(id);
         startNextAutomaticMetadata();
     } catch (const std::exception &) { /* A removed game needs no metadata. */ }
 }

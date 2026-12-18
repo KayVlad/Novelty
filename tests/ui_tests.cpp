@@ -27,6 +27,7 @@
 #include <QtWidgets/qheaderview.h>
 #include <QtWidgets/qscrollarea.h>
 #include <QtWidgets/qscrollbar.h>
+#include <QtCore/qabstractproxymodel.h>
 #include <QtCore/qdir.h>
 #include <QtCore/qfile.h>
 #include <QtCore/qfileinfo.h>
@@ -268,7 +269,7 @@ int main(int argc, char **argv) {
             Library addLib(addRoot); addLib.setSettings({{"umu", installUmu}, {"runner", t.path() + "/runner"}});
             QString error; QString installingId;
             {
-                Window window(addRoot, launcher); window.show(); QCoreApplication::processEvents();
+                Window window(addRoot, launcher, QUrl("http://127.0.0.1:1/kana/")); window.show(); QCoreApplication::processEvents();
                 QTimer::singleShot(0, &window, [&] {
                     auto dialog = window.findChild<QDialog *>("addGameDialog");
                     auto folder = window.findChild<QLineEdit *>("addGameFolder");
@@ -1131,19 +1132,26 @@ print(target)
             auto search = window.findChild<QLineEdit *>("librarySearch");
             search->setText("English");
             window.findChild<QPushButton *>("libraryFilter2")->click();
+            auto grid = window.findChild<QListView *>("gameGrid");
+            auto model = qobject_cast<QAbstractProxyModel *>(grid->model())->sourceModel();
+            bool showedPlaceholder = false;
+            const auto observe = QObject::connect(model, &QAbstractItemModel::modelReset, &window, [&] {
+                if (model->rowCount() && !QFileInfo::exists(model->index(0, 0).data(CoverRole).toString()))
+                    showedPlaceholder = true;
+            });
             QTimer::singleShot(0, &window, [&] {
                 window.findChild<QLineEdit *>("addGameFolder")->setText(source);
                 window.findChild<QPushButton *>("addGameSubmit")->click();
             });
             window.addGame();
-            if (fixture.requests != 0 || search->text() != "English" || !window.findChild<QPushButton *>("libraryFilter0")->isChecked() ||
-                !window.findChild<QListView *>("gameGrid")->currentIndex().isValid())
-                throw std::runtime_error("Add waited for VNDB or left the imported game hidden");
+            QObject::disconnect(observe);
+            if (search->text() != "English" || !window.findChild<QPushButton *>("libraryFilter0")->isChecked() ||
+                !grid->currentIndex().isValid())
+                throw std::runtime_error("Add cleared a matching search or left the imported game hidden");
             Library library(autoRoot);
-            if (!waitFor([&] {
-                const auto games = library.games();
-                return games.size() == 1 && games.first().metadata["id"] == "v123";
-            })) throw std::runtime_error("Add did not link VNDB metadata automatically");
+            if (showedPlaceholder || library.games().size() != 1 || library.games().first().metadata["id"] != "v123" ||
+                window.findChild<QLabel *>("gameOriginalTitle")->text() != "原題")
+                throw std::runtime_error("Add revealed a placeholder before VNDB details and artwork were ready");
             const auto game = library.games().first();
             const auto coverPath = metadataCoverPath(library.dataRoot(), game.id);
             if (!QFileInfo::exists(coverPath) || QImage(coverPath).isNull() || fixture.requests != 5)
