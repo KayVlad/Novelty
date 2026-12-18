@@ -280,6 +280,8 @@ int main(int argc, char **argv) {
                 if (!error.isEmpty() || addLib.games().size() != 1 || addLib.games().first().executable != addRoot + "/Existing game/game.exe" ||
                     QFileInfo::exists(external) || !QFileInfo::exists(addRoot + "/Existing game/game.exe"))
                     throw std::runtime_error("Folder move and scan UI failed");
+                window.findChild<QPushButton *>("libraryFilter2")->click();
+                window.findChild<QLineEdit *>("librarySearch")->setText("unrelated search");
                 auto installerSettings = addLib.settings(); installerSettings["default_recipe"] = "general-vn"; addLib.setSettings(installerSettings);
                 QTimer::singleShot(0, &window, [&] {
                     auto dialog = window.findChild<QDialog *>("addGameDialog");
@@ -300,7 +302,8 @@ int main(int argc, char **argv) {
                 for (const auto &entry : addLib.games()) if (entry.installPending) installingId = entry.id;
                 if (installingId.isEmpty() || !waitFor([&] { return QFileInfo::exists(addLib.prefix(installingId) + "/installer-started"); })) throw std::runtime_error("Installer UI never started supervisor");
                 auto grid = window.findChild<QListView *>("gameGrid");
-                if (grid->currentIndex().data(LaunchableRole).toBool()) throw std::runtime_error("Pending installer allowed Play");
+                if (grid->currentIndex().data().toString() != "Installed story" || grid->currentIndex().data(LaunchableRole).toBool())
+                    throw std::runtime_error("Pending installer was hidden or allowed Play");
                 // Closing the UI must not kill the installer or lose final detection.
             }
             if (!waitFor([&] { return !addLib.busy(installingId) && !addLib.game(installingId).installPending; })) throw std::runtime_error("Installer did not survive closing UI and detect game");
@@ -424,6 +427,11 @@ int main(int argc, char **argv) {
             QFile::remove(lib.prefix(game.id) + "/started"); QFile::remove(lib.prefix(game.id) + "/survived");
             window.launch();
             if (!waitFor([&] { return QFileInfo::exists(lib.prefix(game.id) + "/survived") && !lib.busy(game.id); })) throw std::runtime_error("Relinked game did not launch/exit");
+            if (!waitFor([&] { return notice->text() == "Ready"; }))
+                throw std::runtime_error("Closing a game did not restore Ready");
+            QElapsedTimer settle; settle.start();
+            if (!waitFor([&] { return settle.elapsed() > 2400; }) || notice->text() != "Ready")
+                throw std::runtime_error("Quiet rescan replaced the end of session message");
             QFile paths(lib.prefix(game.id) + "/launched-paths");
             if (!paths.open(QIODevice::ReadOnly) || paths.readAll() != (external + "/game.exe\n" + external + "\n").toUtf8()) throw std::runtime_error("Relinked launch used incorrect executable or working directory");
         }
@@ -812,6 +820,11 @@ int main(int argc, char **argv) {
             if (!waitFor([&] { return notice->text().contains("0 games"); })) throw std::runtime_error("Remembered library did not recover after reconnect");
         }
         {
+            const auto longText = QString("夜空").repeated(6100);
+            const auto parsed = parseVnMetadata({{"id", "v123"}, {"title", "Test"},
+                {"description", longText + "\r\n\r\n[b]終わり[/b]"}});
+            if (parsed["description"].toString() != longText + "\n\n終わり")
+                throw std::runtime_error("VNDB parser lost part of the synopsis or its paragraph breaks");
             const auto root = t.path() + "/PortraitLayout";
             file(root + "/A/game.exe"); file(root + "/B/game.exe");
             Library library(root); library.import(discover(root), t.path() + "/runner");
@@ -820,7 +833,7 @@ int main(int argc, char **argv) {
             game.metadata = {{"original_title", "冬の天文台からの手紙"},
                              {"developers", QJsonArray{"Northern Lights Studio and Winter Observatory Works"}},
                              {"expected_play_time", "12 hours"}, {"tags", QJsonArray{"Mystery", "Winter"}},
-                             {"description", QString("Letters from a distant station arrive every winter. ").repeated(15)}};
+                             {"description", QString("Letters from a distant station arrive every winter. ").repeated(15) + "\n\n最後の手紙。"}};
             library.save(game);
             const auto path = metadataCoverPath(library.dataRoot(), game.id);
             QDir().mkpath(QFileInfo(path).absolutePath());
@@ -846,11 +859,37 @@ int main(int argc, char **argv) {
                 !window.rect().contains(QRect(anchor, play->size())) || scroll->isAncestorOf(play))
                 throw std::runtime_error("Long game details pushed the launch controls out of reach");
             if (!preview.isEmpty()) window.grab().save(preview + "/portrait-scrolled.png");
+            auto toggle = window.findChild<QToolButton *>("gameDescriptionToggle");
+            auto synopsis = window.findChild<QLabel *>("gameDescription");
+            if (!toggle || !toggle->isVisible() || toggle->text() != "View more" || !synopsis ||
+                !synopsis->text().endsWith("…") || synopsis->text().size() > 321)
+                throw std::runtime_error("Missing compact synopsis or expansion control");
+            const auto compact = synopsis->text();
+            const auto originalRange = bar->maximum();
+            toggle->click();
+            if (!waitFor([&] { return bar->maximum() > originalRange; }) ||
+                synopsis->text() != game.metadata["description"].toString() || toggle->text() != "View less" ||
+                play->mapTo(&window, QPoint()) != anchor)
+                throw std::runtime_error("Full synopsis was clipped or displaced Play");
+            bar->setValue(synopsis->mapTo(scroll->widget(), QPoint()).y());
+            if (!preview.isEmpty()) window.grab().save(preview + "/synopsis-expanded.png");
+            const int position = bar->value();
+            window.scan();
+            if (!waitFor([&] { return window.findChild<QPushButton *>("rescanButton")->isEnabled(); }) ||
+                !toggle->isChecked() || bar->value() != position)
+                throw std::runtime_error("Rescan interrupted reading the synopsis");
+            toggle->click();
+            if (synopsis->text() != compact) throw std::runtime_error("View less lost the preview");
+            toggle->click();
             window.findChild<QToolButton *>("detailMoreAction")->click();
             auto menu = window.findChild<QMenu *>("detailMenu");
             if (!menu || !menu->isVisible()) throw std::runtime_error("More menu did not open");
             grid->setCurrentIndex(grid->model()->index(1, 0));
             if (menu->isVisible() || bar->value() != 0) throw std::runtime_error("New selection kept the previous scroll or actions");
+            if (toggle->isVisible() || synopsis->isVisible()) throw std::runtime_error("Empty synopsis left stale controls");
+            grid->setCurrentIndex(grid->model()->index(0, 0));
+            if (toggle->isChecked() || synopsis->text() != compact) throw std::runtime_error("Expansion leaked across games");
+            grid->setCurrentIndex(grid->model()->index(1, 0));
             window.findChild<QToolButton *>("listViewButton")->click(); QCoreApplication::processEvents();
             auto table = window.findChild<QTableView *>("gameList");
             if (table->columnWidth(0) < 160 || table->horizontalScrollBar()->isVisible())
@@ -1068,6 +1107,7 @@ print(target)
                 Window offline(metadataRoot, launcher, api); offline.show(); QCoreApplication::processEvents();
                 if (offline.findChild<QLabel *>("gameOriginalTitle")->text() != "原題" ||
                     offline.findChild<QLabel *>("metadataPlaytime")->text() != "About 3.0 hours" ||
+                    offline.findChild<QToolButton *>("gameDescriptionToggle")->isVisible() ||
                     !offline.findChild<QLabel *>("gameDescription")->text().contains("A story"))
                     throw std::runtime_error("Cached metadata did not appear offline in sidebar");
                 if (fixture.requests != 5) throw std::runtime_error("Startup fetched metadata without request");
@@ -1088,11 +1128,17 @@ print(target)
             MetadataFixture fixture;
             const QUrl api(QString("http://127.0.0.1:%1/kana/").arg(fixture.serverPort()));
             Window window(autoRoot, launcher, api); window.show();
+            auto search = window.findChild<QLineEdit *>("librarySearch");
+            search->setText("English");
+            window.findChild<QPushButton *>("libraryFilter2")->click();
             QTimer::singleShot(0, &window, [&] {
                 window.findChild<QLineEdit *>("addGameFolder")->setText(source);
                 window.findChild<QPushButton *>("addGameSubmit")->click();
             });
             window.addGame();
+            if (fixture.requests != 0 || search->text() != "English" || !window.findChild<QPushButton *>("libraryFilter0")->isChecked() ||
+                !window.findChild<QListView *>("gameGrid")->currentIndex().isValid())
+                throw std::runtime_error("Add waited for VNDB or left the imported game hidden");
             Library library(autoRoot);
             if (!waitFor([&] {
                 const auto games = library.games();

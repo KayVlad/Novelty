@@ -16,6 +16,7 @@
 #include <future>
 
 class QTableView;
+class QButtonGroup;
 class QLabel;
 class QPushButton;
 class QToolButton;
@@ -65,6 +66,7 @@ public:
 
 class HookInspector;
 class ManageDialog;
+class SynopsisView;
 class Window : public QMainWindow {
     friend class ManageDialog;
 public:
@@ -95,9 +97,12 @@ private:
     void finishHook();
     bool rootAvailable() const;
     void refresh();
+    void revealGame(const QString &id);
+    void startScan(bool background);
     void selectGame();
     void updatePlaytime();
-    void message(const QString &);
+    enum class Notice { General, Scanning, Copying, Starting };
+    void message(const QString &, Notice kind = Notice::General);
     void updateRootLink();
     void removeGame(const QString &id, QDialog *manageDialog);
     void runExecutable(QDialog *manageDialog);
@@ -130,6 +135,7 @@ private:
     QString lanListenIssue_;
     GameModel *model_;
     QSortFilterProxyModel *proxy_;
+    QButtonGroup *filterGroup_;
     QTableView *table_;
     GameGrid *grid_;
     QStackedWidget *views_;
@@ -140,9 +146,11 @@ private:
     QString detailGameId_;
     Cover *cover_;
     QWidget *playedTimeRow_, *developerRow_, *vndbRow_, *detailActionBar_;
-    QLabel *status_, *setupState_, *syncState_, *description_, *playtimeValue_, *tags_;
+    SynopsisView *synopsis_;
+    QLabel *status_, *setupState_, *syncState_, *playtimeValue_, *tags_;
     QLabel *timePlayed_, *lastPlayed_, *detailDeveloper_, *detailVndbLink_;
     QLabel *rootLabel_, *title_, *originalTitle_, *detail_, *notice_, *libraryCount_;
+    Notice noticeKind_ = Notice::General;
     QLabel *synopsisHeading_, *tagsHeading_;
     QPushButton *scanButton_, *detailPrimaryAction_, *detailManageAction_;
     QToolButton *detailMoreAction_;

@@ -156,17 +156,19 @@ int main(int argc, char **argv) {
         require(table->model()->rowCount() == 1 && !table->model()->index(0, 0).data(RemoteRole).toBool(), "local filter");
         remoteFilter->click();
         require(table->model()->rowCount() == 1 && table->model()->index(0, 0).data(RemoteRole).toBool(), "LAN filter");
-        resetFilter->click();
         QModelIndex second;
         for (int row = 0; row < table->model()->rowCount(); ++row) {
             const auto index = table->model()->index(row, 0);
             if (index.data(RemoteRole).toBool()) second = index;
         }
         require(second.isValid(), "second remote game remains"); table->setCurrentIndex(second);
+        const auto secondName = second.data().toString();
         // QListView emits activated for both double-click and keyboard activation.
         require(QMetaObject::invokeMethod(grid, "activated", Qt::DirectConnection, Q_ARG(QModelIndex, second)), "activate remote card");
         require(waitFor([&] { return target.games().size() == 2 && table->model()->rowCount() == 2; }), "activation must install once and replace the card");
         require(waitFor(prepared), "activation must also prepare the installed game without playing");
+        require(resetFilter->isChecked() && grid->currentIndex().data().toString() == secondName,
+                "LAN filter hid the newly installed game");
         for (int row = 0; row < 2; ++row) require(!table->model()->index(row, 0).data(RemoteRole).toBool(), "installed cards are local");
         const auto localId = target.games().first().id;
         auto original = source.games().first();

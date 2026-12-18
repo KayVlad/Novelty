@@ -6,6 +6,7 @@
 #include "app_settings.h"
 #include <QtWidgets/qapplication.h>
 #include <QtWidgets/qlabel.h>
+#include <QtWidgets/qpushbutton.h>
 #include <QtWidgets/qdialog.h>
 #include <QtWidgets/qlistwidget.h>
 #include <QtGui/qevent.h>
@@ -74,6 +75,9 @@ int main(int argc, char **argv) {
             inspectPlaytime(window, true, false, "stats-playtime-empty");
             window.launch();
             require(waitFor([&] { return readPlaytime(root, game.id).active; }), "GUI did not start a tracked session");
+            auto play = window.findChild<QPushButton *>("detailPrimaryAction");
+            require(waitFor([&] { return label(window, "libraryNotice") == "Playing " + game.name &&
+                play && play->text() == "Running" && !play->isEnabled(); }), "launcher did not switch from Starting to Running");
             require(waitFor([&] { return label(window, "gameLastPlayed") == "Today"; }), "last played does not update live");
         } // Close the GUI while the existing detached monitor and real subprocess run.
         require(readPlaytime(root, game.id).active, "closing GUI stopped tracking");

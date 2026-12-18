@@ -1,6 +1,65 @@
 #include "window_internal.h"
+#include <QtCore/qregularexpression.h>
 
 namespace novelty {
+SynopsisView::SynopsisView(const QString &labelName, QWidget *parent) : QWidget(parent) {
+    setProperty("synopsisView", true);
+    auto layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(5);
+    text_ = new QLabel(this);
+    text_->setObjectName(labelName);
+    text_->setTextFormat(Qt::PlainText);
+    text_->setWordWrap(true);
+    text_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    text_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    layout->addWidget(text_);
+    toggle_ = new QToolButton(this);
+    toggle_->setObjectName(labelName + "Toggle");
+    toggle_->setProperty("synopsisToggle", true);
+    toggle_->setCheckable(true);
+    toggle_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    toggle_->setCursor(Qt::PointingHandCursor);
+    layout->addWidget(toggle_, 0, Qt::AlignLeft);
+    connect(toggle_, &QToolButton::toggled, this, [this] { render(); });
+    hide();
+}
+
+void SynopsisView::setSynopsis(const QString &gameId, const QString &text) {
+    if (gameId_ == gameId && full_ == text.trimmed()) return;
+    gameId_ = gameId;
+    full_ = text.trimmed();
+    preview_ = full_;
+    constexpr int limit = 320;
+    if (full_.size() > limit) {
+        // Keep combining marks, emoji and surrogate pairs together, even in unspaced text.
+        static const QRegularExpression grapheme(R"(\X)");
+        auto clusters = grapheme.globalMatch(full_);
+        int end = 0, word = 0;
+        while (clusters.hasNext()) {
+            const auto next = clusters.next().capturedEnd();
+            if (next > limit) break;
+            end = int(next);
+            if (full_.at(end - 1).isSpace()) word = end;
+        }
+        preview_ = full_.left(word >= 240 ? word : end).trimmed() + "…";
+    }
+    const QSignalBlocker block(toggle_);
+    toggle_->setChecked(false);
+    render();
+    setVisible(!full_.isEmpty());
+}
+
+void SynopsisView::render() {
+    const bool expanded = toggle_->isChecked();
+    text_->setText(expanded ? full_ : preview_);
+    toggle_->setVisible(full_ != preview_);
+    toggle_->setText(expanded ? "View less" : "View more");
+    toggle_->setAccessibleName(expanded ? "View less of the synopsis" : "View full synopsis");
+    toggle_->setArrowType(expanded ? Qt::UpArrow : Qt::DownArrow);
+}
+
+
 QWidget *pathField(QLineEdit *edit, QWidget *parent, bool directory, const QString &caption, QLineEdit *initialFolder) {
     auto box = new QWidget(parent); auto row = new QHBoxLayout(box); row->setContentsMargins(0, 0, 0, 0);
     row->addWidget(edit); auto browse = new QPushButton("Browse…", box); row->addWidget(browse);

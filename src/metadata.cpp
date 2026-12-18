@@ -26,11 +26,11 @@ QJsonArray asArray(const QStringList &list) {
     QJsonArray array; for (const auto &item : list) array.append(item); return array;
 }
 QString plainDescription(QString source) {
-    source.remove('\r');
+    source.replace("\r\n", "\n").replace('\r', '\n');
     // VNDB descriptions use BBCode. Keep plain text in the launcher, never render remote markup.
     static const QRegularExpression markup("\\[/?[a-z][a-z0-9]*(?:=[^\\]]*)?\\]", QRegularExpression::CaseInsensitiveOption);
     source.remove(markup);
-    return source.trimmed().left(12000);
+    return source.trimmed();
 }
 QString expectedTime(const QJsonObject &vn) {
     const int minutes = vn["length_minutes"].toInt();

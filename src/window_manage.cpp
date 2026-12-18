@@ -57,13 +57,6 @@ QLabel *manageHeading(const QString &text, QWidget *parent) {
     label->setProperty("sectionHeading", true);
     return label;
 }
-QString shortDescription(const QString &description) {
-    const auto text = description.simplified();
-    if (text.size() <= 320) return text;
-    int end = text.lastIndexOf(' ', 320);
-    if (end < 240) end = 320;
-    return text.left(end).trimmed() + "…";
-}
 QString overviewStatusText(const QString &status) {
     if (QStringList{"umu missing", "Choose runner", "Runner unavailable", "Runner changed"}.contains(status))
         return "Needs setup";
@@ -198,10 +191,7 @@ private:
         overviewOriginal_ = manageDetail(overviewForm_, "Original title", {});
         overviewDeveloper_ = manageDetail(overviewForm_, "Developer", {});
 
-        overviewDescription_ = new QLabel(overview);
-        overviewDescription_->setObjectName("manageDescription");
-        overviewDescription_->setWordWrap(true);
-        overviewDescription_->setTextFormat(Qt::PlainText);
+        overviewDescription_ = new SynopsisView("manageDescription", overview);
         overviewLayout->addWidget(overviewDescription_);
 
         overviewTags_ = new QLabel(overview);
@@ -398,9 +388,7 @@ private:
         const auto original = data["original_title"].toString().trimmed();
         overviewForm_->setRowVisible(overviewOriginal_, !original.isEmpty() && original != g_.name);
         overviewForm_->setRowVisible(overviewDeveloper_, !devs.isEmpty());
-        const auto summary = data["description"].toString();
-        overviewDescription_->setText(shortDescription(summary));
-        overviewDescription_->setVisible(!summary.isEmpty());
+        overviewDescription_->setSynopsis(g_.id, data["description"].toString());
         renderTags();
         const auto cover = cachedCover(metadataCoverPath(lib().dataRoot(), g_.id));
         if (!cover.isNull()) overviewCover_->setPixmap(QPixmap::fromImage(cover).scaled(overviewCover_->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
@@ -1946,7 +1934,8 @@ private:
     QFormLayout *overviewForm_ = nullptr;
     QLabel *overviewCover_ = nullptr, *overviewTitle_ = nullptr, *overviewStatus_ = nullptr;
     QLabel *overviewRecipe_ = nullptr, *overviewExecutable_ = nullptr, *overviewOriginal_ = nullptr;
-    QLabel *overviewDeveloper_ = nullptr, *overviewDescription_ = nullptr, *overviewTags_ = nullptr;
+    QLabel *overviewDeveloper_ = nullptr, *overviewTags_ = nullptr;
+    SynopsisView *overviewDescription_ = nullptr;
     QToolButton *allTags_ = nullptr;
     QPushButton *editMetadata_ = nullptr;
 

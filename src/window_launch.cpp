@@ -270,7 +270,14 @@ void Window::launchGame(const QString &id, bool prepareOnly, const QString &tool
         }
         hookRunning_ = withHook;
         pendingLaunch_ = g.id; pendingInstaller_ = installing; pendingPrepare_ = prepareOnly; launchStarted_ = QDateTime::currentMSecsSinceEpoch();
-        launchPoll_.start(); selectGame(); message(debugWine ? "Launching once with Wine debug…" : installing ? "Opening installer… Choose C:\\NoveltyGames\\" + QFileInfo(g.folder).fileName() + " as the destination." : extra ? "Starting executable…" : !tool.isEmpty() ? "Opening " + tool + "…" : prepareOnly ? "Preparing game…" : "Starting game…");
+        launchPoll_.start();
+        selectGame();
+        if (debugWine) message("Launching once with Wine debug…");
+        else if (installing) message("Opening installer… Choose C:\\NoveltyGames\\" + QFileInfo(g.folder).fileName() + " as the destination.");
+        else if (extra) message("Starting executable…");
+        else if (!tool.isEmpty()) message("Opening " + tool + "…");
+        else if (prepareOnly) message("Preparing game…");
+        else message("Starting game…", Notice::Starting);
     } catch (const std::exception &e) {
         if (withHook && hookInspector_ && !hookRunning_) {
             hookInspector_->finish();

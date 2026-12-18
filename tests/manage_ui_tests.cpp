@@ -222,7 +222,15 @@ int main(int argc, char **argv) {
             check(allTags->isVisible() && !control<QLabel>(dialog, "manageTags")->text().contains("Tag 7"), "Overview did not limit tags");
             allTags->click(); check(control<QLabel>(dialog, "manageTags")->text().contains("Tag 18"), "remaining tags unavailable");
             allTags->click(); check(!control<QLabel>(dialog, "manageTags")->text().contains("Tag 7"), "tag collapse failed");
-            check(control<QLabel>(dialog, "manageDescription")->text().size() <= 321, "Overview description is unbounded");
+            auto synopsis = control<QLabel>(dialog, "manageDescription");
+            auto more = control<QToolButton>(dialog, "manageDescriptionToggle");
+            check(synopsis->text().size() <= 321 && more->isVisible() && more->text() == "View more", "Overview description is unbounded");
+            more->click();
+            check(synopsis->text() == library.game(game.id).metadata["description"].toString().trimmed() &&
+                  more->text() == "View less", "Overview did not show the full synopsis");
+            preview(dialog, 0, "synopsis-overview-expanded");
+            more->click();
+            check(synopsis->text().size() <= 321, "Overview did not collapse");
             auto backend = control<QComboBox>(dialog, "gameBackend");
             auto proton = control<QComboBox>(dialog, "gameRunner");
             check(proton->currentText() == QFileInfo(runner).fileName() && proton->currentData().toString() == runner && proton->toolTip() == runner,

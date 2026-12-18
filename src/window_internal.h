@@ -71,6 +71,17 @@
 
 
 namespace novelty {
+class SynopsisView final : public QWidget {
+public:
+    SynopsisView(const QString &labelName, QWidget *parent);
+    void setSynopsis(const QString &gameId, const QString &text);
+private:
+    void render();
+    QLabel *text_;
+    QToolButton *toggle_;
+    QString gameId_, full_, preview_;
+};
+
 class OperationProgress : public QDialog {
 public:
     using QDialog::QDialog;

@@ -110,8 +110,10 @@ void Window::queryPeerGames(const TrustedPeer &peer) {
         if (!error.isEmpty()) {
             bool changed = onlinePeers_.remove(peer.fingerprint);
             for (auto &game : peerGames_[peer.fingerprint]) if (game.online) { game.online = false; changed = true; }
-            if (changed) refresh();
-            message(peer.name + " is unavailable: " + error + " Retrying automatically.");
+            if (changed) {
+                refresh();
+                if (pendingLaunch_.isEmpty()) message(peer.name + " is unavailable: " + error + " Retrying automatically.");
+            }
         } else {
             peerLastAttempt_[peer.fingerprint] = QDateTime::currentMSecsSinceEpoch() + 25000;
             if (!onlinePeers_.contains(peer.fingerprint)) { onlinePeers_.insert(peer.fingerprint); selectGame(); }
@@ -281,8 +283,7 @@ void Window::installFromPeer() {
                 catch (const std::exception &) { /* Keep the installation even if following fails. */ }
                 const bool viewingTransfer = selected().id == selectedId;
                 refresh();
-                if (viewingTransfer) for (int i = 0; i < model_->games.size(); ++i) if (model_->games[i].id == id)
-                    table_->setCurrentIndex(proxy_->mapFromSource(model_->index(i, 0)));
+                if (viewingTransfer) revealGame(id);
                 row->updateProgress("Checking initial saves");
                 auto work = std::async(std::launch::async, [root = library_->root(), id, fingerprint] {
                     Library worker(root);

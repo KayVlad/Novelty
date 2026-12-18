@@ -19,6 +19,7 @@ public:
     using QSortFilterProxyModel::QSortFilterProxyModel;
     int filter = 0, order = 0;
     QHash<QString, GamePlaytimeSummary> stats;
+    bool matchesSearch(int row) const { return QSortFilterProxyModel::filterAcceptsRow(row, {}); }
     void readStats(const QString &root) {
         stats.clear();
         if (order != 1 && order != 2) return;
@@ -266,14 +267,14 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     proxy_ = libraryProxy;
     auto filters = new QHBoxLayout;
     filters->setSpacing(6);
-    auto filterGroup = new QButtonGroup(this);
+    filterGroup_ = new QButtonGroup(this);
     const QStringList labels{"All", "Installed", "LAN", "Needs setup", "Uninstalled"};
     for (int i = 0; i < labels.size(); ++i) {
         auto pill = new QPushButton(labels[i], workspace);
         pill->setObjectName("libraryFilter" + QString::number(i));
         pill->setCheckable(true); pill->setChecked(i == 0);
         pill->setProperty("filter", true);
-        filterGroup->addButton(pill, i); filters->addWidget(pill);
+        filterGroup_->addButton(pill, i); filters->addWidget(pill);
     }
     filters->addStretch();
     auto sort = new QComboBox(workspace); sort->setObjectName("librarySort");
@@ -284,7 +285,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     filters->addWidget(sortLabel); filters->addWidget(sort);
     filters->addSpacing(6); filters->addWidget(modes);
     workspaceLayout->addLayout(filters);
-    connect(filterGroup, &QButtonGroup::idClicked, this, [this, libraryProxy](int index) {
+    connect(filterGroup_, &QButtonGroup::idClicked, this, [this, libraryProxy](int index) {
         libraryProxy->filter = index;
         libraryProxy->invalidate();
         if (!table_->currentIndex().isValid() && proxy_->rowCount()) table_->selectRow(0);
@@ -413,9 +414,9 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     for (auto label : {emptyIcon, emptyTitle_, emptyHint_}) emptyLayout->addWidget(label, 0, Qt::AlignHCenter);
     emptyLayout->addSpacing(6); emptyLayout->addWidget(emptyAction_, 0, Qt::AlignHCenter);
     emptyLayout->addStretch();
-    connect(emptyAction_, &QPushButton::clicked, this, [this, filterGroup, libraryProxy, add] {
+    connect(emptyAction_, &QPushButton::clicked, this, [this, libraryProxy, add] {
         if (libraryProxy->filter || !search_->text().isEmpty()) {
-            filterGroup->button(0)->click();
+            filterGroup_->button(0)->click();
             search_->clear();
             search_->setFocus();
         } else if (rootPath_.isEmpty()) firstRunSetup();
@@ -521,7 +522,8 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
 
     synopsisHeading_ = new QLabel("SYNOPSIS", content); synopsisHeading_->setProperty("microHeading", true);
     info->addWidget(synopsisHeading_);
-    description_ = new QLabel("No description.", content); description_->setObjectName("gameDescription"); description_->setWordWrap(true); description_->setTextFormat(Qt::PlainText); info->addWidget(description_);
+    synopsis_ = new SynopsisView("gameDescription", content);
+    info->addWidget(synopsis_);
 
     tagsHeading_ = new QLabel("TAGS", content); tagsHeading_->setProperty("microHeading", true);
     info->addWidget(tagsHeading_);
@@ -554,6 +556,13 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         QWidget { background: #091321; color: #e4ecf6; font-size: 13.5px; }
         QLabel { background: transparent; }
         QLabel[muted="true"], QLabel#libraryNotice { color: #95abc4; font-size: 12.5px; }
+        QWidget[synopsisView="true"] { background: transparent; }
+        QToolButton[synopsisToggle="true"] {
+            background: transparent; color: #87c6ff; border: 1px solid transparent;
+            padding: 4px 6px; min-height: 22px; border-radius: 6px; font-size: 13px;
+        }
+        QToolButton[synopsisToggle="true"]:hover { background: #193553; color: #c8e5ff; }
+        QToolButton[synopsisToggle="true"]:focus { border-color: #69b4ff; }
         QLabel#gameDescription { color: #b7c8dd; font-size: 13px; }
         QLabel#gameOriginalTitle { color: #8ea6c2; font-size: 12px; }
         QLabel[microHeading="true"] { color: #9ab4d1; font-size: 11px; font-weight: 700; letter-spacing: 0.7px; margin-top: 2px; }
@@ -719,7 +728,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     connect(grid_, &QListView::activated, detailPrimaryAction_, &QPushButton::click);
     scanDelay_.setSingleShot(true); scanDelay_.setInterval(1500);
     connect(&watcher_, &QFileSystemWatcher::directoryChanged, this, [this] { scanDelay_.start(); });
-    connect(&scanDelay_, &QTimer::timeout, this, [this] { if (pendingLaunch_.isEmpty()) scan(); });
+    connect(&scanDelay_, &QTimer::timeout, this, [this] { if (pendingLaunch_.isEmpty()) startScan(true); });
     scanPoll_.setInterval(60);
     connect(&scanPoll_, &QTimer::timeout, this, [this] {
         if (importing_) return;
@@ -740,9 +749,10 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
             refresh();
             for (const auto &g : library_->games()) if (!existing.contains(g.id)) queueAutomaticMetadata(g.id);
             if (copyTracker_.waiting()) {
-                message(QString("%1 new folder(s): waiting for copying to settle… Existing games remain available.").arg(copyTracker_.waiting()));
+                message(QString("%1 new folder(s): waiting for copying to settle… Existing games remain available.").arg(copyTracker_.waiting()), Notice::Copying);
                 scanDelay_.start(2000);
-            } else {
+            } else if (added || moved || !failed.isEmpty() ||
+                       noticeKind_ == Notice::Scanning || noticeKind_ == Notice::Copying) {
                 message(QString("%1 %2 · %3 new · %4 relinked").arg(model_->games.size())
                             .arg(model_->games.size() == 1 ? "game" : "games").arg(added).arg(moved) +
                         (failed.isEmpty() ? "" : " · Some folders could not be watched. Rescan after copying."));
@@ -763,13 +773,18 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
             const auto state = j["state"].toString();
             if (model_->updateState(*library_, pendingLaunch_)) selectGame();
             const bool active = library_->supervisorActive(pendingLaunch_);
+            if (active && state == "Running" && noticeKind_ == Notice::Starting)
+                message("Playing " + library_->game(pendingLaunch_).name);
             const auto recovery = active ? QString() : library_->recoveryIssue(pendingLaunch_);
             if (!active && (state != "Starting" || !recovery.isEmpty())) {
                 const auto completedId = pendingLaunch_;
                 const bool completedInstaller = pendingInstaller_;
                 const bool completedPrepare = pendingPrepare_;
                 launchPoll_.stop(); finishHook(); pendingLaunch_.clear(); pendingInstaller_ = false; pendingPrepare_ = false;
-                refresh(); message(recovery.isEmpty() ? j["message"].toString(state) : recovery); scanDelay_.start();
+                const auto result = j["message"].toString();
+                refresh();
+                message(!recovery.isEmpty() ? recovery : result.isEmpty() ? state : result);
+                scanDelay_.start();
                 if (completedPrepare && recovery.isEmpty() && state == "Ready" &&
                     !loadSaveServerConfig(*library_).enabled &&
                     !importedSaveCandidates(*library_, completedId).isEmpty()) {
@@ -799,7 +814,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         refreshPeerGames(); retryPendingServerSaves(); selectGame();
     });
     playtimeTimer_.setInterval(1000);
-    connect(&playtimeTimer_, &QTimer::timeout, this, [this] { if (library_ && isVisible()) updatePlaytime(); });
+    connect(&playtimeTimer_, &QTimer::timeout, this, [this] { if (library_ && isVisible() && !isMinimized()) updatePlaytime(); });
     playtimeTimer_.start();
     selectGame();
     const auto initial = root.isEmpty() ? loadAppSettings()["gamesRoot"].toString() : root;
@@ -954,7 +969,10 @@ void Window::retryPendingServerSaves() {
         }
     } catch (const std::exception &error) { message(QString::fromUtf8(error.what())); }
 }
-void Window::message(const QString &s) { notice_->setText(s); }
+void Window::message(const QString &s, Notice kind) {
+    noticeKind_ = kind;
+    notice_->setText(s);
+}
 void Window::updateRootLink() {
     rootLabel_->setToolTip(rootPath_);
     const auto label = QFontMetrics(rootLabel_->font()).elidedText(rootPath_, Qt::ElideMiddle, 375).toHtmlEscaped();
@@ -1043,7 +1061,7 @@ void Window::openRoot(const QString &root, bool allowCreation, const QString &in
     }
     updateRootLink(); refresh();
     if (!saveRecovery.isEmpty()) message(saveRecovery.join("\n"));
-    QTimer::singleShot(0, this, [this] { scan(); });
+    QTimer::singleShot(0, this, [this, quiet = !saveRecovery.isEmpty()] { startScan(quiet); });
 }
 void Window::chooseRoot() {
     if (rootPath_.isEmpty()) { firstRunSetup(); return; }
@@ -1068,22 +1086,39 @@ void Window::refresh() {
     if (!table_->currentIndex().isValid() && proxy_->rowCount() > 0) table_->selectRow(0);
     selectGame();
 }
+void Window::revealGame(const QString &id) {
+    for (int row = 0; row < model_->games.size(); ++row) {
+        if (model_->games[row].id != id) continue;
+        const auto source = model_->index(row, 0);
+        if (!search_->text().isEmpty() && !static_cast<LibraryProxy *>(proxy_)->matchesSearch(row)) search_->clear();
+        if (!proxy_->mapFromSource(source).isValid()) filterGroup_->button(0)->click();
+        const auto index = proxy_->mapFromSource(source);
+        table_->setCurrentIndex(index);
+        if (grid_->isVisible()) grid_->scrollTo(index);
+        else table_->scrollTo(index);
+        return;
+    }
+}
 void Window::updatePlaytime() {
     const auto game = selected();
-    listForceClose_->setVisible(library_ && rootAvailable() && !game.id.isEmpty() &&
-        !model_->remoteGames.contains(game.id) && canForceCloseGame(*library_, game.id));
-    playedTimeRow_->hide();
-    for (auto label : {timePlayed_, lastPlayed_}) { label->setText("—"); label->setToolTip({}); }
-    if (!library_ || game.id.isEmpty() || !rootAvailable() || model_->remoteGames.contains(game.id)) return;
-    try {
+    const bool local = library_ && !game.id.isEmpty() && !model_->remoteGames.contains(game.id) && rootAvailable();
+    listForceClose_->setVisible(local && canForceCloseGame(*library_, game.id));
+    QString played = "—", last = "—", tip;
+    bool showTime = false;
+    if (local) try {
         const auto stats = playtimeSummaries(library_->root(), game.id).value(game.id);
-        timePlayed_->setText(formatTrackedTime(stats.foregroundMs));
-        playedTimeRow_->setVisible(stats.foregroundMs > 0);
-        if (stats.incompleteForeground) timePlayed_->setToolTip("Only verified foreground time is included. Some history has no foreground measurements.");
-        lastPlayed_->setText(formatLastPlayed(stats.lastPlayed));
+        played = formatTrackedTime(stats.foregroundMs);
+        showTime = stats.foregroundMs > 0;
+        if (stats.incompleteForeground) tip = "Only verified foreground time is included. Some history has no foreground measurements.";
+        last = formatLastPlayed(stats.lastPlayed);
     } catch (const std::exception &error) {
-        timePlayed_->setText("Unavailable"); timePlayed_->setToolTip(QString::fromUtf8(error.what()));
+        played = "Unavailable";
+        tip = QString::fromUtf8(error.what());
     }
+    timePlayed_->setText(played);
+    timePlayed_->setToolTip(tip);
+    lastPlayed_->setText(last);
+    playedTimeRow_->setVisible(showTime);
 }
 void Window::selectGame() {
     const int totalCount = model_->games.size();
@@ -1148,7 +1183,6 @@ void Window::selectGame() {
     listAddToSteam_->setVisible(valid && !remote && g.backend != "steam");
     listAddToSteam_->setEnabled(valid && accessible && !remote && g.backend != "steam" && !g.executable.isEmpty() && !g.uninstalled && !g.installPending);
     listStats_->setEnabled(valid && accessible && !remote);
-    listForceClose_->setVisible(valid && accessible && !remote && canForceCloseGame(*library_, g.id));
     listOpenDirectory_->setVisible(!remote); listOpenPrefix_->setVisible(!remote);
     listOpenDirectory_->setEnabled(valid && accessible && !remote && QFileInfo(g.folder).isDir());
     listOpenPrefix_->setEnabled(valid && accessible && !remote && g.backend == "umu" && QFileInfo(library_->prefix(g.id)).isDir());
@@ -1159,7 +1193,8 @@ void Window::selectGame() {
 
     detailActionBar_->setVisible(valid);
     const auto primary = remote ? listInstall_ : listPlay_;
-    detailPrimaryAction_->setText(primary->text());
+    const bool playing = valid && pendingLaunch_ == g.id && index.data(StatusRole).toString() == "Running";
+    detailPrimaryAction_->setText(playing ? "Running" : primary->text());
     detailPrimaryAction_->setIcon(primary->icon());
     detailPrimaryAction_->setEnabled(primary->isEnabled());
     detailManageAction_->setVisible(!remote);
@@ -1180,10 +1215,8 @@ void Window::selectGame() {
     metadata.remote = remote;
     if (remote && !metadata.cover.isNull()) metadata.cover = metadata.cover.convertToFormat(QImage::Format_Grayscale8);
     cover_->setGame(valid ? g.name : QString(), metadata);
-    description_->setText(metadata.description.isEmpty() ? "No description." :
-        (metadata.description.size() > 500 ? metadata.description.left(500).trimmed() + "…" : metadata.description));
+    synopsis_->setSynopsis(g.id, metadata.description);
     synopsisHeading_->setVisible(!metadata.description.trimmed().isEmpty());
-    description_->setVisible(!metadata.description.trimmed().isEmpty());
     updatePlaytime();
     const auto expected = metadata.playtime.value_or(QString()).trimmed();
     playtimeValue_->setText(expected.isEmpty() ? "—" : expected);
@@ -1245,7 +1278,8 @@ void Window::selectGame() {
         detail_->hide();
     }
 }
-void Window::scan() {
+void Window::scan() { startScan(false); }
+void Window::startScan(bool background) {
     refreshPeerGames();
     if (removing_ || importing_ || pendingScan_.valid() || !pendingLaunch_.isEmpty()) return;
     if (!library_) {
@@ -1266,7 +1300,9 @@ void Window::scan() {
         if (hygiene.changed()) recovered.append(hygiene.summary());
         auto found = scanDiscovery(root, known); found.recoveryMessages = recovered; return found;
     });
-    scanButton_->setEnabled(false); message("Checking for new games…"); scanPoll_.start();
+    scanButton_->setEnabled(false);
+    if (!background) message("Checking for new games…", Notice::Scanning);
+    scanPoll_.start();
 }
 void Window::addGame() {
     if (!library_) { chooseRoot(); if (!library_) return; }
@@ -1353,7 +1389,7 @@ void Window::addGame() {
     markPrimary(submit);
     connect(tabs, &QTabWidget::currentChanged, &dialog, [=](int index) { submit->setText(index == 0 ? "Move to Games" : "Run installer"); error->clear(); });
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QString addedId, importWarning; bool installing = false, movedFolder = false, metaTimedOut = false;
+    QString addedId, importWarning; bool installing = false, movedFolder = false;
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
         try {
             installing = tabs->currentIndex() == 1;
@@ -1377,66 +1413,20 @@ void Window::addGame() {
                 });
                 poll.start(40); progress.show(); wait.exec(); poll.stop();
                 const auto result = transfer.get(); addedId = result.game.id; importWarning = result.warning; movedFolder = result.moved;
-                if (result.game.metadata.isEmpty() && !result.game.name.trimmed().isEmpty() && !result.game.installPending) {
-                    progressText->setText("Fetching game info and cover…");
-                    QEventLoop metaWait;
-                    QTimer metaTimeout; metaTimeout.setSingleShot(true);
-                    auto metaDone = std::make_shared<bool>(false);
-                    auto timedOut = std::make_shared<bool>(false);
-                    QPointer<QEventLoop> loopPtr(&metaWait);
-                    const int generation = autoMetadataGeneration_;
-                    connect(&metaTimeout, &QTimer::timeout, &metaWait, [metaDone, timedOut, loopPtr] {
-                        if (*metaDone) return;
-                        *metaDone = true; *timedOut = true;
-                        if (loopPtr) loopPtr->quit();
-                    });
-                    metaTimeout.start(6000);
-                    autoMetadataClient_->search(result.game.name,
-                        [this, generation, addedId, name = result.game.name, metaDone, loopPtr](const QJsonArray &hits, const QString &err) {
-                            if (*metaDone || generation != autoMetadataGeneration_) return;
-                            const auto match = err.isEmpty() ? bestVndbMatch(name, hits) : QString();
-                            if (match.isEmpty()) {
-                                *metaDone = true;
-                                if (loopPtr) loopPtr->quit();
-                                return;
-                            }
-                            autoMetadataClient_->fetch(match,
-                                [this, generation, addedId, metaDone, loopPtr](const QJsonObject &data, const QByteArray &image, const QString &) {
-                                    if (*metaDone || generation != autoMetadataGeneration_) return;
-                                    if (!data.isEmpty() && rootAvailable()) try {
-                                        if (library_->game(addedId).metadata.isEmpty()) {
-                                            library_->setMetadata(addedId, data);
-                                            if (!image.isEmpty()) {
-                                                const auto path = metadataCoverPath(library_->dataRoot(), addedId);
-                                                if (saveMetadataCover(path, image)) invalidateCover(path);
-                                            }
-                                            try { refreshSaveDiscovery(*library_, library_->game(addedId)); }
-                                            catch (const std::exception &) {}
-                                        }
-                                    } catch (const std::exception &) {}
-                                    *metaDone = true;
-                                    if (loopPtr) loopPtr->quit();
-                                });
-                        });
-                    if (!*metaDone) metaWait.exec();
-                    metaTimeout.stop();
-                    metaTimedOut = *timedOut;
-                }
                 progress.close(); importing_ = false;
             }
             dialog.accept();
         } catch (const std::exception &e) { importing_ = false; error->setText(QString::fromUtf8(e.what())); }
     });
     if (dialog.exec() != QDialog::Accepted) return;
-    search_->clear(); refresh();
-    for (int row = 0; row < model_->games.size(); ++row) if (model_->games[row].id == addedId)
-        table_->setCurrentIndex(proxy_->mapFromSource(model_->index(row, 0)));
-    if (installing) launch(false, {}, {}, true);
+    refresh();
+    revealGame(addedId);
+    if (installing) launchGame(addedId, false, {}, {}, true);
     else {
         message(importWarning.isEmpty() ? (movedFolder ? "Game folder moved into Games and scanned." : "Game folder scanned in Games.") : importWarning);
-        if (metaTimedOut) queueAutomaticMetadata(addedId);
         scanDelay_.start();
         if (library_->game(addedId).executable.isEmpty()) chooseExecutable(addedId);
+        queueAutomaticMetadata(addedId);
     }
 }
 void Window::queueAutomaticMetadata(const QString &id) {
@@ -1478,7 +1468,7 @@ void Window::startNextAutomaticMetadata() {
                             const auto path = metadataCoverPath(library_->dataRoot(), id);
                             if (saveMetadataCover(path, image)) invalidateCover(path);
                         }
-                        try { refreshSaveDiscovery(*library_, library_->game(id)); }
+                        try { if (!library_->busy(id)) refreshSaveDiscovery(*library_, library_->game(id)); }
                         catch (const std::exception &) {}
                         refresh();
                     }
