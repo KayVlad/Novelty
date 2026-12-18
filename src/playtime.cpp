@@ -1,4 +1,7 @@
 #include "playtime.h"
+#include <QtCore/qcryptographichash.h>
+#include <QtCore/qjsondocument.h>
+#include <QtCore/qjsonobject.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qlocale.h>
 #include <QtCore/quuid.h>
@@ -96,6 +99,120 @@ private:
 QString utc(const QDateTime &date) { return date.toUTC().toString(Qt::ISODateWithMs); }
 }
 
+QHash<QString, QString> playtimeRevisions(const QString &root) {
+    Database database(root, false);
+    QHash<QString, QString> revisions;
+    if (!database.hasTable()) return revisions;
+    QSqlQuery query(database.db);
+    if (!query.exec("SELECT game_id,session_id FROM play_sessions WHERE state IN ('completed','interrupted') "
+                    "ORDER BY game_id,session_id")) fail(query.lastError().text());
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    QString game;
+    while (query.next()) {
+        if (game != query.value(0).toString()) {
+            if (!game.isEmpty()) revisions.insert(game, QString::fromLatin1(hash.result().toHex()));
+            hash.reset();
+            game = query.value(0).toString();
+        }
+        hash.addData(query.value(1).toByteArray());
+    }
+    if (!game.isEmpty()) revisions.insert(game, QString::fromLatin1(hash.result().toHex()));
+    return revisions;
+}
+
+QJsonArray playtimePage(const QString &root, const QString &gameId, const QString &after) {
+    Database database(root, false);
+    QJsonArray page;
+    if (!database.hasTable()) return page;
+    const bool days = database.hasTable("play_focus_days");
+    QSqlQuery query(database.db);
+    QString sql = "SELECT s.session_id,s.started_utc,s.elapsed_ms,s.ended_utc,s.state,s.checkpoint_utc,";
+    sql += database.hasTable("play_focus")
+        ? "f.foreground_ms,f.observed_ms FROM play_sessions s LEFT JOIN play_focus f ON f.session_id=s.session_id "
+        : "NULL,NULL FROM play_sessions s ";
+    query.prepare(sql + "WHERE s.game_id=? AND s.state IN ('completed','interrupted') AND s.session_id>? "
+                        "ORDER BY s.session_id LIMIT 128");
+    query.addBindValue(gameId); query.addBindValue(after.isEmpty() ? QStringLiteral("") : after); execute(query);
+    int bytes = 0;
+    while (query.next()) {
+        QJsonObject row{{"id", query.value(0).toString()}, {"start", query.value(1).toString()},
+                        {"elapsed", query.value(2).toLongLong()}, {"end", query.value(3).toString()},
+                        {"state", query.value(4).toString()}, {"checkpoint", query.value(5).toString()}};
+        if (!query.value(6).isNull()) {
+            row["foreground"] = query.value(6).toLongLong();
+            row["observed"] = query.value(7).toLongLong();
+            QJsonObject slices;
+            if (days) {
+                QSqlQuery day(database.db);
+                day.prepare("SELECT local_day,elapsed_ms FROM play_focus_days WHERE session_id=?");
+                day.addBindValue(query.value(0)); execute(day);
+                while (day.next()) slices[day.value(0).toString()] = day.value(1).toLongLong();
+            }
+            row["days"] = slices;
+        }
+        bytes += QJsonDocument(row).toJson(QJsonDocument::Compact).size() + 1;
+        if (bytes > 48000) {
+            if (page.isEmpty()) fail("Session exceeds LAN page size.");
+            break;
+        }
+        page.append(row);
+    }
+    return page;
+}
+
+int mergePlaytime(const QString &root, const QString &gameId, const QJsonArray &page) {
+    if (page.size() > 128) fail("Oversized history page.");
+    if (page.isEmpty()) return 0;
+    Database database(root, true);
+    database.ensureTable(); database.ensureFocusTables();
+    QSqlQuery q(database.db);
+    if (!q.exec("BEGIN IMMEDIATE")) fail(q.lastError().text());
+    q.prepare("SELECT 1 FROM games WHERE id=? AND NOT EXISTS (SELECT 1 FROM removals WHERE game_id=?)");
+    q.addBindValue(gameId); q.addBindValue(gameId); execute(q);
+    if (!q.next()) fail("Game was removed during history sync.");
+    q.finish();
+    int added = 0;
+    for (const auto &value : page) {
+        const auto row = value.toObject();
+        const auto id = row["id"].toString(), state = row["state"].toString();
+        const auto elapsed = row["elapsed"].toInteger(-1);
+        auto stamp = [&](const char *key) {
+            auto date = QDateTime::fromString(row[key].toString(), Qt::ISODateWithMs);
+            if (!date.isValid() || date.timeSpec() != Qt::UTC) fail("Invalid session timestamp.");
+            return utc(date);
+        };
+        if (QUuid(id).isNull() || QUuid(id).toString(QUuid::WithoutBraces) != id ||
+            (state != "completed" && state != "interrupted") || elapsed < 0 || elapsed > 315576000000LL)
+            fail("Invalid finalized play session.");
+        q.prepare("INSERT INTO play_sessions(session_id,game_id,started_utc,elapsed_ms,ended_utc,state,checkpoint_utc,"
+                  "start_monotonic_ms,boot_id,owner_pid,owner_start_ticks) VALUES(?,?,?,?,?,?,?,0,'',0,'') "
+                  "ON CONFLICT(session_id) DO NOTHING");
+        q.addBindValue(id); q.addBindValue(gameId); q.addBindValue(stamp("start")); q.addBindValue(elapsed);
+        q.addBindValue(state == "completed" ? stamp("end") : QVariant());
+        q.addBindValue(state); q.addBindValue(stamp("checkpoint")); execute(q);
+        if (!q.numRowsAffected()) continue;
+        ++added;
+        if (!row.contains("foreground")) continue;
+        const auto fg = row["foreground"].toInteger(-1), observed = row["observed"].toInteger(-1);
+        if (fg < 0 || fg > observed || observed > elapsed || !row["days"].isObject()) fail("Invalid session counters.");
+        q.prepare("INSERT INTO play_focus VALUES(?,?,?,'Synced from paired device')");
+        q.addBindValue(id); q.addBindValue(fg); q.addBindValue(observed); execute(q);
+        const auto days = row["days"].toObject();
+        auto remaining = fg;
+        for (auto it = days.begin(); it != days.end(); ++it) {
+            const auto ms = it.value().toInteger(-1);
+            const auto day = QDate::fromString(it.key(), Qt::ISODate);
+            if (!day.isValid() || day.toString(Qt::ISODate) != it.key() || ms < 0 || ms > remaining)
+                fail("Invalid playtime day.");
+            remaining -= ms;
+            q.prepare("INSERT INTO play_focus_days VALUES(?,?,?)");
+            q.addBindValue(id); q.addBindValue(it.key()); q.addBindValue(ms); execute(q);
+        }
+    }
+    if (!database.db.commit()) fail(database.db.lastError().text());
+    return added;
+}
+
 void recoverPlaytime(const QString &root, const QString &gameId) {
     QList<QString> stale;
     {
@@ -121,6 +238,33 @@ void recoverPlaytime(const QString &root, const QString &gameId) {
         query.addBindValue(id); execute(query);
     }
 }
+QHash<QString, GamePlaytimeSummary> playtimeSummaries(const QString &root, const QString &id) {
+    Database database(root, false);
+    QHash<QString, GamePlaytimeSummary> results;
+    if (!database.hasTable()) return results;
+    QSqlQuery query(database.db);
+    QString sql = "SELECT s.game_id, SUM(s.elapsed_ms), COUNT(*), MAX(s.started_utc), ";
+    sql += database.hasTable("play_focus")
+        ? "SUM(f.foreground_ms), MAX(f.observed_ms IS NULL OR f.observed_ms<s.elapsed_ms) "
+          "FROM play_sessions s LEFT JOIN play_focus f ON f.session_id=s.session_id "
+        : "0, 1 FROM play_sessions s ";
+    if (!id.isEmpty()) sql += "WHERE s.game_id=? ";
+    query.prepare(sql + "GROUP BY s.game_id");
+    if (!id.isEmpty()) query.addBindValue(id);
+    execute(query);
+    while (query.next()) {
+        GamePlaytimeSummary row;
+        row.gameId = query.value(0).toString();
+        row.totalMs = query.value(1).toLongLong();
+        row.sessions = query.value(2).toLongLong();
+        row.lastPlayed = QDateTime::fromString(query.value(3).toString(), Qt::ISODateWithMs);
+        row.foregroundMs = query.value(4).toLongLong();
+        row.incompleteForeground = query.value(5).toBool();
+        results.insert(row.gameId, row);
+    }
+    return results;
+}
+
 PlaytimeStats readPlaytime(const QString &root, const QString &id, int recentLimit, QDate today) {
     if (recentLimit < 0 || recentLimit > 100) fail("Invalid playtime history limit.");
     recoverPlaytime(root, id);

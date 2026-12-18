@@ -10,9 +10,23 @@ Novelty aims to be as simple as you want and as complex as you need: opinionated
 - **Managed runtimes:** Built-in **Proton Manager** for installing and managing official GE-Proton releases (with SHA-512 verification, background downloads, and optional automatic update checks), external Proton folder registration, automatic Steam Proton detection, and pinned `umu` installation. First Play can provision missing runtimes directly in the app.
 - **Shareable recipes:** Standalone JSON recipes with opinionated built-in defaults (**Visual Novel** with `ja_JP.UTF-8` and `TZ=Asia/Tokyo`, and **Game** with system locale). Import, edit, preview-and-apply, and export per-game recipes without hunting through forum posts. See [examples/recipes/README.md](examples/recipes/README.md) for the schema.
 - **Per-game management:** One place per setting across **Overview** (VNDB metadata & cover art), **Setup** (recipe, executable, working directory, Steam shortcut, apply patch, relink folder), **Playtime**, **Saves**, **Compatibility** (backend, Proton, locale, allowlisted Winetricks verbs, prefix setup), **Advanced** (arguments, environment, Wine tools, recipe export), and **Diagnostics** (live logs & bundle export).
-- **Text hooking (LunaHook):** Right-click a Windows game (or press `Ctrl+Shift+P`) and choose **Play with hook** to extract live dialogue via managed LunaHook (`Settings → Compatibility → Text Hook`). Includes live stream previews, flush/coalescing, repeat cleanup & deduplication, auto-copy to clipboard, a local RFC 6455 WebSocket server (`ws://127.0.0.1:6677`), and a one-click built-in Yomitan-ready browser texthooker page (`http://127.0.0.1:6677/`). See [docs/lunahook.md](docs/lunahook.md).
+- **Text hooking (LunaHook):** Right-click a Windows game (or press `Ctrl+Shift+P`) and choose **Play with hook** to extract live dialogue via managed LunaHook (`Settings → Compatibility → Text Hook`). Includes searchable stream previews and recommendations, ordered speaker and dialogue output, per-game presets, custom H-codes, code page and delay controls, text processing with a live preview, auto-copy to clipboard, a local RFC 6455 WebSocket server (`ws://127.0.0.1:6677`), and a one-click built-in Yomitan-ready browser texthooker page (`http://127.0.0.1:6677/`). See [docs/lunahook.md](docs/lunahook.md).
 - **Playtime tracking:** Detached process-lifetime tracking (**Opened time**) plus active, non-minimized window tracking (**Playtime**) on KDE Plasma 6 / KWin, stored locally in SQLite with 30-day bar/cumulative charts and a 365-day activity heatmap.
 - **Saves, LAN & self-hosted server:** Verified local save snapshots with guarded restore, six-digit-code LAN device pairing, staged P2P game installation (reproducing prefix, recipe, and runner) and save transfer with Undo, plus an optional self-hosted save sync server (`novelty-save-server`).
+
+## Moving between devices
+
+Use **All**, **Installed**, **LAN**, **Needs setup** or **Uninstalled** with the search box. Sort by title, last played, foreground playtime or developer.
+
+Paired devices exchange finished and interrupted play sessions for matching games while both libraries are open. Replay uses the original device’s dates. LAN installs follow their source’s title, VNDB details and preview cover. Editing these locally pauses updates. For an existing linked game, choose **Sync title, VNDB and cover…** to select a source or keep local details.
+
+Before ordinary Play, Novelty checks for a different save snapshot on paired devices. **Play local** skips replacement. **Review saves** fetches the selected device’s progress for verification. The self-hosted server takes over save checks when enabled. Headless launches report differences on stderr and continue locally.
+
+## Keeping progress
+
+**Delete…** offers to uninstall an installed game. Leave local deletion unchecked to keep the library entry, settings, playtime and verified backups. Confirm every save location under **Manage → Saves** first. Uninstall removes the game folder and prefix, including any unmapped files inside them. Native Linux games can use **Browse → Select Ren’Py folder…** for a title under `~/.renpy`. External files stay in place.
+
+After reinstalling, select **Uninstalled → Relink folder…**, prepare the prefix if necessary and restore a snapshot under **Manage → Saves**. Server save deletion has its own confirmation and requires a previously accepted revision. It removes all revisions of that game key. Paired devices retain their copies. Reconnecting a game can bring its play sessions back from a peer.
 
 ## Data Layout
 

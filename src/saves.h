@@ -6,7 +6,7 @@
 namespace novelty {
 
 struct SaveMapping {
-    QString scope; // "game", "appdata", "documents" or advanced "prefix"
+    QString scope; // "game", "appdata", "documents", native "renpy" or advanced "prefix"
     QString path;  // Relative to that scope; never the entire prefix or game folder.
 };
 struct PeerSaveGameLink {

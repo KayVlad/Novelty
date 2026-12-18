@@ -5,9 +5,11 @@
 #include "text_pipeline.h"
 #include "text_websocket.h"
 #include <QtCore/qdatetime.h>
+#include <QtCore/qcryptographichash.h>
 #include <QtCore/qdir.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qjsondocument.h>
+#include <QtCore/qobject.h>
 #include <QtCore/qtimer.h>
 #include <QtCore/qurl.h>
 #include <QtCore/quuid.h>
@@ -23,9 +25,12 @@
 #include <QtWidgets/qcombobox.h>
 #include <QtWidgets/qframe.h>
 #include <QtWidgets/qlabel.h>
+#include <QtWidgets/qlineedit.h>
 #include <QtWidgets/qlistwidget.h>
 #include <QtWidgets/qplaintextedit.h>
 #include <QtWidgets/qpushbutton.h>
+#include <QtWidgets/qscrollbar.h>
+#include <algorithm>
 #include <sys/stat.h>
 #include <stdexcept>
 
@@ -47,13 +52,15 @@ bool isSentenceBoundary(const QString &pending, const QString &incoming) {
 
 HookInspector::HookInspector(const QString &root, const QString &game, const QString &title, QWidget *parent)
     : QDialog(parent), id_(nonce()), dir_(hookDirectory(id_)), token_(nonce()), reply_(nonce()),
-      root_(root), gameId_(game), server_(new QTcpServer(this)),
+      presetPath_(root + "/.novelty/installations/" + game + "/hook-prefs.json"), server_(new QTcpServer(this)),
       wsServer_(std::make_unique<TextWebSocketServer>(this)), flushTimer_(new QTimer(this)) {
     setObjectName("hookInspector");
-    setWindowTitle("Game text — " + title);
-    resize(900, 580);
+    codePath_ = appDataDirectory() + "/hook-codes/" +
+                QCryptographicHash::hash(presetPath_.toUtf8(), QCryptographicHash::Sha256).toHex() + ".json";
+    setWindowTitle("LunaHook — " + title);
+    resize(980, 600);
     setMinimumSize(660, 420);
-    setAttribute(Qt::WA_DeleteOnClose);
+    // Closing the selector hides it. The launch owns capture until finish().
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(16, 14, 16, 14);
@@ -107,7 +114,7 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     dedupeBox_->setToolTip("Ignore consecutive identical lines.");
     cleanRepeatsBox_ = new QCheckBox("Clean repeats", controlsBar);
     cleanRepeatsBox_->setObjectName("hookCleanRepeats");
-    cleanRepeatsBox_->setToolTip("Remove repeated characters (e.g. ここんんににちちはは) and duplicated phrases.");
+    cleanRepeatsBox_->setToolTip("Clean progressive text redraws, doubled characters and repeated phrases.");
     onTopBox_ = new QCheckBox("On top", controlsBar);
     onTopBox_->setObjectName("hookOnTop");
     onTopBox_->setToolTip("Keep this inspector above other windows.");
@@ -118,7 +125,7 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     flushBox_->setObjectName("hookFlushMs");
     for (int ms : {0, 50, 100, 150, 200, 300, 500, 1000})
         flushBox_->addItem(ms == 0 ? "0 ms (instant)" : QString::number(ms) + " ms", ms);
-    flushBox_->setToolTip("Wait briefly to combine character-by-character or chunked hooks before emitting a line. Choose 0 ms for immediate output.");
+    flushBox_->setToolTip("LunaHook line delay. Increase for fragmented text or reduce for faster output. Instant uses the shortest supported delay.");
 
     auto *fontDown = new QPushButton("A−", controlsBar);
     fontDown->setObjectName("hookFontSmaller");
@@ -140,6 +147,85 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     controls->addWidget(fontUp);
     layout->addWidget(controlsBar);
 
+    auto *actions = new QHBoxLayout;
+    auto *advanced = new QPushButton("Hook settings", this);
+    advanced->setCheckable(true);
+    advanced->setObjectName("hookAdvanced");
+    actions->addWidget(advanced);
+    auto *processing = new QPushButton("Text processing…", this);
+    processing->setObjectName("hookProcessing");
+    actions->addWidget(processing);
+    connect(processing, &QPushButton::clicked, this, [this] { editFilters(); });
+    savePresetBtn_ = new QPushButton("Save preset", this);
+    savePresetBtn_->setObjectName("hookSavePreset");
+    savePresetBtn_->setToolTip("Remember active streams, delay, encoding and filters. Working custom hooks you inserted and selected will be reinserted on this device.");
+    savePresetBtn_->setEnabled(false);
+    actions->addWidget(savePresetBtn_);
+    forgetBtn_ = new QPushButton("Forget preset", this);
+    forgetBtn_->setObjectName("hookForgetPreset");
+    forgetBtn_->setEnabled(false);
+    actions->addWidget(forgetBtn_);
+    actions->addStretch();
+    auto *hide = new QPushButton("Hide", this);
+    hide->setToolTip("Keep capturing. Reopen with Ctrl+Shift+P in Novelty.");
+    actions->addWidget(hide);
+    auto *stopBtn = new QPushButton("Stop hook", this);
+    stopBtn->setObjectName("hookStop");
+    actions->addWidget(stopBtn);
+    layout->addLayout(actions);
+    auto *options = new QWidget(this);
+    auto *optionsLayout = new QHBoxLayout(options);
+    optionsLayout->setContentsMargins(0, 0, 0, 0);
+    codeEdit_ = new QLineEdit(options);
+    codeEdit_->setPlaceholderText("Custom H-code");
+    codeEdit_->setToolTip("Insert a trusted game-specific code. Select the resulting stream and save its preset to reuse it.");
+    codeEdit_->setObjectName("hookCode");
+    codeEdit_->setMaxLength(512);
+    optionsLayout->addWidget(codeEdit_, 1);
+    insertBtn_ = new QPushButton("Insert hook", options);
+    insertBtn_->setObjectName("hookInsert");
+    insertBtn_->setEnabled(false);
+    optionsLayout->addWidget(insertBtn_);
+    pcHooksBtn_ = new QPushButton("Add PC hooks", options);
+    pcHooksBtn_->setObjectName("hookPcHooks");
+    pcHooksBtn_->setEnabled(false);
+    pcHooksBtn_->setToolTip("Try generic Windows text hooks if the game has no usable dialogue stream.");
+    optionsLayout->addWidget(pcHooksBtn_);
+    optionsLayout->addWidget(new QLabel("Code page", options));
+    codePageBox_ = new QComboBox(options);
+    codePageBox_->setObjectName("hookCodePage");
+    codePageBox_->addItem("932 · Shift-JIS", 932);
+    codePageBox_->addItem("65001 · UTF-8", 65001);
+    codePageBox_->addItem("936 · GBK", 936);
+    codePageBox_->addItem("950 · Big5", 950);
+    codePageBox_->addItem("949 · Korean", 949);
+    codePageBox_->addItem("1252 · Western", 1252);
+    codePageBox_->addItem("1251 · Cyrillic", 1251);
+    codePageBox_->setToolTip("Used only for multibyte hooks with no specified encoding.");
+    codePageBox_->setEnabled(false);
+    optionsLayout->addWidget(codePageBox_);
+    options->hide();
+    layout->addWidget(options);
+    connect(advanced, &QPushButton::toggled, options, &QWidget::setVisible);
+    connect(hide, &QPushButton::clicked, this, &QWidget::hide);
+    connect(stopBtn, &QPushButton::clicked, this, [this] { stop("Text capture stopped. The game can keep running."); });
+    connect(savePresetBtn_, &QPushButton::clicked, this, [this] { savePreset(false); });
+    connect(forgetBtn_, &QPushButton::clicked, this, [this] { savePreset(true); });
+    connect(insertBtn_, &QPushButton::clicked, this, [this] {
+        const auto code = codeEdit_->text().trimmed();
+        if (code.isEmpty() || std::any_of(code.cbegin(), code.cend(), [](QChar c) { return !c.isPrint(); })) {
+            status_->setText("Enter a single hook code.");
+            return;
+        }
+        insertedCode_ = code;
+        sendControl("insert " + code);
+    });
+    connect(codeEdit_, &QLineEdit::returnPressed, insertBtn_, &QPushButton::click);
+    connect(pcHooksBtn_, &QPushButton::clicked, this, [this] { sendControl("pchooks"); });
+    connect(codePageBox_, &QComboBox::currentIndexChanged, this, [this] {
+        if (codePageBox_->isEnabled()) sendControl("codepage " + codePageBox_->currentData().toString());
+    });
+
     auto *columns = new QHBoxLayout;
     columns->setSpacing(12);
 
@@ -157,12 +243,56 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     hideEmptyBox_->setObjectName("hookHideEmpty");
     streamHeader->addWidget(hideEmptyBox_);
     leftLayout->addLayout(streamHeader);
+    search_ = new QLineEdit(left);
+    search_->setObjectName("hookSearch");
+    search_->setClearButtonEnabled(true);
+    search_->setPlaceholderText("Find dialogue, hook or context");
+    search_->setMaxLength(256);
+    leftLayout->addWidget(search_);
+    connect(search_, &QLineEdit::textChanged, this, [this] { applyStreamFilter(); });
 
     streams_ = new QListWidget(left);
     streams_->setObjectName("hookStreams");
     streams_->setAccessibleName("Text streams");
     streams_->setWordWrap(false);
     leftLayout->addWidget(streams_, 1);
+    auto *combineRow = new QHBoxLayout;
+    combineBox_ = new QCheckBox("Combine", left);
+    combineBox_->setToolTip("Check streams in output order, for example speaker first and dialogue second. Click a row to preview it.");
+    combineBox_->setObjectName("hookCombine");
+    combineRow->addWidget(combineBox_);
+    separatorBox_ = new QComboBox(left);
+    separatorBox_->setObjectName("hookSeparator");
+    separatorBox_->addItem("New line", "\n");
+    separatorBox_->addItem("Space", " ");
+    separatorBox_->addItem("No space", "");
+    separatorBox_->setEnabled(false);
+    combineRow->addWidget(separatorBox_, 1);
+    leftLayout->addLayout(combineRow);
+    combineTimer_ = new QTimer(this);
+    combineTimer_->setSingleShot(true);
+    connect(combineTimer_, &QTimer::timeout, this, [this] { flushCombined(); });
+    connect(combineBox_, &QCheckBox::toggled, this, [this](bool on) {
+        manualSelection_ = true;
+        const auto *selected = streams_->currentItem();
+        setCombinedStreams(on && selected ? QStringList{selected->data(Qt::UserRole).toString()} : QStringList{});
+        status_->setText(on ? "Check streams in output order." : "Output follows the selected stream.");
+    });
+    connect(streams_, &QListWidget::itemChanged, this, [this](QListWidgetItem *item) {
+        if (!combineBox_->isChecked()) return;
+        const QString key = item->data(Qt::UserRole).toString();
+        if (!text_.contains(key) || combined_.contains(key) == (item->checkState() == Qt::Checked)) return;
+        manualSelection_ = true;
+        auto keys = combined_;
+        if (item->checkState() == Qt::Checked) keys.append(key);
+        else keys.removeAll(key);
+        setCombinedStreams(keys);
+        status_->setText(QString("Output · %1 checked streams").arg(keys.size()));
+    });
+    connect(streams_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
+        if (combineBox_->isChecked())
+            item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+    });
 
     auto *right = new QWidget(this);
     auto *rightLayout = new QVBoxLayout(right);
@@ -179,6 +309,21 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     latestHeading->setProperty("sectionHeading", true);
     latestHeader->addWidget(latestHeading);
     latestHeader->addStretch();
+    rawBox_ = new QCheckBox("Raw", latestCard);
+    rawBox_->setObjectName("hookRaw");
+    rawBox_->setToolTip("Preview the most recent text before processing. Output stays processed.");
+    latestHeader->addWidget(rawBox_);
+    connect(rawBox_, &QCheckBox::toggled, this, [this] { showLatest(); });
+    copyCodeBtn_ = new QPushButton("Copy hook code", latestCard);
+    copyCodeBtn_->setObjectName("hookCopyCode");
+    copyCodeBtn_->setEnabled(false);
+    latestHeader->addWidget(copyCodeBtn_);
+    connect(copyCodeBtn_, &QPushButton::clicked, this, [this] {
+        if (const auto *item = streams_->currentItem()) {
+            const auto code = text_.value(item->data(Qt::UserRole).toString()).hookCode;
+            if (!code.isEmpty()) QGuiApplication::clipboard()->setText(code);
+        }
+    });
     auto *copyLatest = new QPushButton("Copy", latestCard);
     copyLatest->setObjectName("hookCopyLatest");
     latestHeader->addWidget(copyLatest);
@@ -202,6 +347,20 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     historyHeading->setProperty("sectionHeading", true);
     historyHeader->addWidget(historyHeading);
     historyHeader->addStretch();
+    auto *sendLatest = new QPushButton("Send latest", historyCard);
+    sendLatest->setObjectName("hookSendLatest");
+    sendLatest->setToolTip("Send the latest processed text from the active streams to your reader or clipboard.");
+    historyHeader->addWidget(sendLatest);
+    connect(sendLatest, &QPushButton::clicked, this, [this] {
+        QStringList parts;
+        for (const auto &key : outputKeys()) {
+            const auto part = processHookText(text_.value(key).lastRaw, filters_);
+            if (!part.isEmpty()) parts.append(part);
+        }
+        collected_.clear();
+        combineTimer_->stop();
+        dispatchOutput(parts.join(separatorBox_->currentData().toString()));
+    });
     auto *clearHistory = new QPushButton("Clear", historyCard);
     clearHistory->setObjectName("hookClearHistory");
     historyHeader->addWidget(clearHistory);
@@ -209,6 +368,7 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
 
     history_ = new QPlainTextEdit(historyCard);
     history_->setReadOnly(true);
+    history_->setMaximumBlockCount(maxHistoryLines);
     history_->setObjectName("hookHistory");
     historyCardLayout->addWidget(history_, 1);
     rightLayout->addWidget(historyCard, 1);
@@ -216,10 +376,18 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     columns->addWidget(left, 1);
     columns->addWidget(right, 2);
     layout->addLayout(columns, 1);
+    for (auto *button : findChildren<QPushButton *>()) button->setAutoDefault(false);
 
     wsServer_->onClientsChanged = [this](int) { updateWebSocketLabel(); };
 
     loadPreferences();
+    connect(cleanRepeatsBox_, &QCheckBox::toggled, this, [this](bool on) {
+        filters_.characters = filters_.phrases = filters_.redraws = on;
+        refreshProcessing();
+    });
+    connect(pauseBox_, &QCheckBox::toggled, this, [this](bool on) {
+        if (on) { combineTimer_->stop(); collected_.clear(); }
+    });
     applyFontSize();
     syncWebSocket();
 
@@ -233,15 +401,9 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
         if (!loadingPrefs_) persistSetting("hookWebSocketEnabled", checked);
         syncWebSocket();
     });
-    connect(dedupeBox_, &QCheckBox::toggled, this, [this, persistSetting](bool checked) {
-        if (!loadingPrefs_) persistSetting("hookDedupe", checked);
-    });
-    connect(cleanRepeatsBox_, &QCheckBox::toggled, this, [this, persistSetting](bool checked) {
-        if (!loadingPrefs_) persistSetting("hookCleanRepeats", checked);
-    });
-    connect(flushBox_, &QComboBox::currentIndexChanged, this, [this, persistSetting](int) {
+    connect(flushBox_, &QComboBox::currentIndexChanged, this, [this](int) {
         const int ms = flushDelayMs();
-        if (!loadingPrefs_) persistSetting("hookFlushMs", ms);
+        if (nativeFlush_) sendControl("flush " + QString::number(std::max(1, ms)));
         if (ms == 0) flushAllPending();
     });
     connect(onTopBox_, &QCheckBox::toggled, this, [this, persistSetting](bool checked) {
@@ -272,6 +434,9 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
             it->lines.clear();
             it->pending.clear();
             it->lastEmitted.clear();
+            it->lastRaw.clear();
+            it->score = 0;
+            updateRecommendation();
             pendingSince_.remove(key);
             updateStreamItem(key);
         }
@@ -287,12 +452,9 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
             cb->setText(QString("ws://127.0.0.1:%1").arg(activePort));
     });
     connect(streams_, &QListWidget::currentRowChanged, this, [this](int row) {
-        if (row >= 0 && !autoSelected_) {
-            const auto *item = streams_->item(row);
-            if (item) {
-                const auto name = item->data(Qt::UserRole + 1).toString();
-                if (!name.isEmpty()) savePreferredStream(name);
-            }
+        if (row >= 0 && !combineBox_->isChecked()) {
+            manualSelection_ = true;
+            if (!terminal_) status_->setText("Attached · " + streams_->item(row)->text().section('\n', 0, 0));
         }
         render();
     });
@@ -361,42 +523,30 @@ int HookInspector::flushDelayMs() const {
     return flushBox_->currentData().toInt();
 }
 
-void HookInspector::loadPreferences() {
-    loadingPrefs_ = true;
-    QJsonObject settings;
-    try { settings = loadAppSettings(); } catch (...) { settings = defaultAppSettings(); }
-    wsPort_ = settings["hookWebSocketPort"].toInt(6677);
-    fontSize_ = settings["hookFontSize"].toInt(15);
-    wsBox_->setChecked(settings["hookWebSocketEnabled"].toBool(true));
-    autoCopyBox_->setChecked(settings["hookAutoCopy"].toBool(false));
-    const int savedFlush = std::clamp(settings["hookFlushMs"].toInt(150), 0, 1500);
-    int flushIdx = flushBox_->findData(savedFlush);
-    if (flushIdx < 0) {
-        flushBox_->addItem(QString::number(savedFlush) + " ms", savedFlush);
-        flushIdx = flushBox_->count() - 1;
+void HookInspector::updateRecommendation() {
+    QString best;
+    int score = 0;
+    for (auto it = text_.cbegin(); it != text_.cend(); ++it) {
+        if (it->score > score) {
+            score = it->score;
+            best = it.key();
+        } else if (it->score == score) best.clear();
     }
-    flushBox_->setCurrentIndex(flushIdx);
-    dedupeBox_->setChecked(settings["hookDedupe"].toBool(true));
-    cleanRepeatsBox_->setChecked(settings["hookCleanRepeats"].toBool(false));
-    onTopBox_->setChecked(settings["hookAlwaysOnTop"].toBool(false));
-    loadingPrefs_ = false;
-    if (!root_.isEmpty() && !gameId_.isEmpty()) {
-        try {
-            const auto prefs = readJson(root_ + "/.novelty/installations/" + gameId_ + "/hook-prefs.json");
-            if (prefs["schema"].toInt() == 1)
-                preferredStreamName_ = prefs["preferred_stream_name"].toString().left(256);
-        } catch (...) {}
-    }
+    if (best == recommendation_) return;
+    const auto old = recommendation_;
+    recommendation_ = best;
+    if (!old.isEmpty()) updateStreamItem(old);
+    if (!best.isEmpty()) updateStreamItem(best);
 }
 
-void HookInspector::savePreferredStream(const QString &name) {
-    preferredStreamName_ = name;
-    if (root_.isEmpty() || gameId_.isEmpty()) return;
-    const auto installDir = root_ + "/.novelty/installations/" + gameId_;
-    if (!QFileInfo(installDir).isDir()) return;
-    try {
-        writeJson(installDir + "/hook-prefs.json", {{"schema", 1}, {"preferred_stream_name", name}});
-    } catch (...) {}
+void HookInspector::sendControl(const QString &command) {
+    if (!controls_ || !client_ || terminal_) return;
+    const auto data = command.toUtf8() + '\n';
+    if (data.size() > 2048 || client_->bytesToWrite() > 8192 || client_->write(data) != data.size()) {
+        status_->setText("Could not send the hook setting.");
+    } else if (command.startsWith("insert ") || command == "pchooks") {
+        status_->setText("Hook requested. Advance the dialogue to check for new streams.");
+    }
 }
 
 void HookInspector::applyFontSize() {
@@ -414,7 +564,7 @@ void HookInspector::applyAlwaysOnTop() {
 
 void HookInspector::syncWebSocket() {
     wsError_.clear();
-    if (!wsBox_->isChecked()) {
+    if (terminal_ || !wsBox_->isChecked()) {
         wsServer_->stop();
     } else if (!wsServer_->isListening() || wsServer_->port() != wsPort_) {
         if (!wsServer_->start(static_cast<quint16>(wsPort_), &wsError_)) {
@@ -428,7 +578,7 @@ void HookInspector::updateWebSocketLabel() {
     const bool listening = wsServer_->isListening();
     openBrowserBtn_->setEnabled(listening);
     copyWsBtn_->setEnabled(listening);
-    if (!wsBox_->isChecked()) {
+    if (terminal_ || !wsBox_->isChecked()) {
         wsStatus_->setText("WS off");
         wsStatus_->setToolTip("WebSocket server is disabled.");
     } else if (listening) {
@@ -445,8 +595,16 @@ void HookInspector::updateWebSocketLabel() {
 }
 
 void HookInspector::stop(const QString &message) {
+    if (terminal_) return;
     flushAllPending();
+    flushCombined();
     terminal_ = true;
+    wsBox_->setEnabled(false);
+    wsServer_->stop();
+    insertBtn_->setEnabled(false);
+    pcHooksBtn_->setEnabled(false);
+    codePageBox_->setEnabled(false);
+    findChild<QPushButton *>("hookStop")->setEnabled(false);
     status_->setText(message);
     server_->close();
     if (client_) client_->disconnectFromHost();
@@ -505,17 +663,81 @@ void HookInspector::flushStream(const QString &key) {
 void HookInspector::commitLine(const QString &key, const QString &rawLine) {
     auto it = text_.find(key);
     if (it == text_.end()) return;
-    const QString cleaned = cleanHookText(rawLine, cleanRepeatsBox_->isChecked());
+    it->lastRaw = rawLine;
+    const QString cleaned = processHookText(rawLine, filters_);
+    const bool current = streams_->currentItem() && streams_->currentItem()->data(Qt::UserRole).toString() == key;
+    if (current) latest_->setPlainText(rawBox_->isChecked() ? rawLine : cleaned);
     if (cleaned.isEmpty()) return;
-    if (dedupeBox_->isChecked() && cleaned == it->lastEmitted) return;
+    // A name can repeat across different sentences. Dedupe the completed
+    // combination, never drop the name before the dialogue arrives.
+    if (dedupeBox_->isChecked() && cleaned == it->lastEmitted && !combined_.contains(key)) return;
     it->lastEmitted = cleaned;
     it->lines.append(cleaned);
     if (it->lines.size() > maxHistoryLines) it->lines.removeFirst();
+    it->score = hookDialogueScore(it->lines);
+    updateRecommendation();
     updateStreamItem(key);
-    if (streams_->currentItem() && streams_->currentItem()->data(Qt::UserRole).toString() == key) {
-        render();
-        dispatchOutput(cleaned);
+    if (current) {
+        // Qt extends a selection ending at the last character on append. Track
+        // both ends as cursors so they also move when old blocks are trimmed.
+        auto *bar = history_->verticalScrollBar();
+        auto cursor = history_->textCursor();
+        const bool selecting = cursor.hasSelection();
+        const int scroll = bar->value();
+        const bool follow = scroll == bar->maximum() && !selecting;
+        auto anchor = cursor;
+        anchor.setPosition(cursor.anchor());
+        cursor.setKeepPositionOnInsert(true);
+        anchor.setKeepPositionOnInsert(true);
+        history_->appendPlainText(cleaned);
+        if (selecting) {
+            anchor.setPosition(cursor.position(), QTextCursor::KeepAnchor);
+            history_->setTextCursor(anchor);
+        }
+        bar->setValue(follow ? bar->maximum() : scroll);
     }
+    if (combineBox_->isChecked()) queueOutput(key, cleaned);
+    else if (current) dispatchOutput(cleaned);
+}
+
+QStringList HookInspector::outputKeys() const {
+    if (combineBox_->isChecked()) return combined_;
+    const auto *item = streams_->currentItem();
+    return item ? QStringList{item->data(Qt::UserRole).toString()} : QStringList{};
+}
+
+void HookInspector::setCombinedStreams(const QStringList &keys) {
+    combineTimer_->stop();
+    collected_.clear();
+    lastCombined_.clear();
+    combined_ = keys;
+    separatorBox_->setEnabled(combineBox_->isChecked());
+    refreshItems();
+    savePresetBtn_->setEnabled(!outputKeys().isEmpty());
+}
+
+void HookInspector::queueOutput(const QString &key, const QString &line) {
+    if (!combined_.contains(key)) return;
+    if (collected_.contains(key)) {
+        if (dedupeBox_->isChecked() && collected_.value(key) == line) return;
+        flushCombined();
+    }
+    collected_.insert(key, line);
+    if (collected_.size() == combined_.size()) flushCombined();
+    else combineTimer_->start(std::clamp(flushDelayMs(), 20, 100));
+}
+
+void HookInspector::flushCombined() {
+    combineTimer_->stop();
+    QStringList parts;
+    for (const auto &key : combined_) {
+        if (collected_.contains(key)) parts.append(collected_.value(key));
+    }
+    collected_.clear();
+    const auto line = parts.join(separatorBox_->currentData().toString());
+    if (line.isEmpty() || (dedupeBox_->isChecked() && line == lastCombined_)) return;
+    lastCombined_ = line;
+    dispatchOutput(line);
 }
 
 void HookInspector::dispatchOutput(const QString &line) {
@@ -529,27 +751,58 @@ void HookInspector::dispatchOutput(const QString &line) {
 void HookInspector::updateStreamItem(const QString &key) {
     const auto it = text_.constFind(key);
     if (it == text_.cend()) return;
+    const QSignalBlocker block(streams_);
     for (int i = 0; i < streams_->count(); ++i) {
         auto *item = streams_->item(i);
         if (item->data(Qt::UserRole).toString() != key) continue;
-        const QString title = it->name.isEmpty() ? key : it->name;
+        const auto order = combined_.indexOf(key);
+        const auto context = it->context.isEmpty() ? QString() : " · " + it->context;
+        QString title = (it->name.isEmpty() ? key : it->name) + context;
+        if (key == recommendation_) title = "★ " + title + " · Recommended";
+        if (order >= 0) title = QString::number(order + 1) + ". " + title;
+        if (combineBox_->isChecked()) item->setCheckState(order >= 0 ? Qt::Checked : Qt::Unchecked);
+        else item->setData(Qt::CheckStateRole, QVariant{});
         const bool hasText = !it->lines.isEmpty();
         item->setText(hasText ? title + '\n' + hookStreamPreview(it->lines.last()) : title);
         QFont f = item->font();
         f.setBold(hasText);
         item->setFont(f);
-        item->setHidden(hideEmptyBox_->isChecked() && !hasText && streams_->currentRow() != i);
+        item->setHidden(!streamVisible(key, it.value()));
         break;
     }
 }
 
+bool HookInspector::streamVisible(const QString &key, const StreamState &state) const {
+    const auto query = search_->text().trimmed();
+    if (!query.isEmpty()) {
+        const auto matches = [&](const QString &s) { return s.contains(query, Qt::CaseInsensitive); };
+        if (!matches(state.name) && !matches(state.hookCode) && !matches(state.context) &&
+            !matches(state.lastRaw) && !std::any_of(state.lines.cbegin(), state.lines.cend(), matches)) return false;
+    }
+    return !hideEmptyBox_->isChecked() || !state.lines.isEmpty() || outputKeys().contains(key);
+}
+
+void HookInspector::refreshItems() {
+    for (const auto &key : text_.keys()) updateStreamItem(key);
+}
+
+void HookInspector::refreshProcessing() {
+    for (auto it = text_.begin(); it != text_.end(); ++it) {
+        if (!it->lines.isEmpty() && !it->lastRaw.isEmpty()) {
+            it->lines.last() = processHookText(it->lastRaw, filters_);
+            it->score = hookDialogueScore(it->lines);
+        }
+    }
+    updateRecommendation();
+    refreshItems();
+    render();
+}
+
 void HookInspector::applyStreamFilter() {
-    const bool hideEmpty = hideEmptyBox_->isChecked();
     for (int i = 0; i < streams_->count(); ++i) {
         auto *item = streams_->item(i);
         const auto key = item->data(Qt::UserRole).toString();
-        const bool hasText = !text_.value(key).lines.isEmpty();
-        item->setHidden(hideEmpty && !hasText && streams_->currentRow() != i);
+        item->setHidden(!streamVisible(key, text_.value(key)));
     }
 }
 
@@ -560,27 +813,57 @@ bool HookInspector::eventLine(const QByteArray &line) {
     const auto &key = event->stream;
     switch (event->kind) {
     case Kind::Ready:
+        if (controls_) {
+            nativeFlush_ = event->nativeFlush;
+            if (nativeFlush_) sendControl("flush " + QString::number(std::max(1, flushDelayMs())));
+            codePageBox_->setEnabled(event->codePage);
+            if (event->codePage && codePageBox_->currentData().toInt() != 932)
+                sendControl("codepage " + codePageBox_->currentData().toString());
+        }
         if (!pid_) status_->setText("Text helper ready. Waiting for the game…");
         return true;
-    case Kind::Target: status_->setText("Attaching to the game…"); return true;
-    case Kind::Attached: status_->setText("Attached · select a text stream"); return true;
-    case Kind::Detached: status_->setText("Game detached."); return true;
+    case Kind::Target:
+        controls_ = event->controls;
+        status_->setText("Attaching to the game…");
+        return true;
+    case Kind::Attached:
+    case Kind::Detached:
+        attached_ = event->kind == Kind::Attached;
+        insertBtn_->setEnabled(controls_ && attached_);
+        pcHooksBtn_->setEnabled(controls_ && attached_);
+        status_->setText(!attached_ ? "Game detached." : streams_->currentItem() ? "Attached" : "Attached · select a text stream");
+        if (controls_ && attached_ && !restoreCode_.isEmpty()) {
+            insertedCode_ = std::exchange(restoreCode_, QString{});
+            sendControl("insert " + insertedCode_);
+        }
+        return true;
+    case Kind::AttachError:
+        // The helper also uses attach_error for a rejected manual hook.
+        if (attached_) { status_->setText(event->value); return true; }
+        stop(event->value);
+        return true;
     case Kind::Failed: stop(event->value); return true;
     case Kind::Stopped: stop("Text session stopped."); return true;
     case Kind::Ignore: return true;
     case Kind::StreamRemoved: {
         // Dispatch the last buffered line while the selected stream still exists.
         flushStream(key);
+        if (combined_.contains(key)) {
+            flushCombined();
+            combined_.removeAll(key);
+        }
+        const bool selected = streams_->currentItem() && streams_->currentItem()->data(Qt::UserRole) == key;
         for (int i = 0; i < streams_->count(); ++i) if (streams_->item(i)->data(Qt::UserRole) == key) {
-            const bool selected = streams_->currentRow() == i;
-            autoSelected_ = true;
+            const QSignalBlocker block(streams_);
             delete streams_->takeItem(i);
             if (selected) streams_->setCurrentRow(-1);
-            autoSelected_ = false;
             break;
         }
         text_.remove(key);
-        render();
+        restoreStream();
+        refreshItems();
+        updateRecommendation();
+        if (selected) render();
         return true;
     }
     case Kind::StreamAdded: {
@@ -589,17 +872,11 @@ bool HookInspector::eventLine(const QByteArray &line) {
         const QString displayName = name.isEmpty() ? key : name;
         auto *item = new QListWidgetItem(displayName, streams_);
         item->setData(Qt::UserRole, key);
-        item->setData(Qt::UserRole + 1, name);
-        item->setToolTip(key);
+        item->setToolTip((key + "\n" + event->hookCode).toHtmlEscaped());
         item->setHidden(hideEmptyBox_->isChecked());
-        text_.insert(key, StreamState{name, {}, {}, {}});
-        if (!preferredStreamName_.isEmpty() && name == preferredStreamName_ && !streams_->currentItem()) {
-            autoSelected_ = true;
-            streams_->setCurrentItem(item);
-            autoSelected_ = false;
-            item->setHidden(false);
-            status_->setText("Attached · auto-selected " + displayName);
-        }
+        text_.insert(key, StreamState{name, event->hookCode, event->context, {}, {}, {}, {}});
+        updateStreamItem(key);
+        restoreStream();
         return true;
     }
     case Kind::Text: break;
@@ -609,7 +886,7 @@ bool HookInspector::eventLine(const QByteArray &line) {
     const auto &value = event->value;
     if (value.isEmpty()) return true;
     const int flushMs = flushDelayMs();
-    if (flushMs <= 0) {
+    if (nativeFlush_ || flushMs <= 0) {
         commitLine(key, value);
         return true;
     }
@@ -621,10 +898,19 @@ bool HookInspector::eventLine(const QByteArray &line) {
     return true;
 }
 
+void HookInspector::showLatest() {
+    const auto *item = streams_->currentItem();
+    const auto raw = item ? text_.value(item->data(Qt::UserRole).toString()).lastRaw : QString();
+    latest_->setPlainText(rawBox_->isChecked() ? raw : processHookText(raw, filters_));
+}
+
 void HookInspector::render() {
     const auto *item = streams_->currentItem();
-    const auto lines = item ? text_.value(item->data(Qt::UserRole).toString()).lines : QStringList{};
-    latest_->setPlainText(lines.isEmpty() ? QString() : lines.last());
+    const auto stream = item ? text_.constFind(item->data(Qt::UserRole).toString()) : text_.cend();
+    copyCodeBtn_->setEnabled(stream != text_.cend() && !stream->hookCode.isEmpty());
+    savePresetBtn_->setEnabled(!outputKeys().isEmpty());
+    const auto lines = stream != text_.cend() ? stream->lines : QStringList{};
+    showLatest();
     history_->setPlainText(lines.join("\n"));
     history_->moveCursor(QTextCursor::End);
 }

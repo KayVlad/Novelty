@@ -23,6 +23,7 @@ class SaveServerClient {
 public:
     SaveServerClient(const QUrl &baseUrl, const QByteArray &bearerToken);
     QString identity(int timeoutMs = 5000) const;
+    void erase(const QString &gameKey, const RemoteSaveRevision &expected, int timeoutMs = 30000) const;
     RemoteSaveRevision current(const QString &gameKey, int timeoutMs = 5000) const;
     RemoteSaveRevision download(const QString &gameKey, const QString &destinationDirectory,
                                 int timeoutMs = 30000) const;

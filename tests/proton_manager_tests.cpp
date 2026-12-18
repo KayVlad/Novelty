@@ -250,6 +250,7 @@ void interruptedUpdates(const QString &base) {
         if (cancel) updates.setAutomaticUpdates(false);
         else { put(library.dataRoot() + "/fail-update"); put(library.dataRoot() + "/release-update"); }
         require(waitFor([&] { return updates.installingVersion().isEmpty(); }), "failed or cancelled background operation releases its lock");
+        require(updates.status().startsWith(cancel ? "Cancelled installing" : "Could not install"), "cancellation is distinct from failure");
         require(!QFileInfo::exists(library.dataRoot() + "/runners/GE-Proton90-3") &&
                 resolveRunnerSelector(root, "ge-proton-latest") == old, "failure and cancellation leave old versions ready and partial files unselectable");
         require(!geInstallInProgress(root) && QDir(library.dataRoot()).entryList({"ge-request-*"}, QDir::Files).isEmpty(),

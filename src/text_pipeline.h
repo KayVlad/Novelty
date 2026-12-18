@@ -1,7 +1,15 @@
 #pragma once
 #include <QtCore/qstring.h>
+#include <QtCore/qstringlist.h>
 
 namespace novelty {
+struct HookFilters {
+    bool redraws = true, characters = true, phrases = true;
+    bool ruby = true, joinLines = false, regex = false;
+    QString find, replacement;
+};
+QString processHookText(const QString &raw, const HookFilters &filters, QString *error = nullptr);
+
 // Normalize hooked VN text (newlines, control chars) and optionally strip
 // uniform character repetition (e.g. "ここんんににちちはは") and cyclic phrase repeats.
 QString cleanHookText(const QString &raw, bool cleanRepeats = false);
@@ -12,4 +20,7 @@ QString mergeHookChunk(const QString &pending, const QString &incoming);
 
 // Single-line compact preview for stream lists.
 QString hookStreamPreview(const QString &text, int maxChars = 48);
+
+// Relative evidence for a dialogue stream. A zero score means "no suggestion".
+int hookDialogueScore(const QStringList &lines);
 } // namespace novelty

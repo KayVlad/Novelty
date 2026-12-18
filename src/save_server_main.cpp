@@ -1,4 +1,5 @@
 #include "core.h"
+#include <QtCore/quuid.h>
 #include "filesystem_checks.h"
 #include "filesystem_durability.h"
 #include "save_bundle_archive.h"
@@ -148,7 +149,7 @@ private:
         if (lines.isEmpty()) { error(400, "Bad Request", "bad_request"); return false; }
         const auto first = lines.first().trimmed().split(' ');
         if (first.size() != 3 || first[2] != "HTTP/1.1" ||
-            (first[0] != "GET" && first[0] != "HEAD" && first[0] != "PUT")) {
+            (first[0] != "GET" && first[0] != "HEAD" && first[0] != "PUT" && first[0] != "DELETE")) {
             error(400, "Bad Request", "bad_request"); return false;
         }
         const auto method = first[0], target = first[1];
@@ -197,6 +198,21 @@ private:
         gameKey_ = QString::fromUtf8(decoded);
         if (gameKey_.toUtf8() != decoded) { error(400, "Bad Request", "bad_game_key"); return false; }
         try {
+            if (method == "DELETE") {
+                const auto snapshot = QString::fromLatin1(headers.value("x-novelty-snapshot-id"));
+                const auto revision = headers.value("x-expected-revision").toInt();
+                if (headers.value("x-novelty-server-id") != store_->serverId().toLatin1() ||
+                    QUuid(snapshot).isNull() || revision <= 0 || headers.value("content-length", "0") != "0") {
+                    error(400, "Bad Request", "missing_deletion_confirmation"); return false;
+                }
+                startWork([store = store_, key = gameKey_, revision, snapshot] {
+                    store->erase(key, revision, snapshot);
+                    return ServerSaveRevision{};
+                }, [this](const ServerSaveRevision &) {
+                    reply(200, "OK", json({{"deleted", true}, {"server_id", store_->serverId()}}));
+                });
+                return false;
+            }
             if (method == "GET" || method == "HEAD") {
                 const auto current = store_->current(gameKey_, false);
                 if (method == "HEAD") {

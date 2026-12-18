@@ -1,4 +1,5 @@
 #include "core.h"
+#include "saves.h"
 #include <QtCore/qcoreapplication.h>
 #include <cstdio>
 #include <unistd.h>
@@ -13,9 +14,17 @@ int main(int argc, char **argv) {
             for (const auto &message : lib.recoverRemovals()) std::puts(qPrintable(message));
             return 0;
         }
-        if (argc != 5 || QString::fromLocal8Bit(argv[1]) != "remove") return 2;
+        const bool keep = QString::fromLocal8Bit(argv[1]) == "uninstall";
+        if (argc != 5 || (!keep && QString::fromLocal8Bit(argv[1]) != "remove")) return 2;
         const auto stop = QString::fromLocal8Bit(argv[4]);
-        const auto result = lib.remove(lib.planRemoval(QString::fromLocal8Bit(argv[3])), [&](const QString &phase) {
+        const auto id = QString::fromLocal8Bit(argv[3]);
+        if (keep) {
+            auto config = novelty::loadSaveConfig(lib, id);
+            config.mappings = {{"prefix", "save.dat"}};
+            novelty::saveSaveConfig(lib, id, config);
+        }
+        auto plan = lib.planRemoval(id); plan.keepProgress = keep;
+        const auto result = lib.remove(plan, [&](const QString &phase) {
             if (phase == stop) _exit(88);
         });
         return result.recoveryMessage.isEmpty() ? 0 : 1;

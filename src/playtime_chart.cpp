@@ -468,7 +468,7 @@ void MonthlyPlaytimeChart::paintEvent(QPaintEvent *) {
         p.drawRoundedRect(popRect, 8, 8);
 
         // Header text (hours first + % of year context)
-        QFont popHead = p.font(); popHead.setPixelSize(11.5); popHead.setWeight(QFont::DemiBold);
+        QFont popHead = p.font(); popHead.setPixelSize(12); popHead.setWeight(QFont::DemiBold);
         p.setFont(popHead); p.setPen(QColor("#eef5ff"));
         const QString heading = QString("%1 in %2 · %3 of %4")
             .arg(formatTrackedTime(bar.totalMs), fullMonths[hoveredMonth_], formatPercent(monthPct)).arg(year_);
@@ -501,7 +501,7 @@ void MonthlyPlaytimeChart::paintEvent(QPaintEvent *) {
                 p.setPen(Qt::NoPen); p.setBrush(row.color);
                 p.drawEllipse(QPointF(rowRect.left() + 5, rowRect.center().y()), 3.2, 3.2);
             }
-            QFont pctFont = p.font(); pctFont.setPixelSize(11.5); pctFont.setWeight(QFont::Bold);
+            QFont pctFont = p.font(); pctFont.setPixelSize(12); pctFont.setWeight(QFont::Bold);
             p.setFont(pctFont); p.setPen(row.active ? QColor("#ffffff") : QColor("#dce6f3"));
             const QString lineText = row.dur + " · " + row.title;
             p.drawText(rowRect.adjusted(13, 0, -4, 0), Qt::AlignLeft | Qt::AlignVCenter,

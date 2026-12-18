@@ -8,9 +8,52 @@
 #include "window_internal.h"
 #include <QtGui/qpainter.h>
 #include <QtWidgets/qapplication.h>
+#include <QtWidgets/qbuttongroup.h>
 
 namespace novelty {
 namespace {
+class LibraryProxy final : public QSortFilterProxyModel {
+public:
+    using QSortFilterProxyModel::QSortFilterProxyModel;
+    int filter = 0, order = 0;
+    QHash<QString, GamePlaytimeSummary> stats;
+    void readStats(const QString &root) {
+        stats.clear();
+        if (order != 1 && order != 2) return;
+        try { stats = playtimeSummaries(root); }
+        catch (const std::exception &) { /* Sort by title while statistics are unavailable. */ }
+    }
+protected:
+    bool filterAcceptsRow(int row, const QModelIndex &parent) const override {
+        if (!QSortFilterProxyModel::filterAcceptsRow(row, parent)) return false;
+        const auto model = static_cast<GameModel *>(sourceModel());
+        const auto &game = model->games.at(row);
+        const bool remote = model->remoteGames.contains(game.id);
+        switch (filter) {
+        case 1: return !remote && !game.uninstalled && !game.installPending && QFileInfo(game.folder).isDir();
+        case 2: return remote;
+        case 3: return !remote && !game.uninstalled && (model->setupPending.value(row) ||
+            game.installPending || game.executable.isEmpty() || model->states.value(row) == "Unavailable" ||
+            model->states.value(row) == "Folder changed" || model->states.value(row) == "Recovery required");
+        case 4: return game.uninstalled;
+        default: return true;
+        }
+    }
+    bool lessThan(const QModelIndex &a, const QModelIndex &b) const override {
+        const auto model = static_cast<GameModel *>(sourceModel());
+        const auto &left = model->games.at(a.row()), &right = model->games.at(b.row());
+        if (order == 1 || order == 2) {
+            const auto x = stats.value(left.id), y = stats.value(right.id);
+            if (order == 1 && x.lastPlayed != y.lastPlayed) return x.lastPlayed > y.lastPlayed;
+            if (order == 2 && x.foregroundMs != y.foregroundMs) return x.foregroundMs > y.foregroundMs;
+        }
+        if (order == 3) {
+            const int developer = a.data(DeveloperRole).toString().compare(b.data(DeveloperRole).toString(), Qt::CaseInsensitive);
+            if (developer) return developer < 0;
+        }
+        return left.name.compare(right.name, Qt::CaseInsensitive) < 0;
+    }
+};
 struct SetupHint { bool pending = false; QString message; };
 QString statusPillStyle(const QColor &accent) {
     return QString("QLabel#gameStatus { background: rgba(%1,%2,%3,28); border: 1px solid rgba(%1,%2,%3,92); "
@@ -18,6 +61,7 @@ QString statusPillStyle(const QColor &accent) {
         .arg(accent.red()).arg(accent.green()).arg(accent.blue()).arg(accent.name());
 }
 SetupHint setupHint(const Library &lib, const Game &game, const QString &status) {
+    if (game.uninstalled) return {};
     // Active and failure states should retain their more urgent status colour.
     if (QStringList{"Unavailable", "Folder changed", "Path needs rename", "Recovery required",
                     "Needs attention", "Save needs attention", "Sync pending", "Save conflict",
@@ -78,7 +122,7 @@ void GameModel::load(const Library &lib, const QList<PeerGame> &peers) {
         states.append(state); setupPending.append(setupHint(lib, g, state).pending);
         const bool available = !lib.busy(g.id);
         manageable.append(true);
-        launchable.append(available && !g.installPending && !QFileInfo::exists(g.folder + "/.novelty-transfer.json") && QFileInfo(g.folder).isDir() &&
+        launchable.append(available && !g.uninstalled && !g.installPending && !QFileInfo::exists(g.folder + "/.novelty-transfer.json") && QFileInfo(g.folder).isDir() &&
                           (g.executable.isEmpty() || QFileInfo(g.executable).isFile()));
     }
     // Deduplicate remote games offered by 3+ peers by profile_game_id, preferring an
@@ -123,11 +167,12 @@ void GameModel::unavailable() {
     endResetModel();
 }
 bool GameModel::updateState(const Library &lib, const QString &id) {
+    if (launchable.size() != games.size() || manageable.size() != games.size()) return false;
     for (int row = 0; row < games.size(); ++row) if (games[row].id == id) {
         const auto state = lib.status(games[row]);
         const bool pendingSetup = setupHint(lib, games[row], state).pending;
         const bool canManage = true;
-        const bool canLaunch = !lib.busy(id) && !games[row].installPending && !QFileInfo::exists(games[row].folder + "/.novelty-transfer.json") && QFileInfo(games[row].folder).isDir() &&
+        const bool canLaunch = !lib.busy(id) && !games[row].uninstalled && !games[row].installPending && !QFileInfo::exists(games[row].folder + "/.novelty-transfer.json") && QFileInfo(games[row].folder).isDir() &&
                                (games[row].executable.isEmpty() || QFileInfo(games[row].executable).isFile());
         if (states.value(row) == state && setupPending.value(row) == pendingSetup &&
             manageable.value(row) == canManage && launchable.value(row) == canLaunch) return false;
@@ -199,8 +244,41 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     auto workspaceLayout = new QVBoxLayout(workspace);
     workspaceLayout->setContentsMargins(16, 14, 16, 12); workspaceLayout->setSpacing(10);
     auto body = new QHBoxLayout; body->setSpacing(16);
-    model_ = new GameModel(this); proxy_ = new QSortFilterProxyModel(this);
+    model_ = new GameModel(this);
+    auto libraryProxy = new LibraryProxy(this);
+    proxy_ = libraryProxy;
+    auto filters = new QHBoxLayout;
+    filters->setSpacing(6);
+    auto filterGroup = new QButtonGroup(this);
+    const QStringList labels{"All", "Installed", "LAN", "Needs setup", "Uninstalled"};
+    for (int i = 0; i < labels.size(); ++i) {
+        auto pill = new QPushButton(labels[i], workspace);
+        pill->setObjectName("libraryFilter" + QString::number(i));
+        pill->setCheckable(true); pill->setChecked(i == 0);
+        pill->setStyleSheet("QPushButton { border-radius: 13px; padding: 4px 12px; min-height: 18px; } "
+                            "QPushButton:checked { background: #245c93; border-color: #559ddc; color: white; }");
+        filterGroup->addButton(pill, i); filters->addWidget(pill);
+    }
+    filters->addStretch();
+    auto sort = new QComboBox(workspace); sort->setObjectName("librarySort");
+    sort->addItems({"Title", "Recently played", "Most played", "Developer"});
+    sort->setAccessibleName("Sort library by");
+    filters->addWidget(new QLabel("Sort by", workspace)); filters->addWidget(sort);
+    workspaceLayout->addLayout(filters);
+    connect(filterGroup, &QButtonGroup::idClicked, this, [this, libraryProxy](int index) {
+        libraryProxy->filter = index;
+        libraryProxy->invalidate();
+        if (!table_->currentIndex().isValid() && proxy_->rowCount()) table_->selectRow(0);
+        selectGame();
+    });
+    connect(sort, &QComboBox::currentIndexChanged, this, [this, libraryProxy](int index) {
+        libraryProxy->order = index;
+        if (rootAvailable()) libraryProxy->readStats(library_->root());
+        libraryProxy->invalidate();
+        selectGame();
+    });
     proxy_->setSourceModel(model_); proxy_->setFilterCaseSensitivity(Qt::CaseInsensitive); proxy_->setFilterKeyColumn(-1);
+    proxy_->sort(0);
     table_ = new QTableView(this); table_->setObjectName("gameList"); table_->setModel(proxy_); table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setSelectionMode(QAbstractItemView::SingleSelection); table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table_->verticalHeader()->hide(); table_->verticalHeader()->setDefaultSectionSize(46);
@@ -217,6 +295,11 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     listStats_ = new QAction(uiIcon("stats"), "Stats…", table_); listStats_->setObjectName("listStatsAction");
     listSyncSaves_ = new QAction(uiIcon("rescan"), "Sync saves…", table_); listSyncSaves_->setObjectName("listSyncSavesAction");
     listSyncSaves_->setVisible(false);
+    peerDetails_ = new QAction("Sync title, VNDB and cover…", table_);
+    peerDetails_->setObjectName("peerDetailsAction");
+    peerDetails_->setVisible(false);
+    table_->addAction(peerDetails_);
+    connect(peerDetails_, &QAction::triggered, this, &Window::choosePeerDetails);
     listAddToSteam_ = new QAction(uiIcon("plus"), "Add to Steam…", table_); listAddToSteam_->setObjectName("listAddToSteamAction");
     listInstall_ = new QAction(uiIcon("plus"), "Install", table_); listInstall_->setObjectName("listInstallAction");
     listInstall_->setVisible(false); table_->addAction(listInstall_);
@@ -224,6 +307,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     listManage_->setShortcut(QKeySequence("Ctrl+M")); listManage_->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     listHook_ = new QAction(uiIcon("hook"), "Play with hook", table_); listHook_->setObjectName("listHookAction");
     listHook_->setShortcut(QKeySequence("Ctrl+Shift+P")); listHook_->setShortcutContext(Qt::WindowShortcut);
+    addAction(listHook_); // Keep the shortcut active when the grid hides the table.
     connect(listHook_, &QAction::triggered, this, &Window::playWithHook);
     table_->addAction(listPlay_); table_->addAction(listHook_); table_->addAction(listSyncSaves_); table_->addAction(listAddToSteam_); table_->addAction(listStats_); table_->addAction(listManage_); table_->setContextMenuPolicy(Qt::ActionsContextMenu);
     listForceClose_ = new QAction("Force close", table_); listForceClose_->setObjectName("listForceCloseAction");
@@ -251,6 +335,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
             menu->popup(position); return;
         }
         if (listHook_->isVisible()) menu->addAction(listHook_);
+        if (peerDetails_->isVisible()) menu->addAction(peerDetails_);
         auto forceClose = menu->addAction("Force close"); forceClose->setObjectName("cardForceCloseAction");
         forceClose->setVisible(library_ && canForceCloseGame(*library_, id));
         connect(forceClose, &QAction::triggered, this, &Window::forceCloseSelectedGame);
@@ -268,7 +353,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         }
         if (library_ && selected().backend != "steam") {
             auto steamAction = menu->addAction(uiIcon("plus"), "Add to Steam…"); steamAction->setObjectName("cardAddToSteamAction");
-            steamAction->setEnabled(!selected().executable.isEmpty() && !selected().installPending);
+            steamAction->setEnabled(!selected().executable.isEmpty() && !selected().uninstalled && !selected().installPending);
             connect(steamAction, &QAction::triggered, this, [this, id] { addToSteam(id, this); });
         }
         auto statsAction = menu->addAction(uiIcon("stats"), "Stats…"); statsAction->setObjectName("cardStatsAction");
@@ -339,7 +424,8 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     info->addWidget(detailActionBar_);
 
     connect(detailPrimaryAction_, &QPushButton::clicked, this, [this] {
-        if (table_->currentIndex().data(RemoteRole).toBool()) installFromPeer();
+        if (selected().uninstalled) relinkGame();
+        else if (table_->currentIndex().data(RemoteRole).toBool()) installFromPeer();
         else launch();
     });
     connect(detailManageAction_, &QPushButton::clicked, this, [this] { manage(); });
@@ -348,6 +434,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         if (!library_ || g.id.isEmpty() || model_->remoteGames.contains(g.id)) return;
         QMenu menu(this);
         if (listHook_->isVisible()) menu.addAction(listHook_);
+        if (peerDetails_->isVisible()) menu.addAction(peerDetails_);
         if (canSyncSavesWithPeer(g.id)) {
             auto syncAction = menu.addAction(uiIcon("rescan"), "Sync saves…");
             syncAction->setEnabled(model_->actionsAllowed && !library_->busy(g.id));
@@ -355,7 +442,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         }
         if (g.backend != "steam") {
             auto steamAction = menu.addAction(uiIcon("plus"), "Add to Steam…");
-            steamAction->setEnabled(!g.executable.isEmpty() && !g.installPending);
+            steamAction->setEnabled(!g.executable.isEmpty() && !g.uninstalled && !g.installPending);
             connect(steamAction, &QAction::triggered, this, [this, id = g.id] { addToSteam(id, this); });
         }
         auto statsAction = menu.addAction(uiIcon("stats"), "Stats…");
@@ -632,7 +719,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         try {
             if (!library_) return;
             if (!rootAvailable()) {
-                launchPoll_.stop(); pendingLaunch_.clear(); pendingPrepare_ = false; refresh();
+                launchPoll_.stop(); finishHook(); pendingLaunch_.clear(); pendingInstaller_ = false; pendingPrepare_ = false; refresh();
                 message("Games library unavailable. Reconnect it and press Rescan."); return;
             }
             const auto j = readJson(library_->gamePath(pendingLaunch_, "status.json"));
@@ -690,6 +777,12 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     }
 }
 void Window::playWithHook() {
+    if (hookRunning_ && hookInspector_) {
+        hookInspector_->showNormal();
+        hookInspector_->raise();
+        hookInspector_->activateWindow();
+        return;
+    }
     const auto g = selected();
     if (!library_ || !rootAvailable() || !pendingLaunch_.isEmpty() || !hookRequest_.isEmpty() ||
         model_->remoteGames.contains(g.id) || !hookGameEligible(g) || library_->busy(g.id)) return;
@@ -699,8 +792,13 @@ void Window::playWithHook() {
 void Window::finishHook() {
     if (!hookRunning_) return;
     hookRunning_ = false;
-    if (hookInspector_) hookInspector_->finish();
-    runHookManager("update");
+    if (hookInspector_) {
+        hookInspector_->finish();
+        if (hookInspector_->isVisible()) hookInspector_->setAttribute(Qt::WA_DeleteOnClose);
+        else hookInspector_->deleteLater();
+        hookInspector_.clear();
+    }
+    if (rootAvailable()) runHookManager("update");
 }
 void Window::runHookManager(const QString &action, const QString &id) {
     auto process = new QProcess(this);
@@ -788,7 +886,16 @@ void Window::retryPendingServerSaves() {
                 serverRetryProcess_ = nullptr;
                 process->deleteLater();
                 if (!library_ || library_->root() != root) return;
-                const auto state = library_->status(library_->game(id));
+                QString state;
+                try {
+                    if (!rootAvailable()) return;
+                    state = library_->status(library_->game(id));
+                    if (model_->updateState(*library_, id)) selectGame();
+                } catch (const std::exception &) {
+                    // The title can disappear between worker exit and delivery of this signal.
+                    serverRetryFailures_.remove(id); serverNextRetry_.remove(id);
+                    return;
+                }
                 if (succeeded || state == "Ready" || state == "Save conflict") {
                     serverRetryFailures_.remove(id); serverNextRetry_.remove(id);
                 } else {
@@ -797,7 +904,6 @@ void Window::retryPendingServerSaves() {
                     serverNextRetry_.insert(id, QDateTime::currentMSecsSinceEpoch() +
                                                qint64(30000) * (1 << failures));
                 }
-                model_->updateState(*library_, id); selectGame();
             };
             connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
                     [complete](int code, QProcess::ExitStatus exit) { complete(exit == QProcess::NormalExit && code == 0); });
@@ -862,11 +968,17 @@ void Window::openRoot(const QString &root, bool allowCreation, const QString &in
         connection->onReady = [this, connection](const QString &) {
             auto exchange = new LanSaveExchange(*library_, *connection, connection);
             auto games = new LanGameExchange(*library_, *connection, *exchange, connection);
+            games->coverStamp = [this](const QString &id) {
+                const QFileInfo file(metadataCoverPath(library_->dataRoot(), id));
+                return QString::number(file.lastModified().toMSecsSinceEpoch()) + ':' + QString::number(file.size());
+            };
             games->previewData = [this](const QString &id) {
-                const auto image = cachedCover(metadataCoverPath(library_->dataRoot(), id));
+                const auto path = metadataCoverPath(library_->dataRoot(), id);
+                invalidateCover(path);
+                const auto image = cachedCover(path);
                 QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly);
                 if (!image.isNull()) image.scaled(240, 336, Qt::KeepAspectRatio, Qt::SmoothTransformation).save(&buffer, "JPEG", 65);
-                return QJsonObject{{"cover", bytes.size() <= 30 * 1024 ? QString::fromLatin1(bytes.toBase64()) : QString()}};
+                return QJsonObject{{"cover_absent", !QFileInfo::exists(path)}, {"cover", bytes.size() <= 30 * 1024 ? QString::fromLatin1(bytes.toBase64()) : QString()}};
             };
             // Legacy unsolicited offers are deferred by LanSaveExchange. The listener
             // remains available for game installation and requested manual transfers.
@@ -908,7 +1020,10 @@ void Window::refresh() {
     QList<PeerGame> peers;
     for (const auto &catalogue : peerGames_) peers.append(catalogue);
     std::sort(peers.begin(), peers.end(), [](const PeerGame &a, const PeerGame &b) { return a.id() < b.id(); });
-    if (rootAvailable()) model_->load(*library_, peers);
+    if (rootAvailable()) {
+        static_cast<LibraryProxy *>(proxy_)->readStats(library_->root());
+        model_->load(*library_, peers);
+    }
     else if (library_) model_->unavailable();
     for (int row = 0; row < model_->games.size(); ++row) if (model_->games[row].id == id) {
         table_->setCurrentIndex(proxy_->mapFromSource(model_->index(row, 0))); break;
@@ -924,7 +1039,7 @@ void Window::updatePlaytime() {
     for (auto label : {timePlayed_, lastPlayed_}) { label->setText("—"); label->setToolTip({}); }
     if (!library_ || game.id.isEmpty() || !rootAvailable() || model_->remoteGames.contains(game.id)) return;
     try {
-        const auto stats = readPlaytime(library_->root(), game.id, 0);
+        const auto stats = playtimeSummaries(library_->root(), game.id).value(game.id);
         timePlayed_->setText(formatTrackedTime(stats.foregroundMs));
         playedTimeRow_->setVisible(stats.foregroundMs > 0);
         if (stats.incompleteForeground) timePlayed_->setToolTip("Only verified foreground time is included. Some history has no foreground measurements.");
@@ -937,7 +1052,7 @@ void Window::selectGame() {
     const int totalCount = model_->games.size();
     const int shownCount = proxy_->rowCount();
     const QString noun = totalCount == 1 ? "title" : "titles";
-    libraryCount_->setText(search_->text().trimmed().isEmpty()
+    libraryCount_->setText(shownCount == totalCount && search_->text().trimmed().isEmpty()
         ? QString("%1 %2").arg(totalCount).arg(noun)
         : QString("%1 / %2 %3").arg(shownCount).arg(totalCount).arg(noun));
     const auto g = selected(); const bool valid = library_ && !g.id.isEmpty();
@@ -948,14 +1063,24 @@ void Window::selectGame() {
     const bool remote = index.data(RemoteRole).toBool();
     const bool canLaunch = index.data(LaunchableRole).toBool();
     const bool canManage = index.data(ManageableRole).toBool();
-    listHook_->setVisible(valid && accessible && !remote && hookGameEligible(g));
-    listHook_->setEnabled(canLaunch && hookRequest_.isEmpty());
+    const bool showHook = hookRunning_ && hookInspector_;
+    listHook_->setText(showHook ? "Show active LunaHook" : "Play with hook");
+    listHook_->setVisible(showHook || (valid && accessible && !remote && hookGameEligible(g)));
+    listHook_->setEnabled(showHook || (canLaunch && hookRequest_.isEmpty()));
     listPlay_->setVisible(!remote); listStats_->setVisible(!remote); listManage_->setVisible(!remote); listInstall_->setVisible(remote);
     const bool showPeerSync = valid && canSyncSavesWithPeer(g.id);
     listSyncSaves_->setVisible(showPeerSync);
+    bool hasDetails = false;
+    if (valid && accessible && !remote && !g.uninstalled) {
+        for (const auto &games : std::as_const(peerGames_))
+            for (const auto &peer : games)
+                if (peer.localId == g.id && peer.previewFetched && peer.online) hasDetails = true;
+    }
+    peerDetails_->setVisible(hasDetails);
+    peerDetails_->setEnabled(hasDetails && model_->actionsAllowed);
     listSyncSaves_->setEnabled(showPeerSync && model_->actionsAllowed && !library_->busy(g.id));
     listAddToSteam_->setVisible(valid && !remote && g.backend != "steam");
-    listAddToSteam_->setEnabled(valid && accessible && !remote && g.backend != "steam" && !g.executable.isEmpty() && !g.installPending);
+    listAddToSteam_->setEnabled(valid && accessible && !remote && g.backend != "steam" && !g.executable.isEmpty() && !g.uninstalled && !g.installPending);
     listStats_->setEnabled(valid && accessible && !remote);
     listForceClose_->setVisible(valid && accessible && !remote && canForceCloseGame(*library_, g.id));
     listOpenDirectory_->setVisible(!remote); listOpenPrefix_->setVisible(!remote);
@@ -965,9 +1090,9 @@ void Window::selectGame() {
     listPlay_->setEnabled(canLaunch); listManage_->setEnabled(canManage);
 
     detailActionBar_->setVisible(valid);
-    detailPrimaryAction_->setText(remote ? "Install" : "Play");
-    detailPrimaryAction_->setIcon(uiIcon(remote ? "plus" : "play"));
-    detailPrimaryAction_->setEnabled(canLaunch);
+    detailPrimaryAction_->setText(g.uninstalled ? "Relink folder…" : remote ? "Install" : "Play");
+    detailPrimaryAction_->setIcon(uiIcon(g.uninstalled ? "folder" : remote ? "plus" : "play"));
+    detailPrimaryAction_->setEnabled(g.uninstalled ? canManage : canLaunch);
     detailManageAction_->setVisible(!remote);
     detailManageAction_->setEnabled(canManage);
     detailMoreAction_->setVisible(!remote);
@@ -1027,6 +1152,8 @@ void Window::selectGame() {
         }
         syncState_->setVisible(!syncState_->text().isEmpty());
         detail_->setText(!accessible ? "Reconnect your Games folder and press Rescan." : launchPathIssue(g));
+        if (accessible && state == "Uninstalled")
+            detail_->setText("Playtime and backups kept. Relink a reinstalled folder, then restore a snapshot in Manage → Saves.");
         if (accessible && state == "Needs setup")
             detail_->setText("Play will verify setup in the existing prefix before starting the game. You can also use Setup Prefix in Manage → Compatibility.");
         if (accessible && state == "Recovery required") detail_->setText(library_->recoveryIssue(g.id));
@@ -1042,7 +1169,7 @@ void Window::selectGame() {
         setupState_->clear(); setupState_->hide();
         syncState_->clear(); syncState_->hide();
         originalTitle_->hide();
-        detail_->setText(!search_->text().isEmpty() ? "No games match your search." :
+        detail_->setText(!search_->text().isEmpty() || model_->rowCount() ? "No titles match this filter and search." :
                          library_ ? "Use Add game to select a folder or run an installer." :
                          "Choose a Games folder in Settings, or use Get started to begin."); detail_->show();
     }
@@ -1353,7 +1480,7 @@ void Window::openGameDirectory(bool prefix) {
 bool Window::canSyncSavesWithPeer(const QString &id) const {
     if (!library_ || !rootAvailable() || id.isEmpty() || model_->remoteGames.contains(id) || onlinePeers_.isEmpty())
         return false;
-    try { return !loadSaveServerConfig(*library_).enabled; }
+    try { return !library_->game(id).uninstalled && !loadSaveServerConfig(*library_).enabled; }
     catch (const std::exception &) { return false; }
 }
 void Window::syncSavesAction(const QString &id) {

@@ -158,6 +158,18 @@ QString SaveServerClient::identity(int timeoutMs) const {
         fail("Save server identity response is invalid.");
     return id;
 }
+void SaveServerClient::erase(const QString &gameKey, const RemoteSaveRevision &expected, int timeoutMs) const {
+    QNetworkAccessManager manager;
+    auto request = requestFor(endpoint(gameKey), token_, timeoutMs);
+    request.setRawHeader("X-Expected-Revision", QByteArray::number(expected.revision));
+    request.setRawHeader("X-Novelty-Server-Id", expected.serverId.toLatin1());
+    request.setRawHeader("X-Novelty-Snapshot-Id", expected.snapshotId.toLatin1());
+    std::unique_ptr<QNetworkReply> reply(manager.deleteResource(request));
+    await(*reply, timeoutMs);
+    const auto result = QJsonDocument::fromJson(reply->readAll()).object();
+    if (result["deleted"] != true || result["server_id"] != expected.serverId)
+        fail("The server did not confirm deletion.");
+}
 RemoteSaveRevision SaveServerClient::current(const QString &gameKey, int timeoutMs) const {
     QNetworkAccessManager manager;
     auto request = requestFor(endpoint(gameKey), token_, timeoutMs);

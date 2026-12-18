@@ -4,6 +4,10 @@
 #include "lan_connection.h"
 #include "metadata.h"
 #include "saves.h"
+#include "playtime.h"
+#include <QtCore/quuid.h>
+#include <QtWidgets/qpushbutton.h>
+#include <QtWidgets/qcombobox.h>
 #include "setup.h"
 #include <QtWidgets/qapplication.h>
 #include <QtWidgets/qtableview.h>
@@ -144,6 +148,15 @@ int main(int argc, char **argv) {
         require(!appliedSaveSnapshotId(target, target.games().first().id).isEmpty() &&
                 importedSaveCandidates(target, target.games().first().id).isEmpty(),
                 "installed peer progress is current without a manual sync choice");
+        auto installedFilter = receiver.findChild<QPushButton *>("libraryFilter1");
+        auto remoteFilter = receiver.findChild<QPushButton *>("libraryFilter2");
+        auto resetFilter = receiver.findChild<QPushButton *>("libraryFilter0");
+        require(installedFilter && remoteFilter && resetFilter, "library filter pills");
+        installedFilter->click();
+        require(table->model()->rowCount() == 1 && !table->model()->index(0, 0).data(RemoteRole).toBool(), "local filter");
+        remoteFilter->click();
+        require(table->model()->rowCount() == 1 && table->model()->index(0, 0).data(RemoteRole).toBool(), "LAN filter");
+        resetFilter->click();
         QModelIndex second;
         for (int row = 0; row < table->model()->rowCount(); ++row) {
             const auto index = table->model()->index(row, 0);
@@ -155,6 +168,32 @@ int main(int argc, char **argv) {
         require(waitFor([&] { return target.games().size() == 2 && table->model()->rowCount() == 2; }), "activation must install once and replace the card");
         require(waitFor(prepared), "activation must also prepare the installed game without playing");
         for (int row = 0; row < 2; ++row) require(!table->model()->index(row, 0).data(RemoteRole).toBool(), "installed cards are local");
+        const auto localId = target.games().first().id;
+        auto original = source.games().first();
+        const auto stamp = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+        QJsonObject row{{"id", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"state", "completed"},
+                        {"elapsed", 10000}, {"foreground", 9500}, {"observed", 9500},
+                        {"start", stamp}, {"checkpoint", stamp}, {"end", stamp},
+                        {"days", QJsonObject{{QDate::currentDate().toString(Qt::ISODate), 9500}}}};
+        require(mergePlaytime(sourceRoot, original.id, {row}) == 1, "source history");
+        original.name = "Z Updated title";
+        original.metadata["id"] = "v4";
+        source.save(original);
+        artwork.fill(QColor("#20a040"));
+        require(artwork.save(metadataCoverPath(source.dataRoot(), original.id)), "changed source cover");
+        // A newly opened window should converge on its first catalogue exchange.
+        Window reopened(targetRoot, argv[1]); reopened.show();
+        require(waitFor([&] {
+            auto g = target.game(localId);
+            return g.name == original.name && g.metadata["id"] == "v4" &&
+                playtimeSummaries(targetRoot, localId).value(localId).foregroundMs == 9500;
+        }), "post-install title, metadata and finalized history sync");
+        const auto cover = QImage(metadataCoverPath(target.dataRoot(), localId)).pixelColor(20, 20);
+        require(cover.green() > cover.red(), "post-install artwork revision");
+        auto sort = reopened.findChild<QComboBox *>("librarySort");
+        require(sort, "sort control"); sort->setCurrentIndex(2);
+        require(reopened.findChild<QTableView *>("gameList")->model()->index(0, 0).data().toString() == original.name,
+                "most played sort uses synced foreground time");
         // Closing windows during a new background lookup must release connections before libraries.
         receiver.refreshPeerGames();
         std::puts("PASS: automatic trusted endpoint recovery, peer covers, grayscale cards, context Install, activation, save separation and card replacement");

@@ -137,6 +137,7 @@ void LanSaveExchange::answerLocate(const QJsonObject &request) {
     }
     QJsonArray matches;
     for (const auto &game : library_.games()) {
+        if (game.uninstalled) continue;
         const auto config = loadSaveConfig(library_, game.id);
         bool linked = config.profileGameId == remoteGameId;
         for (const auto &link : config.peerLinks)

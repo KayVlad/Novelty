@@ -5,6 +5,8 @@
 
 namespace novelty {
 
+// A short, read-only probe. No capture, name matching or download.
+QStringList differingPeerSaves(Library &, const QString &gameId, int timeoutMs = 450);
 struct PeerRefreshResult {
     int peersChecked = 0;
     int snapshotsImported = 0;
@@ -18,6 +20,6 @@ struct PeerRefreshResult {
 // profile-game link. Offline peers leave the local applied save untouched.
 PeerRefreshResult refreshLinkedPeerSaves(Library &, const QString &gameId,
                                          int connectTimeoutMs = 5000,
-                                         const QString &selectedFingerprint = {});
+                                         const QString &selectedFingerprint = {}, bool exactOnly = false);
 
 } // namespace novelty

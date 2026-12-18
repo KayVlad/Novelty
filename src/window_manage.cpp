@@ -1,5 +1,6 @@
 #include "game_environment.h"
 #include "window_internal.h"
+#include "save_server_state.h"
 #include <QtCore/qlocale.h>
 #include <QtCore/qregularexpression.h>
 #include <QtGui/qfontdatabase.h>
@@ -718,7 +719,7 @@ private:
         if (!ensureSaved()) return;
         window_.relinkGame();
         const auto updated = lib().game(g_.id);
-        if (updated.folder != g_.folder || updated.executable != g_.executable ||
+        if (updated.uninstalled != g_.uninstalled || updated.folder != g_.folder || updated.executable != g_.executable ||
             updated.workingDirectory != g_.workingDirectory || updated.folderIdentity != g_.folderIdentity) {
             g_ = updated;
             resettingField_ = true;
@@ -789,7 +790,9 @@ private:
         mappingPath_ = new QLineEdit(savesTab);
         mappingPath_->setObjectName("saveLocation");
         mappingPath_->setPlaceholderText("Save folder or file, for example UserData");
-        mappingPath_->setToolTip("Type a path relative to this game, or Browse within its folder or Wine prefix. Save this change with the Manage dialog's Save button.");
+        mappingPath_->setToolTip(g_.backend == "native"
+            ? "Enter a game-relative path or RenPy:/TitleDirectory for a folder directly under ~/.renpy."
+            : "Type a path relative to this game, or Browse within its folder or Wine prefix. Save this change with the Manage dialog's Save button.");
         browseSave_ = new QPushButton("Browse…", savesTab);
         mappingRow->addWidget(mappingPath_, 1);
         mappingRow->addWidget(browseSave_);
@@ -935,7 +938,7 @@ private:
             return '/' + QDir::cleanPath(folder + '/' + mapping.path);
         }
         const auto scope = mapping.scope == "appdata" ? "AppData" :
-                           mapping.scope == "documents" ? "Documents" : "Prefix";
+                           mapping.scope == "documents" ? "Documents" : mapping.scope == "renpy" ? "RenPy" : "Prefix";
         return QString(scope) + ":/" + mapping.path;
     }
 
@@ -1032,10 +1035,13 @@ private:
     void browseSaveLocationAction() {
         QMenu choices(this);
         auto *folder = choices.addAction("Select folder…");
+        auto *renpy = g_.backend == "native" ? choices.addAction("Select Ren’Py folder…") : nullptr;
         choices.addAction("Select file…");
         auto *picked = choices.exec(browseSave_->mapToGlobal(QPoint(0, browseSave_->height())));
         if (!picked) return;
-        const auto chosen = picked == folder ?
+        const auto chosen = picked == renpy ?
+            QFileDialog::getExistingDirectory(this, "Choose this title’s Ren’Py directory", QDir::homePath() + "/.renpy") :
+            picked == folder ?
             QFileDialog::getExistingDirectory(this, "Choose save folder", g_.folder) :
             QFileDialog::getOpenFileName(this, "Choose save file", g_.folder);
         if (chosen.isEmpty()) return;
@@ -2012,36 +2018,87 @@ void Window::removeGame(const QString &id, QDialog *manageDialog) {
     if (!library_ || id.isEmpty() || removing_) return;
     try {
         const auto g = library_->game(id);
-        const auto plan = library_->planRemoval(g.id);
+        auto plan = library_->planRemoval(g.id);
+        SaveServerConfig server;
+        AcceptedServerSave accepted;
+        bool canDeleteRemote = false;
+        try {
+            server = loadSaveServerConfig(*library_);
+            accepted = loadAcceptedServerSave(*library_, id);
+            canDeleteRemote = server.enabled && accepted.present && accepted.revision > 0 &&
+                accepted.serverId == server.serverId && accepted.gameKey == defaultServerGameKey(*library_, id);
+        } catch (const std::exception &) { /* Local removal works without a configured server. */ }
         QMessageBox confirm(manageDialog ? static_cast<QWidget *>(manageDialog) : this);
-        confirm.setObjectName("removeGameDialog"); confirm.setWindowTitle("Delete game?");
+        confirm.setObjectName("removeGameDialog"); confirm.setWindowTitle("Uninstall game");
         confirm.setIcon(QMessageBox::Warning);
         confirm.setTextFormat(Qt::PlainText);
-        confirm.setText("Delete “" + g.name + "” and its local files?");
-        const bool folderPresent = QFileInfo(g.folder).isDir();
-        confirm.setInformativeText(folderPresent
-            ? "This removes the game folder, Novelty prefix (including local saves), playtime history, settings and logs. This cannot be undone."
-            : "The game folder is already missing. This removes the library entry, Novelty prefix (including local saves), playtime history, settings and logs. This cannot be undone.");
+        confirm.setText("Remove “" + g.name + "” from this device?");
+        const bool canKeep = !g.uninstalled && !g.installPending && QFileInfo(g.folder).isDir();
+        confirm.setInformativeText(canKeep
+            ? "The game folder and prefix will be deleted. Only mapped local saves can be backed up. "
+              "Keep playtime and backups by leaving the first box clear. Paired devices keep their copies."
+            : "This removes the entry, prefix, any remaining game files, local saves and playtime. Paired devices keep their copies.");
         confirm.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
         confirm.setDefaultButton(QMessageBox::No);
-        auto syncedSaves = new QCheckBox("Delete synced saves", &confirm);
-        syncedSaves->setObjectName("deleteSyncedSaves"); syncedSaves->setEnabled(false);
-        syncedSaves->setToolTip("Removing a local game does not delete snapshots already stored on paired devices.");
-        confirm.setCheckBox(syncedSaves);
-        confirm.button(QMessageBox::Yes)->setObjectName("confirmRemoval");
+        if (g.backend == "native")
+            confirm.setInformativeText(confirm.informativeText() + " Saves outside Games, including ~/.renpy, stay in place.");
+        auto local = new QCheckBox("Delete local saves, playtime and settings", &confirm);
+        local->setObjectName("deleteLocalProgress");
+        local->setChecked(!canKeep); local->setEnabled(canKeep);
+        auto syncedSaves = new QCheckBox("Delete all save revisions on the server", &confirm);
+        syncedSaves->setObjectName("deleteSyncedSaves"); syncedSaves->setEnabled(canDeleteRemote);
+        syncedSaves->setToolTip(canDeleteRemote ? "Remove all revisions of " + accepted.gameKey + " on " + server.url.host()
+            : "Requires a configured server and a previously accepted save revision. Server playtime storage is unavailable.");
+        auto *grid = qobject_cast<QGridLayout *>(confirm.layout());
+        auto *actions = confirm.findChild<QDialogButtonBox *>();
+        if (!grid || !actions || grid->indexOf(actions) < 0)
+            throw std::runtime_error("Cannot show both removal options.");
+        int row, column, rows, columns;
+        grid->getItemPosition(grid->indexOf(actions), &row, &column, &rows, &columns);
+        grid->removeWidget(actions);
+        grid->addWidget(local, row, 1, 1, -1);
+        grid->addWidget(syncedSaves, row + 1, 1, 1, -1);
+        grid->addWidget(actions, row + 2, column, rows, columns);
+        auto *accept = confirm.button(QMessageBox::Yes);
+        accept->setObjectName("confirmRemoval");
+        accept->setText(canKeep ? "Uninstall" : "Delete");
+        confirm.button(QMessageBox::No)->setText("Cancel");
+        connect(local, &QCheckBox::toggled, &confirm, [accept](bool purge) {
+            accept->setText(purge ? "Delete" : "Uninstall");
+        });
         if (confirm.exec() != QMessageBox::Yes) return;
+        plan.keepProgress = !local->isChecked();
+        const bool eraseServer = canDeleteRemote && syncedSaves->isChecked();
+        if (eraseServer && QMessageBox::warning(this, "Delete server saves?",
+            "Permanently remove every save revision for this game on " + server.url.host() +
+            "? Other devices may still have local copies.", QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
         removing_ = true; ++scanGeneration_; scanDelay_.stop(); copyTracker_.clear(); selectGame();
         const auto root = library_->root();
-        auto work = std::async(std::launch::async, [root, plan] { Library lib(root); return lib.remove(plan); });
+        auto work = std::async(std::launch::async, [root, plan, server, accepted, eraseServer] {
+            Library lib(root);
+            auto result = lib.remove(plan);
+            QString serverIssue;
+            if (eraseServer) {
+                try {
+                    SaveServerClient(server.url, server.token).erase(accepted.gameKey,
+                        {accepted.serverId, accepted.revision, accepted.snapshotId, 0});
+                } catch (const std::exception &error) { serverIssue = QString::fromUtf8(error.what()); }
+            }
+            return std::pair{result, serverIssue};
+        });
         OperationProgress progress(manageDialog ? static_cast<QWidget *>(manageDialog) : this); progress.setObjectName("removalProgress"); progress.setWindowTitle("Removing game"); progress.setWindowFlag(Qt::WindowCloseButtonHint, false);
         auto progressLayout = new QVBoxLayout(&progress); progressLayout->addWidget(new QLabel("Removing " + g.name + "…", &progress)); progress.resize(420, 100);
         QTimer poll; poll.setInterval(60); connect(&poll, &QTimer::timeout, &progress, [&] { if (work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) progress.accept(); });
         poll.start(); progress.exec(); poll.stop();
-        const auto result = work.get(); removing_ = false;
+        const auto [result, serverIssue] = work.get(); removing_ = false;
         invalidateCover(metadataCoverPath(library_->dataRoot(), g.id));
         if (manageDialog) manageDialog->reject();
         refresh(); scanDelay_.start();
-        if (result.cleanupPaths.isEmpty() && result.recoveryMessage.isEmpty()) message("Removed " + g.name + " and its local game data.");
+        if (!serverIssue.isEmpty()) QMessageBox::warning(this, "Server deletion unconfirmed",
+            "Local removal completed. The server did not confirm deletion. " + serverIssue);
+        if (result.cleanupPaths.isEmpty() && result.recoveryMessage.isEmpty())
+            message(plan.keepProgress ? "Uninstalled " + g.name + ". Playtime and save backups kept. Reinstall via Manage → Relink folder."
+                                      : "Removed " + g.name + " and its local game data.");
         else {
             message("Removed the library entry; some files still need cleanup.");
             QMessageBox::warning(this, "Removal incomplete", result.recoveryMessage + "\n\nUse Rescan to retry recovery. Remaining folders:\n\n" + result.cleanupPaths.join("\n\n"));
@@ -2082,6 +2139,7 @@ void Window::relinkGame() {
                 exe->blockSignals(false); cwd->blockSignals(false);
             }
             auto text = "Keep this game's name, settings and prefix:\n" + library_->prefix(g.id) + "\n\nGame files will remain in the selected folder.";
+            if (g.uninstalled) text = "Keep this game’s settings, playtime and backups. After relinking, prepare the prefix if needed and restore your snapshot in Manage → Saves.";
             if (!next.duplicateId.isEmpty()) text += "\n\nThe unused discovered entry “" + next.duplicateName + "” will be replaced by this existing game entry. It has no setup or user configuration.";
             if (!next.updated.executable.isEmpty() && !QFileInfo(next.updated.executable).isFile()) text += "\n\nChoose the executable: its previous relative path is missing.";
             const auto pathIssue = launchPathIssue(next.updated); if (!pathIssue.isEmpty()) text += "\n\n" + pathIssue;
@@ -2094,10 +2152,16 @@ void Window::relinkGame() {
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
         if (!plan) return;
-        try { library_->relink(*plan); dialog.accept(); }
+        try {
+            library_->relink(*plan); dialog.accept();
+        }
         catch (const std::exception &e) { QMessageBox::warning(&dialog, "Cannot relink", QString::fromUtf8(e.what())); updatePreview(false); }
     });
     updatePreview(true);
-    if (dialog.exec() == QDialog::Accepted) { refresh(); message("Folder relinked. This game's settings and prefix were kept."); scanDelay_.start(); }
+    if (dialog.exec() == QDialog::Accepted) {
+        refresh(); scanDelay_.start();
+        message(g.uninstalled ? "Game relinked. Prepare the prefix if needed, then restore your backup in Manage → Saves."
+                              : "Folder relinked. This game's settings and prefix were kept.");
+    }
 }
 } // namespace novelty

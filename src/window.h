@@ -38,6 +38,8 @@ struct PeerGame {
     QJsonObject descriptor;
     QImage cover;
     bool online = true;
+    qint64 previewFetched = 0;
+    QString syncedHistory, localId;
     QString id() const { return "peer:" + peer.fingerprint + ':' + descriptor["profile_game_id"].toString(); }
 };
 class GameModel : public QAbstractTableModel {
@@ -77,7 +79,9 @@ public:
     void settings();
     void recipes();
     void devices();
-    void syncSavesFromPeer(const QString &gameId, QWidget *parent);
+    void choosePeerDetails();
+    void applyPeerDetails(const PeerGame &, bool manual);
+    bool syncSavesFromPeer(const QString &gameId, QWidget *parent, const QString &fingerprint = {});
     void addToSteam(const QString &gameId, QWidget *parent = nullptr);
     void installFromPeer();
     void refreshPeerGames();
@@ -136,6 +140,7 @@ private:
     QLabel *synopsisHeading_, *tagsHeading_;
     QPushButton *scanButton_, *detailPrimaryAction_, *detailManageAction_;
     QToolButton *detailMoreAction_;
+    QAction *peerDetails_;
     QAction *listHook_, *listPlay_, *listManage_, *listStats_, *listSyncSaves_, *listAddToSteam_, *listInstall_, *listForceClose_, *listOpenDirectory_, *listOpenPrefix_;
     QLineEdit *search_;
     QFileSystemWatcher watcher_;

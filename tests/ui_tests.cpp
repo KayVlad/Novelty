@@ -705,6 +705,9 @@ int main(int argc, char **argv) {
                         const auto previewDirectory = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
                         if (!confirmRemoval && !previewDirectory.isEmpty()) dialog->grab().save(previewDirectory + "/removal-confirmation.png");
                         if (!confirmRemoval || !removeError.isEmpty()) { no->click(); return; }
+                        auto local = dialog->findChild<QCheckBox *>("deleteLocalProgress");
+                        if (!local || local->isChecked()) { removeError = "Local deletion must be opt-in"; no->click(); return; }
+                        local->setChecked(true);
                         yes->click();
                     });
                     action->click();
@@ -827,7 +830,10 @@ int main(int argc, char **argv) {
                     }
                     if (!dialog->text().contains(title) || !synced || synced->isEnabled() || synced->isChecked() ||
                         dialog->defaultButton() != dialog->button(QMessageBox::No)) error = "Card Delete warning is incorrect";
-                    if (confirm && error.isEmpty()) dialog->button(QMessageBox::Yes)->click();
+                    if (confirm && error.isEmpty()) {
+                        dialog->findChild<QCheckBox *>("deleteLocalProgress")->setChecked(true);
+                        dialog->button(QMessageBox::Yes)->click();
+                    }
                     else dialog->button(QMessageBox::No)->click();
                 });
                 remove->trigger(); delete menu;

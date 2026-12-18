@@ -87,8 +87,8 @@ void purgeGamePlaytime(QSqlDatabase &db, const QString &gameId);
 HygieneReport inspectLibraryHygiene(const Library &library);
 
 // Conservative automatic hygiene safe to run on Rescan/startup or post-removal.
-// Only removes unambiguously orphaned DB rows, orphaned internal dirs (when idle and recovery-free),
-// and stale temporary files. Never removes registered games or missing-folder entries.
+// Only removes orphaned DB rows and stale temporary files. Unreferenced
+// installation directories and prefixes require manual review.
 HygieneResult runAutomaticHygiene(const QString &libraryRoot);
 
 // User-initiated maintenance running selected cleanups, optional missing-folder game removals,

@@ -46,7 +46,7 @@ GeUpdateManager::GeUpdateManager(const QString &root, QObject *parent, QUrl endp
             const auto line = raw.trimmed();
             if (!line.isEmpty() && !line.startsWith("NOVELTY_PROGRESS ")) errorDetail = line;
         }
-        QFile::remove(request_); request_.clear(); installing_.clear(); cancelled_ = false; operation_.reset();
+        QFile::remove(request_); request_.clear(); installing_.clear(); operation_.reset();
         QStringList purged;
         if (success) {
             try {
@@ -59,6 +59,7 @@ GeUpdateManager::GeUpdateManager(const QString &root, QObject *parent, QUrl endp
                                 QString(" Cleaned up unused: ") + purged.join(", ") + ".")) :
             cancelled_ ? "Cancelled installing " + installedVersion + "." :
             "Could not install " + installedVersion + ": " + (errorDetail.isEmpty() ? process_.errorString() : errorDetail);
+        cancelled_ = false;
         if (installChanged) installChanged();
     };
     connect(&process_, &QProcess::errorOccurred, this, [finished](QProcess::ProcessError error) { if (error == QProcess::FailedToStart) finished(false); });
@@ -117,7 +118,7 @@ void GeUpdateManager::refreshCatalog(bool automatic, bool older) {
         connect(reply_, &QNetworkReply::finished, this, [this] {
             auto *reply = reply_; reply_ = nullptr; timeout_.stop();
             response_ += reply->readAll();
-            const bool automatic = automatic_;
+            const bool autoInstall = automatic_;
             bool okay = false;
             try {
                 if (reply->error() != QNetworkReply::NoError) throw std::runtime_error(reply->errorString().toStdString());
@@ -134,7 +135,7 @@ void GeUpdateManager::refreshCatalog(bool automatic, bool older) {
             } catch (const std::exception &error) { status_ = "Release check failed; cached releases remain available. " + QString::fromUtf8(error.what()); }
             reply->deleteLater(); operation_.reset();
             try {
-                if (okay && automatic && automaticUpdates() && !catalog_.isEmpty()) {
+                if (okay && autoInstall && automaticUpdates() && !catalog_.isEmpty()) {
                     const auto latest = resolveRunnerSelector(root_, "ge-proton-latest");
                     if (newerGeVersion(catalog_.first().version, QFileInfo(latest).fileName())) install(catalog_.first().version, true);
                     else status_ = "GE-Proton is up to date. Installed runners are ready to use.";

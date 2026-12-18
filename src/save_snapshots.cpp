@@ -112,7 +112,8 @@ void verifySnapshot(const QString &directory, const QJsonObject &manifest) {
 }
 void verifyAvailableMappingRoots(const Library &lib, const Game &game, const SaveConfig &config) {
     for (const auto &mapping : config.mappings) {
-        const auto base = mapping.scope == "game" ? mappingRoot(lib, game, "game") : lib.prefix(game.id);
+        const auto base = mapping.scope == "game" ? mappingRoot(lib, game, "game") :
+                          mapping.scope == "renpy" ? QDir::homePath() : lib.prefix(game.id);
         noLinks(base);
         const QFileInfo baseInfo(base);
         if (!baseInfo.isDir() || !baseInfo.isReadable() || !baseInfo.isExecutable())
@@ -314,7 +315,8 @@ QJsonObject verifyPortableSaveBundle(const QString &bundleDirectory) {
     for (const auto &value : items) {
         const auto item = value.toObject();
         const auto scope = item["scope"].toString(), path = item["path"].toString();
-        if (!QStringList{"game", "prefix", "appdata", "documents"}.contains(scope) ||
+        if (!QStringList{"game", "prefix", "appdata", "documents", "renpy"}.contains(scope) ||
+            (scope == "renpy" && (path.contains('/') || path.startsWith('.'))) ||
             cleanMappingPath(path) != path || paths.contains(scope + ':' + path))
             fail("Portable save bundle mapping is invalid or duplicated.");
         paths.insert(scope + ':' + path);

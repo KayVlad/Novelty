@@ -1,9 +1,36 @@
 #include "text_pipeline.h"
 #include <QtCore/qstringlist.h>
+#include <QtCore/qregularexpression.h>
 #include <algorithm>
 
 namespace novelty {
 namespace {
+// Some engines redraw the entire text box for each new character. LunaHook
+// can deliver all those snapshots in one event, e.g. 「「春「春の「春の風…
+QStringView progressiveLine(QStringView text) {
+    if (text.size() < 10) return {};
+    const auto first = text.indexOf(text.front(), 1);
+    if (first < 1 || first > text.size() / 4) return {};
+    auto previous = text.left(first);
+    auto rest = text.mid(first);
+    int growth = 0;
+    while (rest.startsWith(previous)) {
+        // Search past the matching prefix so repeated characters inside
+        // the dialogue stay intact. A frame can be skipped or drawn twice.
+        const auto next = rest.indexOf(previous, previous.size());
+        const auto frame = next < 0 ? rest : rest.left(next);
+        if (frame.size() > previous.size() + 8) return {};
+        if (frame.size() > previous.size()) ++growth;
+        if (next < 0) {
+            if (growth < 3 || frame.size() < 4) return {};
+            return frame;
+        }
+        previous = frame;
+        rest = rest.mid(next);
+    }
+    return {};
+}
+
 QString stripUniformCharRepeats(const QString &text) {
     // Only collapse when the entire non-empty text divides cleanly into uniform k-char runs
     // (k = 4, 3, 2) and is long enough to avoid mangling short natural words like "いい".
@@ -26,6 +53,49 @@ QString stripUniformCharRepeats(const QString &text) {
         }
     }
     return text;
+}
+
+// KiriKiri can interleave the outline (every glyph drawn twice) and the
+// normal text in one buffer. Only accept frames confirmed by the last one.
+QString quotedRedraw(const QString &text) {
+    const auto open = text.front();
+    if (open != QChar(0x300c) && open != QChar(0x300e)) return {};
+    if (text.count(open) < 4) return {};
+    QString previous;
+    int growth = 0;
+    bool doubled = false;
+    for (qsizetype start = 0; start < text.size();) {
+        auto body = start + 1;
+        while (body < text.size() && text[body] == open) ++body;
+        const auto next = text.indexOf(open, body);
+        const auto end = next < 0 ? text.size() : next;
+        auto frame = text.mid(body, end - body);
+        while (frame.endsWith('\n')) frame.chop(1);
+        if (body - start >= 2 && !frame.isEmpty() && frame.size() % 2 == 0) {
+            QString glyphs;
+            for (qsizetype i = 0; i < frame.size() && frame[i] == frame[i + 1]; i += 2)
+                glyphs += frame[i];
+            if (glyphs.size() * 2 == frame.size()) {
+                frame = glyphs;
+                doubled = true;
+            }
+        }
+        if (!frame.startsWith(previous)) return {};
+        if (frame.size() > previous.size()) ++growth;
+        previous = frame;
+        start = end;
+    }
+    if (growth < (doubled ? 2 : 3) || previous.size() < 4) return {};
+    return open + previous;
+}
+
+QString stripRuby(QString text) {
+    // Keep the written form of marked spans. Avoid removing ordinary brackets.
+    static const QRegularExpression marked(R"(%([lI|])([^%;:\n]{1,128})[;:]([^%\n]{1,128})%\1[;:])");
+    static const QRegularExpression ruby(R"(\[ruby\s+text=[^\]\n]+\])");
+    static const QRegularExpression eruby(R"tag(\[eruby\s+text="[^"]*"\s+str="([^"]*)"\])tag");
+    static const QRegularExpression aozora(R"([｜|]([^｜|《》\n]{1,128})《[^《》\n]{1,128}》)");
+    return text.replace(marked, "\\2").replace(ruby, "").replace(eruby, "\\1").replace(aozora, "\\1");
 }
 
 QString stripCyclicPhraseRepeats(const QString &text) {
@@ -53,6 +123,14 @@ QString stripCyclicPhraseRepeats(const QString &text) {
 } // namespace
 
 QString cleanHookText(const QString &raw, bool cleanRepeats) {
+    HookFilters filters;
+    filters.redraws = filters.characters = filters.phrases = cleanRepeats;
+    filters.ruby = false;
+    return processHookText(raw, filters);
+}
+
+QString processHookText(const QString &raw, const HookFilters &filters, QString *error) {
+    if (error) error->clear();
     QString out;
     out.reserve(raw.size());
     for (qsizetype i = 0; i < raw.size(); ++i) {
@@ -74,10 +152,47 @@ QString cleanHookText(const QString &raw, bool cleanRepeats) {
     qsizetype end = out.size();
     while (end > start && (out[end - 1] == ' ' || out[end - 1] == '\t' || out[end - 1] == '\n')) --end;
     out = out.mid(start, end - start);
-    if (out.isEmpty()) return {};
-    if (cleanRepeats) {
-        out = stripUniformCharRepeats(out);
-        out = stripCyclicPhraseRepeats(out);
+    if (filters.ruby) out = stripRuby(out);
+    if (filters.redraws && !out.isEmpty()) {
+        const auto quoted = quotedRedraw(out);
+        if (!quoted.isEmpty()) out = quoted;
+        else if (const auto finalFrame = progressiveLine(out); !finalFrame.isEmpty()) out = finalFrame.toString();
+    }
+    if (filters.characters) out = stripUniformCharRepeats(out);
+    if (filters.phrases) out = stripCyclicPhraseRepeats(out);
+    if (filters.joinLines) out.remove('\n');
+    if (!filters.find.isEmpty()) {
+        if (filters.regex) {
+            const QRegularExpression pattern("(*LIMIT_MATCH=10000)(*LIMIT_DEPTH=100)" + filters.find);
+            if (!pattern.isValid()) {
+                if (error) *error = pattern.errorString();
+                return out;
+            }
+            // Bound expansion as we go. A lookahead can capture an entire
+            // sentence at every character, even when the match is empty.
+            QString replaced;
+            qsizetype start = 0;
+            auto matches = pattern.globalMatch(out);
+            while (matches.hasNext() && replaced.size() < 4096) {
+                const auto match = matches.next();
+                replaced += QStringView(out).mid(start, match.capturedStart() - start);
+                start = match.capturedEnd();
+                for (qsizetype i = 0; i < filters.replacement.size() && replaced.size() < 4096; ++i) {
+                    if (filters.replacement[i] == '\\' && i + 1 < filters.replacement.size()) {
+                        const int group = filters.replacement[i+1].digitValue();
+                        if (group > 0 && group <= pattern.captureCount()) {
+                            replaced += match.capturedView(group);
+                            ++i;
+                            continue;
+                        }
+                    }
+                    replaced += filters.replacement[i];
+                }
+            }
+            if (replaced.size() < 4096) replaced += QStringView(out).mid(start);
+            out = replaced;
+        } else out.replace(filters.find, filters.replacement);
+        out.truncate(4096);
     }
     return out;
 }
@@ -105,5 +220,20 @@ QString hookStreamPreview(const QString &text, int maxChars) {
     single = single.trimmed();
     if (maxChars > 1 && single.size() > maxChars) return single.left(maxChars - 1) + QChar(0x2026);
     return single;
+}
+int hookDialogueScore(const QStringList &lines) {
+    // Sample a fixed window so a very busy UI hook doesn't win on volume.
+    QStringList samples;
+    int sentences = 0;
+    for (qsizetype i = std::max<qsizetype>(0, lines.size() - 6); i < lines.size(); ++i) {
+        const auto &line = lines[i];
+        if (line.size() < 5 || line.size() > 512 || samples.contains(line) ||
+            line.contains(QChar::ReplacementCharacter)) continue;
+        if (std::count_if(line.begin(), line.end(), [](QChar c) { return c.isLetter(); }) < 4) continue;
+        samples.append(line);
+        if (QStringLiteral("。！？…」』?!.”\"").contains(line.back())) ++sentences;
+    }
+    if (samples.size() < 3 || sentences < 2) return 0;
+    return sentences * 2 + int(samples.size());
 }
 } // namespace novelty

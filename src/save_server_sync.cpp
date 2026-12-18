@@ -112,6 +112,8 @@ ServerSyncResult retryPendingServerSave(Library &library, const QString &gameId,
         library.recordStatus(gameId, "Save needs attention", QString::fromUtf8(error.what()));
         return {ServerSyncStatus::Pending, QString::fromUtf8(error.what())};
     }
+    // launch.lock still excludes game removal, launch and concurrent restores.
+    mutation.unlock();
     const auto result = syncServerBeforePlay(library, gameId, config);
     if (result.status == ServerSyncStatus::Synced)
         library.recordStatus(gameId, "Ready", "Saves synced with the configured server.");
@@ -158,6 +160,7 @@ void resolveServerSaveConflict(Library &library, const QString &gameId, const Sa
     if (!library.recoveryIssue(gameId).isEmpty() || !saveRestoreIssue(library, gameId).isEmpty() ||
         !pendingSaveSnapshotIssue(library, gameId).isEmpty())
         fail("Finish game and save recovery before resolving server saves.");
+    mutation.unlock();
     const auto key = defaultServerGameKey(library, gameId);
     const auto live = inspectVerifiedLiveSaveState(library, gameId);
     if (live != preview.verifiedLive) fail("Local saves changed since the choice was shown. Review them again.");

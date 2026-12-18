@@ -183,7 +183,7 @@ QJsonObject Game::json() const {
             {"executable", executable}, {"cwd", workingDirectory}, {"runner", floating ? QString() : runner},
             {"locale", locale}, {"backend", backend}, {"steam_id", steamId}, {"runner_revision", floating ? QString() : runnerRevision},
             {"folder_identity", folderIdentity}, {"source", source},
-            {"installer", installer}, {"install_pending", installPending},
+            {"installer", installer}, {"install_pending", installPending}, {"uninstalled", uninstalled},
             {"engine", engine}, {"category", category},
             {"recipe_id", recipeId}, {"recipe_revision", recipeRevision},
             {"recipe_base", recipeBase}, {"recipe_overrides", overrides},
@@ -213,6 +213,7 @@ Game Game::fromJson(const QJsonObject &j) {
     g.runner = j["runner"].toString(); g.locale = j["locale"].toString();
     g.runnerRevision = j["runner_revision"].toString();
     g.installer = j["installer"].toString(); g.installPending = j["install_pending"].toBool();
+    g.uninstalled = j["uninstalled"].toBool();
     g.folderIdentity = j["folder_identity"].toString(); g.source = j["source"].toString("manual");
     g.backend = j["backend"].toString("umu"); g.steamId = j["steam_id"].toString();
     g.engine = j["engine"].toString("Generic"); g.category = j["category"].toString("game");
@@ -411,8 +412,15 @@ QString runnerVersion(const QString &runner) {
 Library::Library(QString root) : root_(canonicalPath(root)), connection_(QUuid::createUuid().toString()) {
     if (!QFileInfo(root_).isDir()) fail("Games folder is unavailable: " + root_);
     if (!QDir().mkpath(dataRoot())) fail("Games folder is not writable. Choose a writable folder.");
-    ensureRecipeCatalog(root_);
-    const bool newDatabase = !QFileInfo::exists(dataRoot() + "/library.sqlite");
+    const QFileInfo database(dataRoot() + "/library.sqlite");
+    const bool newDatabase = !database.exists();
+    const auto hasData = [this](const QString &name) {
+        QDir dir(dataRoot() + '/' + name);
+        return dir.exists() && (!dir.isReadable() || !dir.isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot));
+    };
+    const bool existingState = hasData("installations") || hasData("prefixes");
+    if (existingState && !database.size())
+        fail("Library database missing or empty. Restore .novelty/library.sqlite before opening this library. Existing game data was kept.");
     db_ = QSqlDatabase::addDatabase("QSQLITE", connection_);
     db_.setDatabaseName(dataRoot() + "/library.sqlite");
     db_.setConnectOptions("QSQLITE_BUSY_TIMEOUT=5000");
@@ -421,6 +429,9 @@ Library::Library(QString root) : root_(canonicalPath(root)), connection_(QUuid::
     version.first();
     if (version.value(0).toInt() > 2) fail("This library was created by a newer Novelty version.");
     const int schema = version.value(0).toInt(); version.finish();
+    if (existingState && !db_.tables().contains("games"))
+        fail("Library database is incomplete. Restore .novelty/library.sqlite before opening this library.");
+    ensureRecipeCatalog(root_);
     sql(db_, "PRAGMA synchronous=FULL");
     sql(db_, "CREATE TABLE IF NOT EXISTS games (id TEXT PRIMARY KEY, folder TEXT NOT NULL UNIQUE, config TEXT NOT NULL)");
     sql(db_, "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
@@ -653,6 +664,16 @@ Game Library::selectExecutable(const QString &id, const QString &chosen) {
     recordStatus(id, "Ready", "Game executable selected.");
     return g;
 }
+void Library::updatePeerDetails(const Game &expected, const QString &name, const QJsonObject &metadata) {
+    QLockFile mutation(dataRoot() + "/mutation.lock"); mutation.setStaleLockTime(0);
+    if (!mutation.tryLock() || busy(expected.id)) fail("Game is busy.");
+    auto current = game(expected.id);
+    if (current.name != expected.name || current.metadata != expected.metadata || current.uninstalled)
+        fail("Game details changed during sync.");
+    current.name = name;
+    current.metadata = metadata;
+    store(current);
+}
 void Library::setMetadata(const QString &id, const QJsonObject &metadata) {
     QLockFile mutation(dataRoot() + "/mutation.lock"); mutation.setStaleLockTime(0);
     if (!mutation.tryLock()) fail("Library maintenance is in progress. Retry saving metadata shortly.");
@@ -678,7 +699,7 @@ RelinkPlan Library::planRelink(const QString &id, const QString &folder, const Q
     if (plan.original.backend == "steam") fail("Steam owns this game's shortcut paths. Folder relinking for Steam is a later increment.");
     if (busy(id)) fail("Wait until this game finishes before relinking its folder.");
     if (folder.trimmed().isEmpty() || !QFileInfo(folder).isDir()) fail("Choose an existing game folder.");
-    auto &g = plan.updated; g.folder = canonicalPath(folder); g.folderIdentity = folderIdentity(g.folder);
+    auto &g = plan.updated; g.uninstalled = false; g.folder = canonicalPath(folder); g.folderIdentity = folderIdentity(g.folder);
     g.executable = executable.isEmpty() ? movedPath(g.executable, plan.original.folder, g.folder) : canonicalPath(executable);
     g.workingDirectory = cwd.isEmpty() ? movedPath(g.workingDirectory, plan.original.folder, g.folder) : canonicalPath(cwd);
     g.source = "manual";
@@ -768,7 +789,7 @@ int Library::reconcileFolders(const DiscoverySnapshot &snapshot) {
         if (!db_.commit()) fail(db_.lastError().text());
     } catch (...) { db_.rollback(); throw; }
     for (const auto &g : existing) {
-        if (g.backend == "steam" || g.folderIdentity.isEmpty() || busy(g.id)) continue;
+        if (g.uninstalled || g.backend == "steam" || g.folderIdentity.isEmpty() || busy(g.id)) continue;
         const auto matches = snapshot.folderIdentities.keys(g.folderIdentity);
         if (matches.size() != 1 || matches.first() == g.folder) continue;
         const auto destination = matches.first();
@@ -864,6 +885,7 @@ void Library::recordStatus(const QString &id, const QString &state, const QStrin
     writeJson(gamePath(id, "status.json"), {{"state", state}, {"message", message}, {"updated", now()}});
 }
 QString Library::status(const Game &g) const {
+    if (g.uninstalled && removalRecoveryIssue(g.id).isEmpty()) return "Uninstalled";
     if (QFileInfo::exists(g.folder + "/.novelty-transfer.json")) return "Installation pending";
     if (supervisorActive(g.id)) return readJson(gamePath(g.id, "status.json"))["state"].toString("Starting");
     if (!recoveryIssue(g.id).isEmpty()) return "Recovery required";

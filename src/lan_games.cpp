@@ -4,6 +4,7 @@
 #include "game_environment.h"
 #include "game_environment_bundle.h"
 #include "saves.h"
+#include "playtime.h"
 #include "devices.h"
 #include <QtCore/qdir.h>
 #include <QtCore/qdatetime.h>
@@ -205,7 +206,8 @@ bool validDescriptor(const QJsonObject &item) {
         const auto mapping = value.toObject();
         const auto scope = mapping["scope"].toString();
         const auto path = mapping["path"].toString();
-        if (!QStringList{"game", "prefix", "appdata", "documents"}.contains(scope) ||
+        if (!QStringList{"game", "prefix", "appdata", "documents", "renpy"}.contains(scope) ||
+            (scope == "renpy" && (path.contains('/') || path.startsWith('.'))) ||
             path.size() > 512 || !safePath(path))
             return false;
         for (const auto &[otherScope, otherPath] : mappings)
@@ -367,6 +369,12 @@ static QString finalizeReceivedGame(Library &library, QString stage, const QJson
     config.mappings.clear();
     for (const auto &value : descriptor["mappings"].toArray()) {
         const auto item = value.toObject();
+        // A peer may suggest a home directory but cannot authorize reading or replacing it.
+        if (item["scope"] == "renpy") {
+            config.mappings.clear();
+            config.candidates = descriptor["mappings"].toArray();
+            break;
+        }
         config.mappings.append({item["scope"].toString(), item["path"].toString()});
     }
     if (config.mappings.isEmpty()) { config.discoveryState = "searching"; config.discoverySource.clear(); }
@@ -483,6 +491,15 @@ void LanGameExchange::catalogue() {
     timeout_.start(30000);
 }
 
+void LanGameExchange::history(const QString &remoteId, const QString &localId) {
+    if (!connection_.ready() || !requestId_.isEmpty() || !uuid(remoteId) || !uuid(localId))
+        throw std::runtime_error("Invalid history request.");
+    historyId_ = remoteId; historyLocal_ = localId; historyAfter_.clear();
+    requestId_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    connection_.send({{"type", "game-history-get"}, {"request_id", requestId_}, {"profile_game_id", remoteId}});
+    timeout_.start(30000);
+}
+
 void LanGameExchange::preview(const QString &id) {
     if (!connection_.ready() || !requestId_.isEmpty() || !uuid(id))
         throw std::runtime_error("Cannot fetch this game preview.");
@@ -516,6 +533,21 @@ void LanGameExchange::install(const QJsonObject &selected) {
 void LanGameExchange::sendCatalogue(const QJsonObject &request) {
     const auto id = request["request_id"].toString();
     if (!uuid(id)) throw std::runtime_error("Invalid LAN game catalogue request.");
+    if (request.contains("head_id")) {
+        const auto key = request["head_id"].toString();
+        if (!uuid(key)) throw std::runtime_error("Invalid save head request.");
+        QString head;
+        for (const auto &game : library_.games()) {
+            try {
+                if (loadSaveConfig(library_, game.id).profileGameId != key) continue;
+                if (!library_.busy(game.id) && !game.uninstalled && !game.installPending && QFileInfo(game.folder).isDir())
+                    head = appliedSaveSnapshotId(library_, game.id);
+                break;
+            } catch (const std::exception &) {}
+        }
+        connection_.send({{"type", "game-head"}, {"request_id", id}, {"profile_game_id", key}, {"snapshot_id", head}});
+        return;
+    }
     const auto preview = request["preview_id"].toString();
     if (!preview.isEmpty() && !uuid(preview)) throw std::runtime_error("Invalid game preview request.");
     const bool paginated = request["catalogue_schema"] == 1;
@@ -528,11 +560,20 @@ void LanGameExchange::sendCatalogue(const QJsonObject &request) {
     QJsonArray games;
     QString last;
     bool more = false;
-    auto available = library_.games();
+    if (preview.isEmpty() && after.isEmpty()) {
+        previewGames_.clear();
+        try { historyRevisions_ = playtimeRevisions(library_.root()); }
+        catch (const std::exception &) { historyRevisions_.clear(); }
+    }
+    QList<Game> available;
+    if (previewGames_.contains(preview)) {
+        try { available.append(library_.game(previewGames_.value(preview))); }
+        catch (const std::exception &) { /* Removed after the catalogue was sent. */ }
+    } else available = library_.games();
     std::sort(available.begin(), available.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
     for (const auto &game : available) {
         if (paginated && game.id <= after) continue;
-        if (!transferableBackend(game.backend) || game.installPending || QFileInfo::exists(game.folder + "/.novelty-transfer.json") || library_.busy(game.id) ||
+        if (!transferableBackend(game.backend) || game.uninstalled || game.installPending || QFileInfo::exists(game.folder + "/.novelty-transfer.json") || library_.busy(game.id) ||
             !QFileInfo(game.folder).isDir() || QFileInfo(game.folder).isSymbolicLink() ||
             folderIdentity(game.folder) != game.folderIdentity ||
             QFileInfo(game.folder).absolutePath() != library_.root()) continue;
@@ -542,12 +583,20 @@ void LanGameExchange::sendCatalogue(const QJsonObject &request) {
             if (validDescriptor(full)) {
                 if (!preview.isEmpty() && full["profile_game_id"] != preview) continue;
                 auto item = summary(full);
+                previewGames_.insert(full["profile_game_id"].toString(), game.id);
+                if (historyRevisions_.contains(game.id)) item["history_revision"] = historyRevisions_.value(game.id);
                 // Optional fields on the existing catalogue message. Old clients ignore
                 // them; new clients still show titles from servers without previews.
-                if (previewData) item["preview_available"] = true;
+                if (previewData) {
+                    item["preview_available"] = true;
+                    auto revision = QJsonDocument(full["metadata"].toObject()).toJson(QJsonDocument::Compact);
+                    if (coverStamp) revision += coverStamp(game.id).toUtf8();
+                    item["preview_revision"] = QString::fromLatin1(QCryptographicHash::hash(revision, QCryptographicHash::Sha256).toHex());
+                }
                 if (!preview.isEmpty() && previewData) {
                     item["metadata"] = full["metadata"];
                     const auto data = previewData(game.id);
+                    item["cover_absent"] = data["cover_absent"].toBool();
                     if (data["cover"].toString().size() <= 40 * 1024) item["cover"] = data["cover"];
                 }
                 auto next = games; next.append(item);
@@ -989,6 +1038,43 @@ void LanGameExchange::handle(const QJsonObject &message) {
             if (message["request_id"].toString() != sendingRequest_ || sendingRequest_.isEmpty())
                 throw std::runtime_error("Unexpected game installation progress.");
             sendingTimeout_.start(120000); return;
+        }
+        if (type == "game-history-get") {
+            const auto key = message["profile_game_id"].toString(), request = message["request_id"].toString();
+            const auto local = previewGames_.value(key), after = message["after"].toString();
+            if (!uuid(request) || !uuid(local) || (!after.isEmpty() && !uuid(after)) ||
+                loadSaveConfig(library_, library_.game(local).id).profileGameId != key)
+                throw std::runtime_error("Unknown history game.");
+            connection_.send({{"type", "game-history"}, {"request_id", request}, {"profile_game_id", key},
+                              {"sessions", playtimePage(library_.root(), local, after)}});
+            return;
+        }
+        if (type == "game-history") {
+            if (historyId_.isEmpty() || message["request_id"] != requestId_ ||
+                message["profile_game_id"] != historyId_ || !message["sessions"].isArray())
+                throw std::runtime_error("Unexpected paired-device history.");
+            const auto page = message["sessions"].toArray();
+            if (!page.isEmpty()) {
+                const auto config = loadSaveConfig(library_, historyLocal_);
+                auto linked = config.profileGameId;
+                for (const auto &link : config.peerLinks)
+                    if (link.fingerprint == connection_.peerFingerprint()) linked = link.profileGameId;
+                if (linked != historyId_) throw std::runtime_error("Game link changed during history sync.");
+                for (const auto &row : page) {
+                    const auto id = row.toObject()["id"].toString();
+                    if (id <= historyAfter_) throw std::runtime_error("Invalid history cursor.");
+                    historyAfter_ = id;
+                }
+                mergePlaytime(library_.root(), historyLocal_, page);
+                connection_.send({{"type", "game-history-get"}, {"request_id", requestId_},
+                                  {"profile_game_id", historyId_}, {"after", historyAfter_}});
+                timeout_.start(30000);
+            } else {
+                const auto id = historyId_;
+                timeout_.stop(); requestId_.clear(); historyId_.clear();
+                if (onHistory) onHistory(id);
+            }
+            return;
         }
         if (type == "game-list") { sendCatalogue(message); return; }
         if (type == "game-manifest") { sendManifest(message); return; }

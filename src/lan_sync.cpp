@@ -11,8 +11,51 @@
 
 namespace novelty {
 
+QStringList differingPeerSaves(Library &library, const QString &gameId, int timeoutMs) {
+    const auto config = loadSaveConfig(library, gameId);
+    if (config.mappings.isEmpty()) return {};
+    const auto peers = trustedPeers(library);
+    if (peers.isEmpty()) return {};
+    const auto lineage = saveSnapshotLineage(library, gameId);
+    QStringList changed;
+    QSet<QString> pending;
+    QEventLoop loop;
+    QTimer limit;
+    limit.setSingleShot(true);
+    QObject::connect(&limit, &QTimer::timeout, &loop, &QEventLoop::quit);
+    limit.start(timeoutMs);
+    for (const auto &peer : peers) {
+        if (peer.address.isEmpty() || !peer.port) continue;
+        auto key = config.profileGameId;
+        for (const auto &link : config.peerLinks)
+            if (link.fingerprint == peer.fingerprint) key = link.profileGameId;
+        const auto request = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        auto connection = new LanConnection(library, false, &loop);
+        pending.insert(request);
+        const auto done = [&, request] {
+            if (pending.remove(request) && pending.isEmpty()) loop.quit();
+        };
+        connection->onError = [done](const QString &) { done(); };
+        connection->onClosed = done;
+        connection->onReady = [connection, request, key, fingerprint = peer.fingerprint, done](const QString &actual) {
+            if (actual != fingerprint) { done(); return; }
+            connection->send({{"type", "game-list"}, {"request_id", request}, {"head_id", key}, {"catalogue_schema", 1}});
+        };
+        connection->onMessage = [&, done, request, key, fingerprint = peer.fingerprint](const QJsonObject &reply) {
+            const auto head = reply["snapshot_id"].toString();
+            if (pending.contains(request) && reply["type"] == "game-head" && reply["request_id"] == request &&
+                reply["profile_game_id"] == key && !QUuid(head).isNull() && !lineage.contains(head))
+                changed.append(fingerprint);
+            done();
+        };
+        connection->connectTo(peer.address, peer.port);
+    }
+    if (!pending.isEmpty()) loop.exec(QEventLoop::ExcludeUserInputEvents);
+    return changed;
+}
+
 PeerRefreshResult refreshLinkedPeerSaves(Library &library, const QString &gameId,
-                                         int connectTimeoutMs, const QString &selectedFingerprint) {
+                                         int connectTimeoutMs, const QString &selectedFingerprint, bool exactOnly) {
     if (connectTimeoutMs < 100 || connectTimeoutMs > 30000)
         throw std::runtime_error("Invalid peer connection timeout.");
     if (library.busy(gameId)) throw std::runtime_error("Wait for the game to finish before checking peer saves.");
@@ -64,7 +107,7 @@ PeerRefreshResult refreshLinkedPeerSaves(Library &library, const QString &gameId
                             match = item;
                         }
                     }
-                    if (match.isEmpty() && matches.size() == 1 && linkedId == config.profileGameId) {
+                    if (!exactOnly && match.isEmpty() && matches.size() == 1 && linkedId == config.profileGameId) {
                         match = matches.first().toObject();
                         const auto remoteId = match["profile_game_id"].toString();
                         if (QUuid(remoteId).isNull()) { finish("Peer reported an invalid game identity."); return; }

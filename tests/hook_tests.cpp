@@ -15,14 +15,17 @@
 #include <QtCore/qthread.h>
 #include <QtCore/qscopeguard.h>
 #include <QtCore/qjsondocument.h>
+#include <QtCore/qjsonarray.h>
 #include <QtGui/qclipboard.h>
 #include <QtGui/qguiapplication.h>
 #include <QtNetwork/qtcpsocket.h>
 #include <QtWidgets/qapplication.h>
 #include <QtWidgets/qcheckbox.h>
 #include <QtWidgets/qcombobox.h>
+#include <QtWidgets/qdialogbuttonbox.h>
 #include <QtWidgets/qtableview.h>
 #include <QtWidgets/qlistwidget.h>
+#include <QtWidgets/qlineedit.h>
 #include <QtWidgets/qplaintextedit.h>
 #include <QtWidgets/qlabel.h>
 #include <QtWidgets/qmenu.h>
@@ -43,16 +46,54 @@ bool waitFor(const std::function<bool()> &f, int ms=5000) {
     do { QApplication::processEvents(); if (f()) return true; QThread::msleep(10); } while(t.elapsed()<ms);
     return false;
 }
+const QString maitetsu = "「砂撒きを確認。……粘着力の増加は確認できず。脱線の危険があります。速度低減を進言します」";
+QString mixedRedraws(const QString &line, qsizetype start = -1) {
+    QString result;
+    for (qsizetype length = start < 0 ? line.size() - 10 : start; length <= line.size(); ++length) {
+        const auto frame = line.left(length);
+        for (auto ch : frame) { result += ch; result += ch; }
+        result += frame;
+    }
+    return result + line;
+}
 void pipelineAndWebSocketTest() {
     check(cleanHookText("\r\n\uFEFF　春の風が吹いた。\x01\r\n", false) == "　春の風が吹いた。", "control/BOM normalization");
     check(cleanHookText("ここんんににちちはは", true) == "こんにちは", "uniform char repeat removal");
     check(cleanHookText("ゆっくり", true) == "ゆっくり", "natural Japanese preserved");
     check(cleanHookText("春の風が吹いた。春の風が吹いた。", true) == "春の風が吹いた。", "cyclic phrase repeat removal");
     check(cleanHookText("台詞\n台詞", true) == "台詞", "duplicate line repeat removal");
+    const QString dialogue = "「粘着力が著しく低下しています。砂撒きを進言します」";
+    QString redraws;
+    for (qsizetype i = 1; i <= dialogue.size(); ++i) redraws += dialogue.left(i);
+    check(cleanHookText(redraws, true) == dialogue, "Maitetsu packed progressive redraws");
+    check(cleanHookText(redraws, false) == redraws, "raw redraws available with cleanup off");
+    check(cleanHookText(redraws.left(1) + redraws.mid(3) + dialogue, true) == dialogue,
+          "skipped redraw and duplicate completed frame");
+    check(cleanHookText("「「ま「まま「ままま「ままま待って！」", true) == "「ままま待って！」",
+          "intentional stutter inside redraws");
+    check(cleanHookText(mixedRedraws(maitetsu), true) == maitetsu, "Maitetsu doubled and ordinary redraws");
+    check(cleanHookText(mixedRedraws(maitetsu, 1), true) == maitetsu, "mixed redraws from first character");
+    check(cleanHookText(mixedRedraws(maitetsu, maitetsu.size()-1), true) == maitetsu, "mixed redraws in short final buffer");
+    check(cleanHookText("「砂「砂撒「砂撒き「砂撒きを「砂撒きを確認。」「別の台詞」", true).endsWith("「別の台詞」"),
+          "unrelated sentence preserved");
+    check(processHookText("「%l砂撒き;砂撒き%l;を確認。……%l粘着;粘着%l;力」", {}) == "「砂撒きを確認。……粘着力」",
+          "KiriKiri annotated dialogue");
+    check(processHookText("｜春《はる》の[ruby text=\"かぜ\"]風", {}) == "春の風", "ruby annotations");
+    HookFilters filters;
+    filters.find = "^(.*)！$"; filters.regex = true; filters.replacement = "\\1。";
+    check(processHookText("こんにちは！", filters) == "こんにちは。", "regex capture replacement");
+    QString error;
+    filters.find = "(";
+    check(processHookText("日本語", filters, &error) == "日本語" && !error.isEmpty(), "invalid pattern keeps input");
+    for (const auto *line : {"「あ、あ、あの！」", "「まだ」「まだまだ」「まだまだだ」", "「春「春の「違う文」"})
+        check(cleanHookText(line, true) == line, "preserve ordinary repetition and incomplete matches");
     check(mergeHookChunk("「春", "「春の風") == "「春の風", "cumulative chunk merge");
     check(mergeHookChunk("春の風が", "風が吹いた。") == "春の風が吹いた。", "overlapping chunk merge");
     check(mergeHookChunk("春", "の風") == "春の風", "sequential chunk merge");
     check(hookStreamPreview("一行目\n二行目", 20) == "一行目 二行目", "single-line preview");
+    check(!hookDialogueScore({"Save", "Load", "Options"}) &&
+          !hookDialogueScore({"Where are you?", "Where are you?", "Where are you?"}), "no menu or repeated suggestion");
+    check(hookDialogueScore({"Where are you?", "I'm here!", "I see you."}) > 0, "dialogue suggestion across languages");
 
     TextWebSocketServer ws;
     int clients = 0;
@@ -152,14 +193,17 @@ void inspectorTest(const QString &root) {
     check(waitFor([&] { return view.findChild<QLabel *>("hookStatus")->text().contains("ready"); }),
           "ready event is displayed");
     send({{"event","target"},{"pid",42}});
-    send({{"event","thread"},{"name","DialogueA"},{"key","42:a"},{"pid",42}});
+    send({{"event","thread"},{"name","DialogueA"},{"hookcode","fixture-a"},{"key","42:a"},{"pid",42}});
     send({{"event","thread"},{"name","DialogueB"},{"key","42:b"},{"pid",42}});
     send({{"event","info"},{"text","Diagnostic output"}});
     for(int i=0;i<220;++i) send({{"event","text"},{"text",QString("日本語 %1").arg(i)},{"key","42:b"},{"pid",42}});
-    send({{"event","text"},{"text","別の台詞"},{"key","42:a"},{"pid",42}});
+    for (const auto *line : {"「ここにいるよ。」", "「そこにいるの？」", "「ここに来て！」", "別の台詞"})
+        send({{"event","text"},{"text",line},{"key","42:a"},{"pid",42}});
     check(waitFor([&]{return streams->count()==2;}),"separate streams");
     check(latest->toPlainText().isEmpty(),"manual selection");
     check(waitFor([&]{return streams->item(1)->text().contains("日本語 219");}), "live stream preview");
+    check(waitFor([&]{return streams->item(0)->text().contains("Recommended");}) &&
+          streams->currentRow() == -1, "recommendation does not select a stream");
     streams->setCurrentRow(1);
     check(waitFor([&]{return latest->toPlainText()=="日本語 219";}),"Unicode delivery");
     check(history->toPlainText().split('\n').size()==200,"bounded recent history");
@@ -208,6 +252,14 @@ void inspectorTest(const QString &root) {
     pauseBox->setChecked(false);
 
     streams->setCurrentRow(0);check(latest->toPlainText()=="別の台詞","manual switch");
+    const auto presetPath = root + "/.novelty/installations/one/hook-prefs.json";
+    check(!QFileInfo::exists(presetPath), "switching streams does not save a preset");
+    flushBox->setCurrentIndex(flushBox->findData(300));
+    view.findChild<QPushButton *>("hookSavePreset")->click();
+    check(readJson(presetPath)["hook_code"] == "fixture-a", "preset includes hook identity");
+    streams->setCurrentRow(1);
+    check(readJson(presetPath)["preferred_stream_name"] == "DialogueA", "preview preserves preset");
+    streams->setCurrentRow(0);
     flushBox->setCurrentIndex(flushBox->findData(1000));
     send({{"event","text"},{"text","最後の台詞"},{"key","42:a"},{"pid",42}});
     send({{"event","thread_removed"},{"key","42:a"},{"pid",42}});
@@ -224,11 +276,18 @@ void inspectorTest(const QString &root) {
     int pid=42;
     check(!decodeTextEvent("{\"event\":\"text\",\"pid\":41,\"key\":\"41:a\",\"text\":\"x\"}",pid),"wrong PID rejected");
     check(!decodeTextEvent(QByteArray(33000,'a'),pid) && !decodeTextEvent(QByteArray(1,char(255)),pid),"frame and Unicode validation");
-    wsClient.disconnectFromHost();
+    view.finish();
+    check(view.webSocketPort() == 0 && waitFor([&] { return wsClient.state() == QAbstractSocket::UnconnectedState; }),
+          "ending capture releases port and old reader");
+    check(!loadAppSettings()["hookCleanRepeats"].toBool() && loadAppSettings()["hookFlushMs"].toInt() == 0,
+          "game-specific processing does not overwrite global defaults");
 
     // Verify per-game remembered stream auto-selection on next launch.
     {
         HookInspector second(root, "one", "Fixture", nullptr);
+        check(second.webSocketPort() == freePort, "next game can open the same reader port");
+        check(second.findChild<QComboBox *>("hookFlushMs")->currentData().toInt() == 300 &&
+              second.findChild<QCheckBox *>("hookCleanRepeats")->isChecked(), "preset restores delay and filter");
         auto req2 = readJson(hookDirectory(second.session()) + "/request.json");
         QTcpSocket s2; s2.connectToHost(QHostAddress::LocalHost, req2["port"].toInt());
         check(s2.waitForConnected(), "second inspector connect");
@@ -236,10 +295,141 @@ void inspectorTest(const QString &root) {
         send2({{"event","hello"},{"token",req2["token"]}});
         check(waitFor([&] { return s2.canReadLine(); }), "second auth");
         s2.readLine();
-        send2({{"event","target"},{"pid",99}});
-        send2({{"event","thread"},{"name","DialogueA"},{"key","99:x"},{"pid",99}});
+        send2({{"event","target"},{"pid",99},{"controls",true}});
+        send2({{"event","ready"},{"flushMs",100},{"codepage",932}});
+        send2({{"event","attached"},{"pid",99}});
+        check(waitFor([&] { return s2.canReadLine(); }) && s2.readLine() == "flush 300\n", "native line delay");
+        send2({{"event","thread"},{"name","DialogueA"},{"hookcode","fixture-b"},{"key","99:x"},{"pid",99}});
+        send2({{"event","thread"},{"name","DialogueA"},{"hookcode","fixture-a"},{"key","99:y"},{"pid",99}});
         auto *s2Streams = second.findChild<QListWidget *>("hookStreams");
-        check(waitFor([&] { return s2Streams->currentRow() == 0; }), "remembered stream auto-selected");
+        check(waitFor([&] { return s2Streams->currentRow() == 1; }), "preset distinguishes same-name streams");
+        second.show();
+        second.close();
+        send2({{"event","text"},{"text","「待って！」"},{"key","99:y"},{"pid",99}});
+        send2({{"event","text"},{"text","彼は走った。"},{"key","99:y"},{"pid",99}});
+        auto *recent = second.findChild<QPlainTextEdit *>("hookHistory");
+        check(waitFor([&] { return recent->toPlainText() == "「待って！」\n彼は走った。"; }),
+              "hidden selector captures separate native sentences");
+        second.show();
+        second.findChild<QPushButton *>("hookAdvanced")->click();
+        second.findChild<QPushButton *>("hookCopyCode")->click();
+        check(QGuiApplication::clipboard()->text() == "fixture-a", "copy selected hook code");
+        recent->selectAll();
+        const auto selection = recent->textCursor().selectedText();
+        send2({{"event","text"},{"text","また明日。"},{"key","99:y"},{"pid",99}});
+        check(waitFor([&] { return recent->toPlainText().endsWith("また明日。"); }) &&
+              recent->textCursor().selectedText() == selection, "new dialogue preserves history selection");
+        send2({{"event","text"},{"text","「「粘着「粘着力「粘着力が「粘着力が低い。」"},{"key","99:y"},{"pid",99}});
+        check(waitFor([&] { return recent->toPlainText().endsWith("「粘着力が低い。」"); }) &&
+              !recent->toPlainText().contains("「「粘着"), "native redraws cleaned before display");
+        second.findChild<QComboBox *>("hookCodePage")->setCurrentIndex(1);
+        second.findChild<QPushButton *>("hookPcHooks")->click();
+        second.findChild<QLineEdit *>("hookCode")->setText("example");
+        second.findChild<QPushButton *>("hookInsert")->click();
+        for (auto line : {"codepage 65001\n", "pchooks\n", "insert example\n"})
+            check(waitFor([&] { return s2.canReadLine(); }) && s2.readLine() == line, "private control delivery");
+        send2({{"event","attach_error"},{"pid",99},{"text","Bad code"}});
+        send2({{"event","thread"},{"name","DialogueA"},{"hookcode","fixture-a"},{"key","99:z"},{"pid",99}});
+        check(waitFor([&] { return s2Streams->count() == 3; }) && s2Streams->currentRow() == -1,
+              "rejected code leaves capture active and ambiguous preset falls back to manual");
+        s2Streams->setCurrentRow(0);
+        send2({{"event","thread"},{"name","DialogueA"},{"hookcode","fixture-a"},{"key","99:w"},{"pid",99}});
+        check(waitFor([&] { return s2Streams->count() == 4; }) && s2Streams->currentRow() == 0, "manual selection wins");
+        second.findChild<QPushButton *>("hookForgetPreset")->click();
+        check(!QFileInfo::exists(presetPath), "forget preset");
+        second.findChild<QPushButton *>("hookStop")->click();
+        check(second.webSocketPort() == 0, "explicit stop releases reader");
+    }
+    // Same hook code, different contexts. Restore in the original output
+    // order even when the new process creates the streams in reverse order.
+    for (int pass = 0; pass < 2; ++pass) {
+        HookInspector selector(root, "one", "Maitetsu", nullptr);
+        auto request = readJson(hookDirectory(selector.session()) + "/request.json");
+        QTcpSocket client;
+        client.connectToHost(QHostAddress::LocalHost, request["port"].toInt());
+        check(client.waitForConnected(), "selector connection");
+        auto send = [&](QJsonObject message) {
+            client.write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
+            client.flush();
+        };
+        auto list = selector.findChild<QListWidget *>("hookStreams");
+        auto combine = selector.findChild<QCheckBox *>("hookCombine");
+        auto latest = selector.findChild<QPlainTextEdit *>("hookLatest");
+        const int pid = 123 + pass;
+        auto event = [&](QString type, QString context, QString text = {}) {
+            send({{"event",type},{"pid",pid},{"key",QString::number(pid)+":"+context},
+                  {"name","KiriKiriZ"},{"hookcode","example"},{"text",text},
+                  {"ctx",(pass ? "bbaa" : "ccee") + context},{"ctx2","a"}});
+        };
+        send({{"event","hello"},{"token",request["token"]}});
+        check(waitFor([&]{return client.canReadLine();}), "selector authentication");
+        client.readLine();
+        send({{"event","target"},{"pid",pid},{"controls",true}});
+        send({{"event","ready"},{"flushMs",100},{"codepage",932}});
+        send({{"event","connected"},{"pid",pid}});
+        send({{"event","attached"},{"pid",pid}});
+        check(waitFor([&]{return client.canReadLine();}) && client.readLine()=="flush 1\n","native minimum delay");
+        if (!pass) {
+            selector.findChild<QLineEdit *>("hookCode")->setText("example");
+            selector.findChild<QPushButton *>("hookInsert")->click();
+        }
+        check(waitFor([&]{return client.canReadLine();}) && client.readLine()=="insert example\n",
+              "working custom hook inserted on first launch and restored on second");
+        event("thread",pass ? "2222" : "1111");
+        event("thread","3333");
+        event("thread",pass ? "1111" : "2222");
+        check(waitFor([&]{return list->count()==3;}),"all candidate streams");
+        check(list->item(1)->text().contains("3333:a"),"visible hook context");
+        if (!pass) {
+            selector.findChild<QCheckBox *>("hookCleanRepeats")->setChecked(true);
+            list->setCurrentRow(0);
+            combine->setChecked(true);
+            list->item(2)->setCheckState(Qt::Checked);
+            list->setCurrentRow(2);
+        }
+        check(combine->isChecked() && list->item(pass ? 2 : 0)->text().startsWith("1. ") &&
+              list->item(pass ? 0 : 2)->text().startsWith("2. ") && list->item(1)->checkState()==Qt::Unchecked,
+              "checked order matches saved contexts");
+        auto *clipboard = QGuiApplication::clipboard();
+        clipboard->clear();
+        event("text","3333","other text");
+        event("text","2222",mixedRedraws(maitetsu));
+        event("text","1111","レイルロオド");
+        const auto expected = QString("レイルロオド\n")+maitetsu;
+        check(waitFor([&]{ return clipboard->text()==expected; }),"ordered merged speaker and clean dialogue");
+        check(latest->toPlainText()==maitetsu,"single processed preview");
+        auto raw = selector.findChild<QCheckBox *>("hookRaw");
+        raw->setChecked(true);
+        check(latest->toPlainText()==mixedRedraws(maitetsu),"raw preview");
+        raw->setChecked(false);
+        auto search = selector.findChild<QLineEdit *>("hookSearch");
+        search->setText("脱線の危険");
+        check(list->item(1)->isHidden() && !list->currentItem()->isHidden(), "filter by dialogue");
+        search->clear();
+        check(!list->item(1)->isHidden(),"restore list");
+        if (!pass) {
+            selector.findChild<QPushButton *>("hookSavePreset")->click();
+            check(readJson(presetPath)["streams"].toArray().size()==2,"save ordered group");
+        }
+        list->setCurrentRow(1);
+        event("text","1111","レイルロオド");
+        event("text","2222","「了解。」");
+        check(waitFor([&]{return clipboard->text()=="レイルロオド\n「了解。」";}),
+              "preview keeps active group and repeated speaker");
+        bool processed = false;
+        QTimer::singleShot(0, &selector, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            dialog->findChild<QLineEdit *>("hookFind")->setText("other ");
+            processed = dialog->findChild<QPlainTextEdit *>("hookProcessedPreview")->toPlainText()=="text";
+            dialog->accept();
+        });
+        selector.findChild<QPushButton *>("hookProcessing")->click();
+        check(processed && latest->toPlainText()=="text","live filter preview");
+        check(clipboard->text()=="レイルロオド\n「了解。」","preview never sends text");
+        if (pass) selector.findChild<QPushButton *>("hookForgetPreset")->click();
+        check(!client.canReadLine(),"connected and attached do not insert twice");
+        selector.finish();
     }
     setAppSetting("hookWebSocketPort", 6677);
     setAppSetting("hookAutoCopy", false);

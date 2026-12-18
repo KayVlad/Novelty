@@ -13,10 +13,22 @@ with tempfile.TemporaryDirectory(prefix='novelty-removal-tests-') as temporary:
     base = Path(temporary)
     env = dict(os.environ, XDG_CONFIG_HOME=str(base / 'config'))
 
+    lost = base / "lost"
+    save = lost / ".novelty/prefixes" / str(uuid.uuid4()) / "save.dat"
+    save.parent.mkdir(parents=True)
+    save.write_bytes(b"progress")
+    for empty in (False, True):
+        database = lost / ".novelty/library.sqlite"
+        if empty:
+            database.touch()
+        result = subprocess.run([binary, "--root", lost, "--list"], capture_output=True, env=env, timeout=5)
+        assert result.returncode and b"database" in result.stderr.lower()
+        assert database.exists() == empty and save.read_bytes() == b"progress"
+
     def call(*args):
         return subprocess.run([driver, *map(str, args)], capture_output=True, text=True, env=env, timeout=5)
 
-    def fixture(name, boundary):
+    def fixture(name, boundary, mode="remove"):
         root = base / name
         game = root / 'Game'
         game.mkdir(parents=True)
@@ -31,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix='novelty-removal-tests-') as temporary:
         dbpath = root / '.novelty/library.sqlite'
         with sqlite3.connect(dbpath) as db:
             db.execute('insert into games values(?,?,?)', (ident, str(game), json.dumps(config)))
-        result = call('remove', root, ident, boundary)
+        result = call(mode, root, ident, boundary)
         assert result.returncode == 88, (boundary, result.stdout, result.stderr)
         with sqlite3.connect(dbpath) as db:
             phase, raw = db.execute('select phase,manifest from removals').fetchone()
@@ -40,6 +52,28 @@ with tempfile.TemporaryDirectory(prefix='novelty-removal-tests-') as temporary:
     def jobs(dbpath):
         with sqlite3.connect(dbpath) as db:
             return db.execute('select count(*) from removals').fetchone()[0]
+
+    for boundary in ('game-staged', 'prefix-staged', 'committed', 'folder-cleaned'):
+        root, ident, prefix, dbpath, phase, manifest = fixture('keep-' + boundary, boundary, 'uninstall')
+        committed = phase == 'committed'
+        assert call('recover', root).returncode == 0 and jobs(dbpath) == 0
+        with sqlite3.connect(dbpath) as db:
+            row = json.loads(db.execute('select config from games where id=?', (ident,)).fetchone()[0])
+        assert row.get('uninstalled', False) == committed
+        assert prefix.exists() != committed and (root / 'Game').exists() != committed
+        snapshots = root / '.novelty/installations' / ident / 'snapshots'
+        assert any(p.is_file() and p.read_bytes() == b'my save' for p in snapshots.rglob('*'))
+
+    root, ident, prefix, dbpath, phase, manifest = fixture('sql-rollback', 'intent')
+    assert call('recover', root).returncode == 0
+    with sqlite3.connect(dbpath) as db:
+        db.execute('create table play_sessions(session_id text primary key, game_id text)')
+        db.execute("insert into play_sessions values('slot', ?)", (ident,))
+        db.execute("create trigger deny_delete before delete on play_sessions begin select raise(abort, 'stop'); end")
+    assert call('remove', root, ident, 'never').returncode == 1
+    assert (root / 'Game/game.exe').exists() and (prefix / 'save.dat').exists() and jobs(dbpath) == 0
+    with sqlite3.connect(dbpath) as db:
+        assert db.execute('select count(*) from games').fetchone()[0] == 1
 
     for boundary in ('intent', 'game-staged', 'prefix-staged', 'committed', 'folder-cleaned', 'state-cleaned'):
         root, ident, prefix, dbpath, phase, manifest = fixture(boundary, boundary)

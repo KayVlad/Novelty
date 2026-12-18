@@ -2,6 +2,8 @@
 #include "playtime_focus.h"
 #include <QtCore/qdatetime.h>
 #include <QtCore/qfile.h>
+#include <QtCore/qhash.h>
+#include <QtCore/qjsonarray.h>
 #include <QtCore/qlist.h>
 #include <QtCore/qstring.h>
 
@@ -30,7 +32,9 @@ struct GamePlaytimeSummary {
     QString gameId;
     qint64 foregroundMs = 0, totalMs = 0, sessions = 0;
     QDateTime lastPlayed;
+    bool incompleteForeground = false;
 };
+QHash<QString, GamePlaytimeSummary> playtimeSummaries(const QString &root, const QString &id = {});
 struct MonthlyGameSlice {
     QString gameId;
     qint64 foregroundMs = 0;
@@ -47,6 +51,11 @@ struct AllGamesPlaytimeStats {
     QList<QList<MonthlyGameSlice>> months; // 12 entries: index 0 = Jan .. 11 = Dec
     QList<GamePlaytimeSummary> perGame;
 };
+// LAN pages contain finalized counters and original local calendar days only.
+QHash<QString, QString> playtimeRevisions(const QString &root);
+QJsonArray playtimePage(const QString &root, const QString &gameId, const QString &after);
+int mergePlaytime(const QString &root, const QString &gameId, const QJsonArray &page);
+
 // Own short-lived SQLite connections: these never use Library's inherited connection.
 void recoverPlaytime(const QString &libraryRoot, const QString &gameId = {});
 PlaytimeStats readPlaytime(const QString &libraryRoot, const QString &gameId, int recentLimit = 8, QDate today = QDate::currentDate());

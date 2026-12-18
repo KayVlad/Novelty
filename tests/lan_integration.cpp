@@ -662,6 +662,8 @@ int main(int argc, char **argv) {
 
             // Selected-peer relation detection: current, ahead, behind, and conflict (diverged).
             const auto deckFp = ensureDeviceIdentity(deck).fingerprint;
+            if (!differingPeerSaves(newDevice, nativeInstalledId, 2000).isEmpty())
+                throw std::runtime_error("Current saves should not prompt before play.");
             const auto checkCurrent = refreshLinkedPeerSaves(newDevice, nativeInstalledId, 5000, deckFp);
             if (!checkCurrent.issues.isEmpty() || checkCurrent.latestRelation != "current")
                 throw std::runtime_error("Expected 'current' save relation when both devices match.");
@@ -672,6 +674,10 @@ int main(int argc, char **argv) {
                     throw std::runtime_error("Cannot advance source save.");
             }
             const auto deckCh2 = createSaveSnapshot(deck, nativeDeckGame.id, "deck-ch2");
+            if (!differingPeerSaves(newDevice, nativeInstalledId, 2000).contains(deckFp) ||
+                appliedSaveSnapshotId(newDevice, nativeInstalledId) != nativeSnap.id ||
+                !importedSaveCandidates(newDevice, nativeInstalledId).isEmpty())
+                throw std::runtime_error("Head check must find newer progress without downloading it.");
             const auto checkAhead = refreshLinkedPeerSaves(newDevice, nativeInstalledId, 5000, deckFp);
             if (!checkAhead.issues.isEmpty() || checkAhead.latestRelation != "ahead" ||
                 checkAhead.latestSnapshotId != deckCh2.id || checkAhead.latestSnapshotCreated.isEmpty())

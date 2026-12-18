@@ -61,11 +61,51 @@ SOCKET inspector() {
     if (reply != expected) { closesocket(s); return INVALID_SOCKET; }
     return s;
 }
-bool disconnected(SOCKET s) {
+bool socketReadable(SOCKET s) {
     fd_set set;
     FD_ZERO(&set); FD_SET(s, &set);
     timeval zero{};
-    return select(0, &set, nullptr, nullptr, &zero) != 0; // No commands come from the inspector.
+    return select(0, &set, nullptr, nullptr, &zero) != 0;
+}
+// The private inspector socket accepts only settings and text hook requests.
+// Never forward arbitrary JSON or allow the client to supply a process ID.
+std::string helperCommand(const std::string &line, const std::string &pid) {
+    if (line == "pchooks") return "{\"cmd\":\"pchooks\",\"pid\":" + pid + "}\n";
+    if (line.rfind("insert ", 0) == 0 && line.size() > 7) {
+        std::string code;
+        for (unsigned char ch : line.substr(7)) {
+            if (ch < 32 || ch == 127) return {};
+            if (ch == '"' || ch == '\\') code += '\\';
+            code += char(ch);
+        }
+        return "{\"cmd\":\"insert\",\"pid\":" + pid + ",\"code\":\"" + code + "\"}\n";
+    }
+    const auto space = line.find(' ');
+    if (space == std::string::npos) return {};
+    const auto cmd = line.substr(0, space), number = line.substr(space + 1);
+    if ((cmd != "flush" && cmd != "codepage") || number.empty() || number.size() > 5 ||
+        number.front() == '0' || number.find_first_not_of("0123456789") != std::string::npos ||
+        std::stoi(number) > (cmd == "flush" ? 1500 : 65535)) return {};
+    return "{\"cmd\":\"" + cmd + "\",\"" + (cmd == "flush" ? "ms" : "codepage") + "\":" + number + "}\n";
+}
+
+bool readControls(SOCKET socket, HANDLE input, const std::string &pid, std::string &pending) {
+    char buffer[1024];
+    const int n = recv(socket, buffer, sizeof(buffer), 0);
+    if (n <= 0) return false;
+    for (int i = 0; i < n; ++i) {
+        if (buffer[i] != '\n') {
+            if (pending.size() >= 2048) return false;
+            pending += buffer[i];
+            continue;
+        }
+        const auto cmd = helperCommand(pending, pid);
+        pending.clear();
+        DWORD written = 0;
+        if (cmd.empty() || !WriteFile(input, cmd.data(), DWORD(cmd.size()), &written, nullptr) ||
+            written != cmd.size()) return false;
+    }
+    return true;
 }
 bool fileIdentity(const std::wstring &path, BY_HANDLE_FILE_INFORMATION &id) {
     Handle h(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -142,26 +182,34 @@ void attach(SOCKET s, const Target &game, const std::wstring &dir, Handle &job) 
     input.read.reset(); output.write.reset();
     if (WaitForSingleObject(game.process.get(), 0) == WAIT_OBJECT_0) return;
     auto pid = std::to_string(game.pid);
-    sendAll(s, "{\"event\":\"target\",\"pid\":" + pid + "}\n");
+    sendAll(s, "{\"event\":\"target\",\"controls\":true,\"pid\":" + pid + "}\n");
     auto request = "{\"cmd\":\"attach\",\"pid\":" + pid + ",\"bits\":" + std::to_string(game.bits) + ",\"pcHooks\":\"auto\"}\n";
     DWORD count = 0;
     if (!WriteFile(input.write.get(), request.data(), DWORD(request.size()), &count, nullptr) || count != request.size())
         throw std::runtime_error("Text helper did not accept the game.");
     HANDLE watched[]{game.process.get(), child.get()};
+    ULONGLONG deadline = 0;
+    std::string pending;
     for (;;) {
-        auto state = WaitForMultipleObjects(2, watched, FALSE, 20);
-        if (state == WAIT_OBJECT_0) break;
+        auto state = deadline ? WaitForSingleObject(child.get(), 10) : WaitForMultipleObjects(2, watched, FALSE, 20);
+        if (!deadline && state == WAIT_OBJECT_0) {
+            input.write.reset(); // EOF asks the provider to detach and flush its last lines.
+            deadline = GetTickCount64() + 500;
+            continue;
+        }
+        if (deadline && GetTickCount64() >= deadline) break;
         if (state == WAIT_FAILED) throw std::runtime_error("Lost the game process handle.");
-        if (disconnected(s)) break;
+        if (!deadline && socketReadable(s) && !readControls(s, input.write.get(), pid, pending)) break;
         DWORD available = 0;
         if (PeekNamedPipe(output.read.get(), nullptr, 0, nullptr, &available, nullptr) && available) {
             char buffer[8192];
             if (!ReadFile(output.read.get(), buffer, std::min<DWORD>(available, sizeof(buffer)), &count, nullptr) ||
                 !sendAll(s, std::string(buffer, count))) break;
-        } else if (state == WAIT_OBJECT_0 + 1) throw std::runtime_error("Text helper exited before the game.");
+        } else if (deadline && state == WAIT_OBJECT_0) break;
+        else if (state == WAIT_OBJECT_0 + 1) throw std::runtime_error("Text helper exited before the game.");
     }
     input.write.reset(); // EOF requests detach. The job owns the provider and its bitness helper.
-    WaitForSingleObject(child.get(), 500);
+    if (!deadline) WaitForSingleObject(child.get(), 500);
 }
 }
 int main() {
@@ -180,7 +228,7 @@ int main() {
         } catch (...) {}
         auto start = GetTickCount64();
         do {
-            if (disconnected(s)) return 0;
+            if (socketReadable(s)) return 0;
             if (GetFileAttributesW(confirmed.c_str()) != INVALID_FILE_ATTRIBUTES) {
                 auto game = target(image, earliest);
                 if (game.process) {

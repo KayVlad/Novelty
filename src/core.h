@@ -17,6 +17,7 @@ struct Game {
     QString runnerRevision;
     QString installer;
     bool installPending = false;
+    bool uninstalled = false;
     QString folderIdentity, source = "manual";
     QString engine = "Generic", category = "game";
     QString recipeId, recipeRevision, runnerSelector, umuLauncher, umuResolved, umuGameId, store;
@@ -58,6 +59,7 @@ struct RemovalPlan {
     Game original;
     QStringList paths;
     QMap<QString, QString> identities;
+    bool keepProgress = false;
 };
 struct RemovalResult { QStringList cleanupPaths; QString recoveryMessage; };
 
@@ -106,6 +108,7 @@ public:
     void save(Game game, const SaveConfig *saveConfig = nullptr);
     QStringList recoverSettingsChanges();
     void setMetadata(const QString &id, const QJsonObject &metadata);
+    void updatePeerDetails(const Game &expected, const QString &name, const QJsonObject &metadata);
     RelinkPlan planRelink(const QString &id, const QString &folder, const QString &executable = {}, const QString &cwd = {}) const;
     void relink(const RelinkPlan &);
     RemovalPlan planRemoval(const QString &id) const;

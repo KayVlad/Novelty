@@ -209,6 +209,28 @@ void Window::launchGame(const QString &id, bool prepareOnly, const QString &tool
             g = library_->game(g.id);
         }
         if (!prepareLaunchRuntime(g, [=, this] { launchGame(id, prepareOnly, tool, extra, installing, debugWine, withHook); })) return;
+        if (!installing && !prepareOnly && tool.isEmpty() && !extra) {
+            QStringList differences;
+            QList<TrustedPeer> peers;
+            try {
+                if (!loadSaveServerConfig(*library_).enabled) differences = differingPeerSaves(*library_, id);
+                if (!differences.isEmpty()) peers = trustedPeers(*library_);
+            }
+            catch (const std::exception &) { /* Offline play remains available. */ }
+            for (const auto &peer : peers) {
+                if (!differences.contains(peer.fingerprint)) continue;
+                QMessageBox box(QMessageBox::Question, "Check saves before playing",
+                    peer.name + " has a save snapshot outside this device’s history.", QMessageBox::Cancel, this);
+                box.setTextFormat(Qt::PlainText);
+                auto review = box.addButton("Review saves", QMessageBox::AcceptRole);
+                auto local = box.addButton("Play local", QMessageBox::ActionRole);
+                box.setDefaultButton(review);
+                box.exec();
+                if (box.clickedButton() == local) continue;
+                if (box.clickedButton() != review || !syncSavesFromPeer(id, this, peer.fingerprint)) return;
+                break;
+            }
+        }
         QString approvedWinetricks;
         const auto pendingComponents = pendingWinetricks(*library_, g);
         if (!pendingComponents.isEmpty()) {
@@ -226,6 +248,7 @@ void Window::launchGame(const QString &id, bool prepareOnly, const QString &tool
 
         QProcess p; p.setProgram(launcherExecutable_);
         QStringList arguments{"--root", library_->root(), installing ? "--install" : prepareOnly ? "--prepare" : "--run", g.id};
+        if (!installing && !prepareOnly && tool.isEmpty() && !extra) arguments.append("--peer-checked");
         if (!tool.isEmpty()) arguments.append({"--prefix-tool", tool});
         if (debugWine) arguments.append("--debug-wine");
         if (!approvedWinetricks.isEmpty()) arguments.append("--approve-winetricks=" + approvedWinetricks);
@@ -243,12 +266,18 @@ void Window::launchGame(const QString &id, bool prepareOnly, const QString &tool
         p.setArguments(arguments);
         p.setWorkingDirectory(g.workingDirectory);
         if (!p.startDetached()) {
-            if (withHook && hookInspector_) hookInspector_->finish();
             throw std::runtime_error("Could not start the launch supervisor.");
         }
         hookRunning_ = withHook;
         pendingLaunch_ = g.id; pendingInstaller_ = installing; pendingPrepare_ = prepareOnly; launchStarted_ = QDateTime::currentMSecsSinceEpoch();
         launchPoll_.start(); selectGame(); message(debugWine ? "Launching once with Wine debug…" : installing ? "Opening installer… Choose C:\\NoveltyGames\\" + QFileInfo(g.folder).fileName() + " as the destination." : extra ? "Starting executable…" : !tool.isEmpty() ? "Opening " + tool + "…" : prepareOnly ? "Preparing game…" : "Starting game…");
-    } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); }
+    } catch (const std::exception &e) {
+        if (withHook && hookInspector_ && !hookRunning_) {
+            hookInspector_->finish();
+            hookInspector_->deleteLater();
+            hookInspector_.clear();
+        }
+        message(QString::fromUtf8(e.what()));
+    }
 }
 } // namespace novelty

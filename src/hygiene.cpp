@@ -191,7 +191,9 @@ void collectOrphanedDirectories(const Library &lib, const QList<Game> &games, co
     const QDir dir(parentPath);
     for (const auto &info : dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name)) {
         const auto name = info.fileName();
-        if (name.startsWith('.')) continue; // Never touch hidden staging dirs like .novelty-removing-*.
+        bool legacyId = false;
+        name.toULongLong(&legacyId);
+        if (!legacyId && QUuid(name).isNull()) continue; // Never touch hidden staging dirs like .novelty-removing-*.
         if (info.isSymLink() || knownIds.contains(name) || removalIds.contains(name)) continue;
         const auto fullPath = info.absoluteFilePath();
         if (canonicalPath(fullPath) != QDir::cleanPath(fullPath)) continue;
@@ -288,18 +290,18 @@ void purgeGamePlaytime(QSqlDatabase &db, const QString &gameId) {
         QSqlQuery q(db);
         q.prepare("DELETE FROM play_focus WHERE session_id IN (SELECT session_id FROM play_sessions WHERE game_id=?)");
         q.addBindValue(gameId);
-        q.exec();
+        if (!q.exec()) throw std::runtime_error(q.lastError().text().toStdString());
     }
     if (hasTableWithColumns(db, "play_focus_days", {"session_id"})) {
         QSqlQuery q(db);
         q.prepare("DELETE FROM play_focus_days WHERE session_id IN (SELECT session_id FROM play_sessions WHERE game_id=?)");
         q.addBindValue(gameId);
-        q.exec();
+        if (!q.exec()) throw std::runtime_error(q.lastError().text().toStdString());
     }
     QSqlQuery q(db);
     q.prepare("DELETE FROM play_sessions WHERE game_id=?");
     q.addBindValue(gameId);
-    q.exec();
+    if (!q.exec()) throw std::runtime_error(q.lastError().text().toStdString());
 }
 
 QString HygieneResult::summary() const {
@@ -428,7 +430,7 @@ HygieneReport inspectLibraryHygiene(const Library &library) {
     } catch (const std::exception &) {}
 
     for (const auto &g : games) {
-        if (QFileInfo(g.folder).isDir()) continue;
+        if (g.uninstalled || QFileInfo(g.folder).isDir()) continue;
         MissingGameEntry entry;
         entry.id = g.id;
         entry.name = g.name;
@@ -462,12 +464,8 @@ HygieneResult runAutomaticHygiene(const QString &libraryRoot) {
         if (!mutation.tryLock()) return result;
 
         const auto games = library.games();
-        QSet<QString> knownIds;
         bool anyBusy = false;
-        for (const auto &g : games) {
-            knownIds.insert(g.id);
-            if (library.busy(g.id)) anyBusy = true;
-        }
+        for (const auto &g : games) if (library.busy(g.id)) { anyBusy = true; break; }
 
         QSet<QString> removalIds;
         {
@@ -481,22 +479,8 @@ HygieneResult runAutomaticHygiene(const QString &libraryRoot) {
             }
         }
 
-        if (removalIds.isEmpty() && !hasPendingImports(library) && !anyBusy) {
-            QStringList orphanInst, orphanPref;
-            qint64 instBytes = 0, prefBytes = 0;
-            collectOrphanedDirectories(library, games, knownIds, removalIds, "installations", true, orphanInst, instBytes);
-            collectOrphanedDirectories(library, games, knownIds, removalIds, "prefixes", false, orphanPref, prefBytes);
-
-            for (const auto &path : orphanInst) {
-                const auto bytes = pathBytesNoSymLinks(path);
-                if (QDir(path).removeRecursively()) { ++result.removedInstallations; result.freedBytes += bytes; }
-            }
-            for (const auto &path : orphanPref) {
-                const auto bytes = pathBytesNoSymLinks(path);
-                if (QDir(path).removeRecursively()) { ++result.removedPrefixes; result.freedBytes += bytes; }
-            }
-        }
-
+        // A missing database row is not proof that a prefix or backup is disposable.
+        // Leave those directories for explicit review in manual hygiene.
         if (!anyBusy) {
             for (const auto &path : findStaleTempPaths(library, 3600, 86400)) {
                 const QFileInfo info(path);
@@ -520,7 +504,7 @@ HygieneResult runManualHygiene(const QString &libraryRoot, const HygieneOptions 
     for (const auto &id : options.removeMissingGameIds) {
         try {
             const auto g = library.game(id);
-            if (QFileInfo(g.folder).isDir()) {
+            if (g.uninstalled || QFileInfo(g.folder).isDir()) {
                 result.warnings.append("Skipped “" + g.name + "”: its folder exists again.");
                 continue;
             }

@@ -26,6 +26,7 @@ public:
     ServerSaveRevision current(const QString &gameKey, bool verifyContents = true) const;
     ServerSaveRevision put(const QString &gameKey, int expectedRevision,
                            const QString &bundleDirectory, bool reconcile = false);
+    void erase(const QString &gameKey, int expectedRevision, const QString &snapshotId);
     void recover(); // exclusive startup recovery and legacy metadata upgrade
     QString serverId() const { return serverId_; }
     QString rootPath() const { return root_; }

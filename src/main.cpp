@@ -1,6 +1,7 @@
 #include "core.h"
 #include "window.h"
 #include "saves.h"
+#include "lan_sync.h"
 #include "save_server_config.h"
 #include "save_server_sync.h"
 #include "app_settings.h"
@@ -143,6 +144,14 @@ int main(int argc, char **argv) {
             if (parser.isSet("list")) {
                 for (auto g : lib.games()) std::printf("%s\t%s\t%s\n", qPrintable(g.id), qPrintable(g.name), qPrintable(lib.status(g)));
                 return 0;
+            }
+            if (parser.isSet("run") && !parser.isSet("peer-checked") && !parser.isSet("prefix-tool") && !extra) {
+                try {
+                    const auto id = parser.value("run");
+                    if (!novelty::loadSaveServerConfig(lib).enabled && !lib.busy(id) &&
+                        !novelty::differingPeerSaves(lib, id).isEmpty())
+                        std::fprintf(stderr, "Novelty: Paired device has different saves. Playing local progress. Review in Manage → Saves.\n");
+                } catch (const std::exception &) { /* A peer lookup cannot prevent offline Play. */ }
             }
             return novelty::supervise(lib, parser.value(parser.isSet("install") ? "install" : parser.isSet("prepare") ? "prepare" : "run"), parser.isSet("prepare"), parser.value("prefix-tool"), extra, parser.isSet("install"), parser.isSet("debug-wine"), parser.value("approve-winetricks"), parser.value("hook"));
         }

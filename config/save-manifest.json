@@ -1,4 +1,233 @@
 {
   "schema": 1,
-  "games": {}
+  "source": "https://github.com/mtkennerly/ludusavi-manifest/blob/data/data/manifest.yaml",
+  "attribution": "PCGamingWiki contributors via Ludusavi. Save file patterns are represented by their containing folders.",
+  "games": {
+    "v4": {
+      "title": "Clannad",
+      "variants": [
+        [
+          {
+            "scope": "game",
+            "path": "SAVEDATA"
+          }
+        ]
+      ]
+    },
+    "v34": {
+      "title": "Planetarian HD",
+      "variants": [
+        [
+          {
+            "scope": "game",
+            "path": "savedata_en"
+          }
+        ]
+      ]
+    },
+    "v97": {
+      "title": "Saya no Uta ~ The Song of Saya",
+      "variants": [
+        [
+          {
+            "scope": "appdata",
+            "path": "Nitroplus/saya_en"
+          }
+        ]
+      ]
+    },
+    "v751": {
+      "title": "Rewrite+",
+      "variants": [
+        [
+          {
+            "scope": "game",
+            "path": "savedata_en"
+          }
+        ]
+      ]
+    },
+    "v945": {
+      "title": "Katawa Shoujo",
+      "variants": [
+        [
+          {
+            "scope": "renpy",
+            "path": "katawashoujo_actual"
+          }
+        ],
+        [
+          {
+            "scope": "appdata",
+            "path": "Renpy/katawashoujo_actual"
+          }
+        ]
+      ],
+      "backend": "mixed"
+    },
+    "v1286": {
+      "title": "Eden*",
+      "variants": [
+        [
+          {
+            "scope": "documents",
+            "path": "minori/eden (English edition)"
+          }
+        ]
+      ]
+    },
+    "v2002": {
+      "title": "Steins;Gate",
+      "variants": [
+        [
+          {
+            "scope": "appdata",
+            "path": "Nitroplus/STEINS;GATE"
+          }
+        ],
+        [
+          {
+            "scope": "documents",
+            "path": "My Games/mages_steam/STEINS;GATE/eng/SAVEDATA.DAT"
+          }
+        ]
+      ]
+    },
+    "v5154": {
+      "title": "The Fruit of Grisaia",
+      "variants": [
+        [
+          {
+            "scope": "appdata",
+            "path": "Frontwing/The Fruit of Grisaia Unrated Version"
+          }
+        ],
+        [
+          {
+            "scope": "appdata",
+            "path": "Frontwing/The Fruit of Grisaia"
+          }
+        ]
+      ]
+    },
+    "v12402": {
+      "title": "The House in Fata Morgana",
+      "variants": [
+        [
+          {
+            "scope": "appdata",
+            "path": "Mangagamer/The House in Fata Morgana"
+          }
+        ]
+      ]
+    },
+    "v12849": {
+      "title": "Aokana - Four Rhythms Across the Blue",
+      "variants": [
+        [
+          {
+            "scope": "game",
+            "path": "SaveData"
+          }
+        ]
+      ]
+    },
+    "v15538": {
+      "title": "NEKOPARA Vol. 1",
+      "variants": [
+        [
+          {
+            "scope": "game",
+            "path": "savedata"
+          }
+        ],
+        [
+          {
+            "scope": "appdata",
+            "path": "NEKO WORKs/nekopara_vol"
+          }
+        ],
+        [
+          {
+            "scope": "documents",
+            "path": "NEKO WORKs/nekopara_vol1"
+          }
+        ]
+      ]
+    },
+    "v16044": {
+      "title": "Sabbat of the Witch",
+      "variants": [
+        [
+          {
+            "scope": "game",
+            "path": "SavesDir"
+          }
+        ]
+      ]
+    },
+    "v17102": {
+      "title": "Steins;Gate 0",
+      "variants": [
+        [
+          {
+            "scope": "documents",
+            "path": "My Games/mages_dmm/STEINS GATE 0/SAVEDATA.DAT"
+          }
+        ],
+        [
+          {
+            "scope": "documents",
+            "path": "My Games/mages_steam/STEINS GATE 0/SAVEDATA.DAT"
+          }
+        ]
+      ]
+    },
+    "v21905": {
+      "title": "Doki Doki Literature Club!",
+      "variants": [
+        [
+          {
+            "scope": "renpy",
+            "path": "DDLC-1454445547"
+          }
+        ],
+        [
+          {
+            "scope": "appdata",
+            "path": "RenPy/DDLC-1454445547"
+          }
+        ]
+      ],
+      "backend": "mixed"
+    },
+    "v22505": {
+      "title": "Chaos;Head NoAH",
+      "variants": [
+        [
+          {
+            "scope": "documents",
+            "path": "My Games/Mages Inc/CHAOS;HEAD NOAH/SAVEDATA.DAT"
+          }
+        ],
+        [
+          {
+            "scope": "documents",
+            "path": "My Games/mages_steam/CHAOS;HEAD NOAH"
+          }
+        ]
+      ]
+    },
+    "v29443": {
+      "title": "Stella of The End",
+      "variants": [
+        [
+          {
+            "scope": "game",
+            "path": "savedata"
+          }
+        ]
+      ]
+    }
+  }
 }

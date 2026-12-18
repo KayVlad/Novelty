@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory(prefix='novelty-http-') as directory:
         empty, _ = exchange('HEAD')
         assert empty['X-Novelty-Server-Id'] == identity
         assert empty['X-Novelty-Revision'] == '0' and empty['X-Novelty-Files'] == '0'
-        for method in ('HEAD', 'GET', 'PUT'):
+        for method in ('HEAD', 'GET', 'PUT', 'DELETE'):
             exchange(method, data=b'bad' if method == 'PUT' else None, authorized=False, expected=401)
         payload = b'progress' * (8 * 1024 * 1024)  # 64 MiB real archive, payload and hashes
         manifest = dict(schema=2, id=str(uuid.uuid4()), profile_id=str(uuid.uuid4()),
@@ -105,6 +105,15 @@ with tempfile.TemporaryDirectory(prefix='novelty-http-') as directory:
         corrupt = archive[:-1] + bytes([archive[-1] ^ 1])
         exchange('PUT', data=corrupt, expected=422, **{'X-Expected-Revision': revision})
         assert exchange('HEAD')[0]['X-Novelty-Revision'] == revision
+        head = exchange('HEAD')[0]
+        deletion = {'X-Expected-Revision': revision, 'X-Novelty-Server-Id': identity,
+                    'X-Novelty-Snapshot-Id': head['X-Novelty-Snapshot-Id']}
+        exchange('DELETE', expected=400)
+        exchange('DELETE', expected=409, **{**deletion, 'X-Expected-Revision': '20'})
+        exchange('DELETE', expected=409, **{**deletion, 'X-Novelty-Snapshot-Id': str(uuid.uuid4())})
+        assert exchange('HEAD')[0]['X-Novelty-Revision'] == revision
+        assert json.loads(exchange('DELETE', **deletion)[1])['deleted']
+        assert exchange('HEAD')[0]['X-Novelty-Revision'] == '0'
         # HEAD uses committed metadata; GET still verifies payload bytes before sending.
         # Force the whole burst into the kernel backlog before Qt accepts it.
         # This also covers runners where durable request setup temporarily delays accept().

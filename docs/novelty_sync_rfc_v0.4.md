@@ -12,7 +12,7 @@ The agreed save architecture has two mutually exclusive modes:
 
 | Mode | Routine save behavior | LAN game installation |
 | --- | --- | --- |
-| **Local/manual** (default) | Local snapshots after changed Play sessions. A user explicitly chooses **Transfer saves from another device…** for later P2P replacement. No automatic P2P save polling, offers, or queued pushes. | Direct paired-device game transfer remains. A genuinely fresh installation adopts one compatible source save automatically when mapped local roots are empty. |
+| **Local/manual** (default) | Local snapshots after changed Play sessions. A user explicitly chooses **Transfer saves from another device…** for later P2P replacement. Before Play, a bounded peer check reads snapshot IDs. Replacing local saves requires a user choice. | Direct paired-device game transfer remains. A genuinely fresh installation adopts one compatible source save automatically when mapped local roots are empty. |
 | **Server auto-sync** (opt-in) | An optional self-hosted server supplies the current save revision. Novelty checks before Play and conditionally uploads after exit. Offline Play remains available. | Game files still transfer directly over LAN. The server supplies initial saves when enabled; manual P2P save transfer and its dedicated Undo are disabled until server sync is turned off. |
 
 There is no public Novelty cloud, mandatory resident daemon, server-hosted game binary, WAN P2P game transfer, binary save merge, CRDT, Git-based save backend, or automatic mixed P2P/server reconciliation. The self-hosted server is one user's optional save service, not a general account platform.
@@ -35,9 +35,11 @@ LAN pairing and game discovery retain their existing authenticated transport. Lo
 
 ## 3. Save discovery and state representation
 
-Novelty uses declarative game recipes, generic location suggestions, validated confirmed mappings and a bounded search of plausible save locations. The persistent states are `searching`, `identified`, and explicitly user-selected `unidentified`. An identified path may have no save files yet. Ordinary recipe paths and heuristic candidates, including a singleton, remain suggestions; they must not silently become an authoritative mapping. Manual paths can be edited later. Whole-prefix or arbitrary-system scans, registry capture and external save-location databases are outside this scope.
+Novelty uses declarative game recipes, generic location suggestions, validated confirmed mappings and a bounded search of plausible save locations. The persistent states are `searching`, `identified`, and explicitly user-selected `unidentified`. An identified path may have no save files yet. Ordinary recipe paths and heuristic candidates, including a singleton, remain suggestions; they must not silently become an authoritative mapping. Manual paths can be edited later. The bundled [save manifest](../config/save-manifest.json) contains candidate paths from [Ludusavi](https://github.com/mtkennerly/ludusavi-manifest), compiled from [PCGamingWiki](https://www.pcgamingwiki.com/). File patterns use their containing directory. A VNDB ID identifies a work across multiple builds. Automatic manifest selection additionally requires an exact `backend`, a pinned lowercase `executable_sha256` and exactly one variant with every path present. The bundled suggestions have no binary pins. A library may supply entries in `.novelty/save-manifest.json`.
 
-Mappings use portable game/prefix roots, never another machine's absolute path. Multiple roots are supported. Before any destructive operation or server comparison, read and hash the **actual mapped local files**. A cached local head, timestamp, or server revision alone does not prove that live files are unchanged.
+A native Linux Ren’Py title may write to [its own home directory](https://www.renpy.org/doc/html/config.html#var-config.save_directory) and to `game/saves`. A literal `config.save_directory` declaration suggests a single direct child under `~/.renpy`. The user confirms this location before backup or restore. Peer installs cannot grant access to home paths.
+
+Mappings use portable game, prefix or title-specific Ren’Py roots, never another machine's absolute path. Multiple roots are supported. Before any destructive operation or server comparison, read and hash the **actual mapped local files**. A cached local head, timestamp, or server revision alone does not prove that live files are unchanged.
 
 An **empty save state is valid** when every configured mapping can be resolved and inspected successfully and no mapped save files exist. It needs a verified manifest/fingerprint and must be transferable/restorable, so an intentional deletion can reach another device. Missing or unreadable game folders, disconnected drives, unsafe paths, failed inventory and unknown mappings are errors, never evidence of an empty state. Existing libraries and old nonempty snapshots remain readable. Do not silently infer that a user intended deletion from an I/O failure.
 
@@ -51,15 +53,21 @@ In local/manual mode, a fresh installation with one compatible source save and n
 
 LAN game transfer must remain usable without a save server. It never copies a Proton prefix or silently runs the downloaded game. Pairing, game catalogue, verified/resumable transfer, path validation and collision checks remain in scope.
 
+### Linked game history and presentation
+
+Authenticated catalogue entries can advertise `history_revision` and `preview_revision`. A receiver matches the shared profile game ID or an explicit link for that device. It requests up to 128 finalized sessions at a time in session UUID order. Each page inserts previously unseen UUIDs and their foreground counters and local day slices in one transaction. Sender process IDs, boot IDs and active sessions stay local. Overlapping sessions on separate devices count independently. Local deletion does not propagate to peers.
+
+New LAN installs follow the source’s title, VNDB metadata and preview artwork. A change to the locally stored details pauses updates. Existing installs can select a peer manually. This exchange leaves executable paths, launch settings and save mappings unchanged.
+
 ## 5. Explicit P2P save replacement (local/manual mode)
 
-Manage → Saves offers **Transfer saves from another device…** only when server auto-sync is disabled. The user chooses an authenticated reachable source and a compatible game. Novelty fetches the source's latest complete verified save state; it does not rank P2P branches, infer a timestamp winner, or poll peers before Play. Preview source and direction, then ask once before replacing nonempty local saves:
+Manage → Saves offers **Transfer saves from another device…** only when server auto-sync is disabled. The user chooses an authenticated reachable source and a compatible game. Novelty fetches the source's latest complete verified save state; the user decides which branch to keep. Preview the source and direction before replacing nonempty local saves.
 
 > Replace local saves? Saves in this game's configured locations will be replaced with saves from [device]. Novelty will keep the current state so you can undo this transfer.
 
 Stage and verify the entire bundle, capture the pre-transfer state, and restore using the existing crash-safe journal. Keep a **persistent one-transfer Undo record** that survives restarting Novelty. It points to a verified rollback state, including a legitimately empty prior state, and records the installed-state fingerprint. Undo is enabled only while that rollback remains restorable. If live files changed after transfer, warn and preserve them before any Undo restore. A later successful manual transfer replaces the dedicated Undo point only after its own restore commits. Existing general snapshot history remains separately available.
 
-Ordinary GUI and headless Play do not poll peers or process automatic P2P save pushes. Current code does not read or send historical `sync/queue.json` tasks; any historical file is retained without processing it or deleting its snapshots. LAN discovery and exchanges needed for game installation and explicit transfer remain active. Manual replacement and Undo are covered by failure tests.
+With server sync disabled, ordinary Play probes trusted endpoints concurrently for an exact game link and the applied snapshot ID. The network wait budget is 450 ms. This check never creates a snapshot, matches a folder by name or downloads save files. A head outside the local lineage offers review, local Play or cancellation. Headless launches warn on stderr and continue with local progress. Current code does not read or send historical `sync/queue.json` tasks; any historical file is retained without processing it or deleting its snapshots. LAN discovery and exchanges needed for game installation and explicit transfer remain active. Manual replacement and Undo are covered by failure tests.
 
 ## 6. Optional self-hosted automatic save server
 
@@ -86,7 +94,13 @@ At each boundary, compare actual mapped local files with the accepted baseline:
 
 Before Play, use a bounded network check and allow offline launch. After the real game process exits, capture changed saves and upload outside the GUI thread. A successful server acknowledgement, not game exit, justifies **Synced**. A failed upload remains **Pending** and retries with modest backoff while Novelty is open; no always-running daemon is required. Multiple offline sessions may coalesce into one latest pending state, but the expected revision remains the one from which local edits began. A stale upload rejection preserves local and server copies and surfaces a conflict. Choosing local uses an explicit identity-bound conditional replacement, including when mappings change; previous revisions remain retained. Choosing server uses verified journaled restore and is disabled with an explanation when its mapping or game identity is incompatible with the current local configuration.
 
-The GUI Play path and the headless/Steam-shortcut launch path must use the same before/after Play rules. If the server is disabled, ordinary Play performs no P2P save network request. Manual P2P transfer and its dedicated Undo are unavailable while server mode is enabled; ordinary local snapshot/restore remains available. Turning server sync off never deletes local saves or history. Re-enabling it performs a safe first-connection reconciliation.
+The GUI Play path and the headless/Steam-shortcut launch path must use the same before/after Play rules. When the server is enabled, ordinary Play skips the peer probe. Manual P2P transfer and its dedicated Undo are unavailable while server mode is enabled; ordinary local snapshot/restore remains available. Turning server sync off never deletes local saves or history. Re-enabling it performs a safe first-connection reconciliation.
+
+### Explicit removal
+
+Uninstall with progress retained uses the local removal journal. It validates a snapshot of the mapped files under the game lock before staging the game and prefix, then commits the retained entry with `uninstalled` set. Recovery leaves the installation state and history intact. Full local deletion also purges playtime in the database transaction.
+
+The authenticated server endpoint accepts `DELETE /v1/games/<encoded-key>` with `X-Novelty-Server-Id`, `X-Expected-Revision` and `X-Novelty-Snapshot-Id` for the previously accepted positive revision. It checks all three before retiring the entire key and its revision history. The store records a durable cleanup marker and renames the directory before deletion. A stale request fails. An empty key reports revision zero. The server stores saves only. Local removal and remote deletion complete independently.
 
 ## 7. Storage, retention and independent backup
 

@@ -23,11 +23,14 @@ public:
     LanGameExchange(Library &, LanConnection &, LanSaveExchange &, QObject *parent = nullptr);
     ~LanGameExchange() override;
     void catalogue();
+    void history(const QString &remoteId, const QString &localId);
+    std::function<void(const QString &)> onHistory;
     void preview(const QString &profileGameId);
     void install(const QJsonObject &descriptor);
     std::function<void(const QJsonArray &)> onCatalogue;
     std::function<void(const QString &, const QJsonObject &)> onPreview;
     std::function<QJsonObject(const QString &)> previewData;
+    std::function<QString(const QString &)> coverStamp;
     std::function<void(qint64, qint64)> onProgress;
     std::function<void(const QString &)> onStatus;
     std::function<void(const QString &)> onInstalled;
@@ -54,6 +57,9 @@ private:
     QTimer timeout_, manifestPoll_, resumePoll_, sendingTimeout_, finalPoll_;
     QString requestId_, remoteGameId_, stage_, sendingFolder_, sendingRequest_;
     QString previewId_;
+    QString historyId_, historyLocal_, historyAfter_;
+    QHash<QString, QString> historyRevisions_;
+    QHash<QString, QString> previewGames_;
     QString catalogueAfter_;
     QJsonArray catalogueGames_;
     QSet<QString> catalogueGameIds_;

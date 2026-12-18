@@ -148,7 +148,8 @@ bool openLibraryHygieneDialog(QWidget *parent, Library &library) {
                 .arg(formatDiskSize(current.totalOrphanedBytes()))
             : "Orphaned internal folders && temp files — none found");
         cleanFiles->setEnabled(fileCount > 0 && filesSafe);
-        cleanFiles->setChecked(fileCount > 0 && filesSafe);
+        cleanFiles->setChecked(fileCount > 0 && filesSafe && current.orphanedInstallations.isEmpty() && current.orphanedPrefixes.isEmpty());
+        cleanFiles->setToolTip((current.orphanedInstallations + current.orphanedPrefixes + current.staleTempPaths).join('\n'));
 
         const int protonCount = current.unusedProtonVersions.size();
         cleanProton->setText(protonCount > 0

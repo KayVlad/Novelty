@@ -5,6 +5,7 @@
 #include "setup.h"
 #include "recipes.h"
 #include "saves.h"
+#include "playtime.h"
 #include "steam_shortcut.h"
 #include "devices.h"
 #include "pairing.h"
@@ -827,11 +828,11 @@ void testSaveDiscovery(const QString &base) {
     writeJson(manifestLib.dataRoot() + "/save-manifest.json", {
         {"schema", 1},
         {"games", QJsonObject{
-            {"v812", QJsonObject{{"variants", QJsonArray{
+            {"v812", QJsonObject{{"executable_sha256", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}, {"variants", QJsonArray{
                 QJsonArray{QJsonObject{{"scope", "game"}, {"path", "save"}},
                            QJsonObject{{"scope", "game"}, {"path", "save0.dat"}}}
             }}}},
-            {"v14265", QJsonObject{{"variants", QJsonArray{
+            {"v14265", QJsonObject{{"executable_sha256", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}, {"variants", QJsonArray{
                 QJsonArray{QJsonObject{{"scope", "documents"}, {"path", QString::fromUtf8("toneworks/星織ユメミライ Perfect Edition")}}},
                 QJsonArray{QJsonObject{{"scope", "documents"}, {"path", QString::fromUtf8("toneworks/星織ユメミライ")}}}
             }}}}
@@ -846,6 +847,9 @@ void testSaveDiscovery(const QString &base) {
             loadSaveConfig(manifestLib, wanko.id).mappings.isEmpty(),
             "VNDB manifest does not auto-lock before any declared path exists on disk");
     touch(wanko.folder + "/save0.dat", "flags");
+    refreshSaveDiscovery(manifestLib, manifestLib.game(wanko.id));
+    require(loadSaveConfig(manifestLib, wanko.id).mappings.isEmpty(), "partial manifest remains a suggestion");
+    touch(wanko.folder + "/save/slot.dat", "progress");
     refreshSaveDiscovery(manifestLib, manifestLib.game(wanko.id));
     const auto wankoCfg = loadSaveConfig(manifestLib, wanko.id);
     require(wankoCfg.discoveryState == "identified" && wankoCfg.discoverySource == "manifest" &&
@@ -2191,8 +2195,10 @@ void testDatabaseHygiene(const QString &base) {
     const auto autoRes = runAutomaticHygiene(root);
     require(autoRes.purgedSessions == 2 && autoRes.purgedFocusRows == 3 && autoRes.purgedFocusDayRows == 3,
             "automatic hygiene purges orphaned DB rows");
-    require(autoRes.removedInstallations == 2 && autoRes.removedPrefixes == 1,
-            "automatic hygiene removes orphaned internal dirs");
+    require(autoRes.removedInstallations == 0 && autoRes.removedPrefixes == 0 &&
+            QFileInfo::exists(lib.prefix(orphanId) + "/drive_c/trash.bin") &&
+            QFileInfo::exists(lib.gamePath(orphanId, "status.json")),
+            "automatic hygiene leaves orphaned prefixes and installations for review");
     require(QFileInfo::exists(lib.prefix(keep.id) + "/drive_c/keep.dat"), "automatic hygiene preserves active game prefix");
     require(lib.games().size() == 2 && QFileInfo::exists(lib.prefix(missingGame.id) + "/drive_c/save.dat"),
             "automatic hygiene never silently deletes missing-folder games");
@@ -2232,12 +2238,85 @@ void testDatabaseHygiene(const QString &base) {
     require(guardedRes.removedPrefixes == 0 && QFileInfo::exists(lib.dataRoot() + "/prefixes/" + protectedId + "/staged.bin"),
             "automatic hygiene never deletes dirs while removals recovery is pending");
 }
+void progressChecks(const QString &base) {
+    const auto root = base + "/progress";
+    const auto folder = root + "/Story";
+    touch(folder + "/game.exe", "game");
+    touch(folder + "/save/slot", "chapter 3");
+    Library library(root); library.import({inspect(folder)}, {});
+    const auto game = library.games().first();
+    const auto id = game.id;
+    auto config = loadSaveConfig(library, id);
+    config.mappings = {{"game", "save"}};
+    saveSaveConfig(library, id, config);
+    QJsonObject row{{"id", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"state", "interrupted"},
+                    {"elapsed", 9000}, {"foreground", 6500}, {"observed", 8000},
+                    {"start", "2026-03-10T23:59:57.000Z"}, {"checkpoint", "2026-03-11T00:00:06.000Z"},
+                    {"days", QJsonObject{{"2026-03-10", 3000}, {"2026-03-11", 3500}}}};
+    require(mergePlaytime(root, id, {row}) == 1 && mergePlaytime(root, id, {row}) == 0,
+            "LAN history deduplicates a final session");
+    auto page = playtimePage(root, id, {});
+    require(page.size() == 1 && page.first().toObject()["days"] == row["days"] &&
+            !page.first().toObject().contains("owner_pid"), "history preserves original day slices without process state");
+    row["id"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    auto invalid = row; invalid["id"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    invalid["foreground"] = 9001;
+    rejects([&] { mergePlaytime(root, id, {row, invalid}); }, "invalid counters abort whole page");
+    invalid["state"] = "active"; invalid["foreground"] = 6500;
+    rejects([&] { mergePlaytime(root, id, {invalid}); }, "active sessions cannot replicate");
+    auto plan = library.planRemoval(id); plan.keepProgress = true;
+    const auto result = library.remove(plan);
+    require(result.recoveryMessage.isEmpty() && !QFileInfo::exists(folder) && library.game(id).uninstalled &&
+            library.status(library.game(id)) == "Uninstalled", "uninstall keeps a durable local entry");
+    runAutomaticHygiene(root);
+    const auto summary = playtimeSummaries(root, id).value(id);
+    require(summary.sessions == 1 && summary.foregroundMs == 6500 && summary.incompleteForeground &&
+            readAllPlaytime(root, 2026).months.at(2).first().foregroundMs == 6500, "uninstall preserves Replay");
+    require(inspectLibraryHygiene(library).missingGames.isEmpty(), "retained games are not missing folders");
+    const auto snapshots = listSaveSnapshots(library, id);
+    require(snapshots.size() == 1 && snapshots.first().files == 1, "verified uninstall backup survives cleanup");
+    touch(folder + "/game.exe", "game");
+    rejects([&] { library.planRemoval(id); }, "uninstall entry cannot remove a new folder");
+    library.relink(library.planRelink(id, folder));
+    restoreSaveSnapshot(library, id, snapshots.first().id);
+    require(!library.game(id).uninstalled && QFileInfo::exists(folder + "/save/slot"), "restore after reinstall");
+
+    const auto oldHome = qgetenv("HOME");
+    qputenv("HOME", QFile::encodeName(base + "/native-home"));
+    const auto nativeFolder = root + "/Native";
+    touch(nativeFolder + "/game.sh", "#!/bin/sh\nexit 0\n");
+    QFile::setPermissions(nativeFolder + "/game.sh", QFile::ReadOwner | QFile::ExeOwner);
+    touch(nativeFolder + "/game/options.rpy", "define config.save_directory = \"TestStory-123\"\n");
+    const auto external = QDir::homePath() + "/.renpy/TestStory-123";
+    touch(external + "/slot.save", "chapter 2");
+    Game native;
+    native.name = "Native"; native.folder = nativeFolder; native.backend = "native";
+    native.executable = nativeFolder + "/game.sh"; native.workingDirectory = nativeFolder;
+    library.save(native);
+    for (const auto &candidate : library.games()) if (candidate.name == "Native") native = candidate;
+    const auto candidates = saveDiscoveryCandidates(library, native.id);
+    require(std::any_of(candidates.begin(), candidates.end(), [](const auto &m) {
+        return m.scope == "renpy" && m.path == "TestStory-123";
+    }), "native RenPy declaration suggests only the named home directory");
+    rejects([&] { saveMappingFromPath(library, native, "RenPy:/../Other"); }, "RenPy parent traversal rejected");
+    rejects([&] { saveMappingFromPath(library, native, "RenPy:/TestStory-123/slot.save"); }, "RenPy requires a single directory");
+    auto saves = loadSaveConfig(library, native.id);
+    saves.mappings = {saveMappingFromPath(library, native, external)};
+    saveSaveConfig(library, native.id, saves);
+    const auto snapshot = createSaveSnapshot(library, native.id);
+    QFile::remove(external + "/slot.save");
+    restoreSaveSnapshot(library, native.id, snapshot.id);
+    require(QFileInfo::exists(external + "/slot.save"), "native RenPy restores only the selected directory");
+    qputenv("HOME", oldHome);
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     try {
         QTemporaryDir temp;
         require(temp.isValid(), "temporary directory");
         qputenv("NOVELTY_TEST_APP_DATA_DIR", QFile::encodeName(temp.path() + "/app"));
+        progressChecks(temp.path());
         auto root = temp.path() + "/Games with spaces 日本語"; QDir().mkpath(root);
         const auto folder = root + "/Template!!";
         touch(folder + "/Tenpure.exe"); touch(folder + "/unins000.exe"); touch(folder + "/game/code.xp3.rpa");

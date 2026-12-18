@@ -2,6 +2,7 @@
 #include "hygiene.h"
 #include "runtime.h"
 #include "saves.h"
+#include "save_internal.h"
 #include <QtCore/qdir.h>
 #include <QtCore/qfile.h>
 #include <QtCore/qfileinfo.h>
@@ -60,6 +61,8 @@ RemovalPlan removalPlan(const Library &lib, const Game &g) {
         if (info.exists() && plan.identities.value(path).isEmpty())
             fail("This filesystem cannot provide the directory identity needed for recoverable removal: " + path);
     }
+    if (g.uninstalled && QFileInfo::exists(folder))
+        fail("A folder now occupies this uninstalled game’s old path. Relink it or move it before removing the entry.");
     const auto identity = plan.identities.value(folder);
     if (QFileInfo::exists(folder) && !g.folderIdentity.isEmpty() && identity != g.folderIdentity)
         fail("This folder belongs to a different installation. Relink it before removal.");
@@ -112,8 +115,11 @@ void finishJob(const Library &lib, QSqlDatabase db, const QString &id, const QSt
     checkFolder(lib, g.folder);
     QSqlQuery current(db); current.prepare("SELECT config FROM games WHERE id=?"); current.addBindValue(id); check(current);
     const bool exists = current.next();
+    const bool keep = manifest["keep_progress"].toBool();
+    auto retained = g;
+    retained.uninstalled = true;
     if ((phase == "staging" && (!exists || lib.game(id).json() != g.json())) ||
-        (phase == "committed" && exists)) fail("The library entry conflicts with removal recovery. Files were kept.");
+        (phase == "committed" && (keep ? (!exists || lib.game(id).json() != retained.json()) : exists))) fail("The library entry conflicts with removal recovery. Files were kept.");
     current.finish();
     const auto moves = manifest["moves"].toArray();
     if (moves.size() != 2) fail("Invalid removal recovery paths.");
@@ -157,7 +163,7 @@ void finishJob(const Library &lib, QSqlDatabase db, const QString &id, const QSt
         }
         if (!move["identity"].toString().isEmpty()) syncDirectory(QFileInfo(original).absolutePath());
     }
-    if (phase == "committed") {
+    if (phase == "committed" && !keep) {
         if (QFileInfo::exists(state)) {
             verifyDirectory(state, manifest["state_identity"].toString());
             if (!QDir(state).removeRecursively()) fail("State cleanup incomplete; use Rescan to retry: " + state);
@@ -255,7 +261,20 @@ RemovalResult Library::remove(const RemovalPlan &plan, const std::function<void(
         for (const auto &path : plan.paths)
             if ((path != state || !plan.identities.value(state).isEmpty()) && checked.identities.value(path) != plan.identities.value(path))
                 fail("A removal folder changed. Review removal again: " + path);
+        if (plan.keepProgress) {
+            if (current.uninstalled || current.installPending || !QFileInfo(current.folder).isDir())
+                fail("Only installed games can be backed up and uninstalled.");
+            const auto saves = loadSaveConfig(*this, id);
+            if (saves.mappings.isEmpty())
+                fail("Choose save locations in Manage → Saves before uninstalling. No files were removed.");
+            if (!saveRestoreIssue(*this, id).isEmpty()) fail("Finish save recovery before uninstalling.");
+            const auto snapshot = save_detail::snapshotLocked(*this, current, saves, "before uninstall", true);
+            const auto verified = save_detail::snapshotManifest(*this, id, snapshot.id, true);
+            if (!save_detail::liveMatchesSnapshot(*this, current, saves, verified))
+                fail("Saves changed during backup. No game files were removed.");
+        }
         manifest = manifestFor(*this, current);
+        manifest["keep_progress"] = plan.keepProgress;
         QSqlQuery intent(db_); intent.prepare("INSERT INTO removals VALUES(?, 'staging', ?)"); intent.addBindValue(id);
         intent.addBindValue(QString::fromUtf8(QJsonDocument(manifest).toJson(QJsonDocument::Compact))); check(intent);
         sql(db_, "COMMIT"); // Intent survives rollback of the later game deletion transaction.
@@ -271,8 +290,14 @@ RemovalResult Library::remove(const RemovalPlan &plan, const std::function<void(
             }
             if (progress) progress(index++ == 0 ? "game-staged" : "prefix-staged");
         }
-        QSqlQuery erase(db_); erase.prepare("DELETE FROM games WHERE id=?"); erase.addBindValue(id); check(erase);
-        purgeGamePlaytime(db_, id);
+        if (plan.keepProgress) {
+            QSqlQuery retain(db_);
+            retain.prepare("UPDATE games SET config=json_set(config,'$.uninstalled',json('true')) WHERE id=?");
+            retain.addBindValue(id); check(retain);
+        } else {
+            QSqlQuery erase(db_); erase.prepare("DELETE FROM games WHERE id=?"); erase.addBindValue(id); check(erase);
+            purgeGamePlaytime(db_, id);
+        }
         QSqlQuery committed(db_); committed.prepare("UPDATE removals SET phase='committed' WHERE game_id=?"); committed.addBindValue(id); check(committed);
         sql(db_, "COMMIT"); // Record deletion and cleanup authorization commit together.
     } catch (const std::exception &e) {
@@ -294,7 +319,7 @@ RemovalResult Library::remove(const RemovalPlan &plan, const std::function<void(
         for (const auto &value : manifest["moves"].toArray()) {
             const auto path = value.toObject()["staged"].toString(); if (QFileInfo::exists(path)) result.cleanupPaths.append(path);
         }
-        if (QFileInfo::exists(state)) result.cleanupPaths.append(state);
+        if (!plan.keepProgress && QFileInfo::exists(state)) result.cleanupPaths.append(state);
     }
     return result;
 }

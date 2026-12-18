@@ -1,4 +1,5 @@
 #include "save_internal.h"
+#include <QtCore/qcryptographichash.h>
 #include "default_config.h"
 #include <QtCore/qdatetime.h>
 #include <QtCore/qregularexpression.h>
@@ -24,6 +25,10 @@ QString cleanMappingPath(const QString &path) {
     return trimmed;
 }
 QString mappingRoot(const Library &lib, const Game &game, const QString &scope) {
+    if (scope == "renpy") {
+        if (game.backend != "native") fail("RenPy:/ is for native Linux builds.");
+        return QDir::homePath() + "/.renpy";
+    }
     if (scope == "prefix") return lib.prefix(game.id);
     if (scope == "appdata" || scope == "documents") {
         const auto users = lib.prefix(game.id) + "/drive_c/users";
@@ -48,7 +53,11 @@ QString mappingRoot(const Library &lib, const Game &game, const QString &scope) 
 QString targetPath(const Library &lib, const Game &game, const SaveMapping &mapping) {
     const auto root = mappingRoot(lib, game, mapping.scope);
     const auto relative = cleanMappingPath(mapping.path);
+    if (mapping.scope == "renpy" && (relative.contains('/') || relative.startsWith('.')))
+        fail("Choose a single title directory below ~/.renpy.");
     const auto target = QDir(root).filePath(relative);
+    if (mapping.scope == "renpy" && exists(target) && !QFileInfo(target).isDir())
+        fail("Choose a Ren’Py save directory.");
     noLinks(target);
     if (canonicalPath(target) != QDir::cleanPath(target)) fail("Save path escapes its game or prefix root.");
     return target;
@@ -83,7 +92,9 @@ void validate(const Library &lib, const Game &game, const SaveConfig &config) {
     }
     QStringList all;
     for (const auto &mapping : config.mappings) {
-        const auto key = targetPath(lib, game, mapping);
+        // Archived games have no live game root. Only inspect the portable path here.
+        const auto key = game.uninstalled && mapping.scope == "game"
+            ? game.folder + '/' + cleanMappingPath(mapping.path) : targetPath(lib, game, mapping);
         for (const auto &other : all)
             if (key == other || key.startsWith(other + '/') || other.startsWith(key + '/'))
                 fail("Save locations cannot overlap.");
@@ -171,7 +182,7 @@ QList<SaveMapping> recipeMappings(const Library &lib, const SaveConfig &config) 
     if (mappings.isEmpty()) fail("Save recipe declares no locations.");
     return mappings;
 }
-QList<QList<SaveMapping>> manifestVariants(const Library &lib, const Game &game) {
+QList<QList<SaveMapping>> manifestVariants(const Library &lib, const Game &game, bool exact = false) {
     const auto vndbId = game.metadata["id"].toString().trimmed();
     if (vndbId.isEmpty()) return {};
     static const QJsonObject embeddedGames = [] {
@@ -192,6 +203,16 @@ QList<QList<SaveMapping>> manifestVariants(const Library &lib, const Game &game)
     if (entry.isEmpty() && embeddedGames.contains(vndbId))
         entry = embeddedGames[vndbId].toObject();
     if (entry.isEmpty() || !entry["variants"].isArray()) return {};
+    const auto backend = entry["backend"].toString("umu");
+    if (backend != game.backend && !(backend == "mixed" && !exact)) return {};
+    if (exact) {
+        const auto digest = entry["executable_sha256"].toString();
+        if (digest.size() != 64 || QFileInfo(game.executable).isSymbolicLink()) return {};
+        QFile exe(game.executable);
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        if (!exe.open(QIODevice::ReadOnly) || !hash.addData(&exe) ||
+            hash.result().toHex() != digest.toLatin1()) return {};
+    }
     QList<QList<SaveMapping>> result;
     for (const auto &variantVal : entry["variants"].toArray()) {
         if (!variantVal.isArray()) continue;
@@ -200,6 +221,7 @@ QList<QList<SaveMapping>> manifestVariants(const Library &lib, const Game &game)
         for (const auto &itemVal : variantVal.toArray()) {
             const auto item = itemVal.toObject();
             SaveMapping m{item["scope"].toString(), item["path"].toString()};
+            if (backend == "mixed" && (m.scope == "renpy") != (game.backend == "native")) { ok = false; break; }
             try { targetPath(lib, game, m); group.append(m); }
             catch (const std::exception &) { ok = false; break; }
         }
@@ -208,18 +230,14 @@ QList<QList<SaveMapping>> manifestVariants(const Library &lib, const Game &game)
     return result;
 }
 QList<SaveMapping> resolvedManifestMappings(const Library &lib, const Game &game) {
-    const auto variants = manifestVariants(lib, game);
-    if (variants.isEmpty()) return {};
-    // Require at least one path in a variant to exist on disk before auto-locking,
-    // so an alternate release never gets locked to a nonexistent path.
+    // VNDB identifies the story. Only a pinned build and a complete, unique
+    // path set are strong enough to choose locations without confirmation.
+    const auto variants = manifestVariants(lib, game, true);
     QList<QList<SaveMapping>> present;
     for (const auto &group : variants) {
-        bool anyExists = false;
-        for (const auto &m : group) {
-            try { if (exists(targetPath(lib, game, m))) { anyExists = true; break; } }
-            catch (const std::exception &) {}
-        }
-        if (anyExists) present.append(group);
+        if (std::all_of(group.begin(), group.end(), [&](const SaveMapping &m) {
+            return exists(targetPath(lib, game, m));
+        })) present.append(group);
     }
     if (present.size() == 1) return present.first();
     return {};
@@ -568,6 +586,24 @@ QList<SaveMapping> candidateSaveMappings(const Library &lib, const Game &game, q
             if (!targets.contains(target)) { targets.insert(target); candidates.append(mapping); }
         } catch (const std::exception &) {}
     };
+    if (game.backend == "native") {
+        // Read a literal declaration only. Never evaluate scripts or scan unrelated home folders.
+        static const QRegularExpression declaration(
+            R"rpy(^[ \t]*(?:define[ \t]+)?config\.save_directory[ \t]*=[ \t]*(["'])([^"'\\/\r\n]+)\1[ \t]*(?:#.*)?\r?$)rpy",
+            QRegularExpression::MultilineOption);
+        const auto exeDir = QFileInfo(game.executable).absolutePath();
+        for (const auto &base : QSet<QString>{game.folder, exeDir}) {
+            if (base != game.folder && !base.startsWith(game.folder + '/')) continue;
+            QFile options(base + "/game/options.rpy");
+            if (!QFileInfo(options).isFile() || options.size() > 262144) continue;
+            try { noLinks(options.fileName()); } catch (const std::exception &) { continue; }
+            if (!options.open(QIODevice::ReadOnly)) continue;
+            const auto match = declaration.match(QString::fromUtf8(options.read(262144)));
+            if (match.hasMatch()) append({"renpy", match.captured(2)});
+            const auto sub = QDir(game.folder).relativeFilePath(base + "/game/saves");
+            if (match.hasMatch() && QFileInfo(game.folder + '/' + sub).isDir()) append({"game", sub});
+        }
+    }
     // Priority order: observed post-play writes -> multi-variant manifest entries -> recipe hints -> heuristics.
     if (sessionStartMs > 0)
         for (const auto &m : observedSaveMappings(lib, game, sessionStartMs)) append(m);
@@ -636,6 +672,7 @@ SaveMapping saveMappingFromPath(const Library &lib, const Game &game, const QStr
     const auto displayRoot = '/' + QDir::cleanPath(gameFolder);
     if (input.startsWith(displayRoot + '/'))
         return checked({"game", input.mid(displayRoot.size() + 1)});
+    if (input.startsWith("RenPy:/", Qt::CaseInsensitive)) return checked({"renpy", input.mid(7)});
     for (const auto &scope : {QString("appdata"), QString("documents"), QString("prefix")}) {
         const auto label = scope == "appdata" ? "AppData:/" : scope == "documents" ? "Documents:/" : "Prefix:/";
         if (input.startsWith(label, Qt::CaseInsensitive))
@@ -647,6 +684,9 @@ SaveMapping saveMappingFromPath(const Library &lib, const Game &game, const QStr
         const auto root = QDir::cleanPath(mappingRoot(lib, game, scope)) + '/';
         return absolute.startsWith(root) ? absolute.mid(root.size()) : QString();
     };
+    if (game.backend == "native") {
+        if (const auto relative = below("renpy"); !relative.isEmpty()) return checked({"renpy", relative});
+    }
     if (const auto relative = below("game"); !relative.isEmpty()) return checked({"game", relative});
     for (const auto &scope : {QString("appdata"), QString("documents")}) {
         try {

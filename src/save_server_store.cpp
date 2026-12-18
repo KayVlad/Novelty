@@ -202,6 +202,17 @@ void SaveServerStore::recover() {
     for (const auto &entry : checkedDirectoryEntries(root_ + "/games", 0)) {
         noLinks(entry.absoluteFilePath());
         const auto game = entry.absoluteFilePath();
+        if (entry.fileName().startsWith(".deleted-") && !QUuid(entry.fileName().mid(9)).isNull()) {
+            const auto marker = root_ + "/" + entry.fileName() + ".json";
+            noLinks(marker);
+            const auto record = readJson(marker);
+            if (record["server_id"] == serverId_ && record["directory"] == entry.fileName()) {
+                if (!QDir(game).removeRecursively()) fail("Cannot finish removing server saves.");
+                persistParent(game);
+                removeDurableFile(marker);
+            }
+            continue;
+        }
         const auto source = exists(game + "/.inProgress") ? game + "/.inProgress" : game + "/current.json";
         if (!exists(source)) continue; // ambiguous legacy stages are retained
         noLinks(source);
@@ -231,6 +242,25 @@ ServerSaveRevision SaveServerStore::current(const QString &gameKey, bool verifyC
     if (!lock.tryLock(5000)) fail("Save server storage is busy.");
     recoverPending(root_, serverId_, gameKey);
     return readCurrent(root_, serverId_, gameKey, true);
+}
+
+void SaveServerStore::erase(const QString &gameKey, int expectedRevision, const QString &snapshotId) {
+    noLinks(root_ + "/store.lock");
+    QLockFile lock(root_ + "/store.lock"); lock.setStaleLockTime(0);
+    if (!lock.tryLock(5000)) fail("Save server storage is busy.");
+    recoverPending(root_, serverId_, gameKey);
+    const auto previous = readCurrent(root_, serverId_, gameKey, true);
+    if (expectedRevision <= 0 || previous.revision != expectedRevision || previous.snapshotId != snapshotId)
+        throw ServerRevisionConflict(previous.revision);
+    const auto game = gameRoot(root_, gameKey);
+    const auto name = ".deleted-" + freshId();
+    const auto staged = root_ + "/games/" + name, marker = root_ + "/" + name + ".json";
+    writeDurableJson(marker, {{"server_id", serverId_}, {"directory", name}});
+    if (!QDir().rename(game, staged)) fail("Cannot stage server save deletion.");
+    persistParent(staged);
+    if (!QDir(staged).removeRecursively()) fail("Cannot finish removing server saves.");
+    persistParent(staged);
+    removeDurableFile(marker);
 }
 
 ServerSaveRevision SaveServerStore::put(const QString &gameKey, int expectedRevision,
