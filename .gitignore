@@ -1,4 +1,6 @@
 /build*/
+/dist/
+/.work/
 /.tools/
 /.acceptance/
 /.agents/
@@ -7,8 +9,9 @@
 /.novelty/
 /artifacts/
 /Novelty/
-# Maintained contracts are tracked; local planning notes stay local.
+# Keep local planning notes and reference images out of public docs.
 /docs/*
+!/docs/guide.md
 !/docs/lunahook.md
 !/docs/novelty_sync_rfc_v0.4.md
 !/docs/reliability-hardening.md
