@@ -12,6 +12,7 @@
 #include <QtWidgets/qlistwidget.h>
 #include <QtGui/qevent.h>
 #include <QtCore/qtemporarydir.h>
+#include <QtCore/qset.h>
 #include <QtCore/qdir.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qelapsedtimer.h>
@@ -36,7 +37,7 @@ QString label(Window &window, const char *name) {
     const auto field = window.findChild<QLabel *>(name);
     require(field, "missing playtime label"); return field->text();
 }
-void confirmReset(QPushButton *action, bool all, int cancelAt = 0) {
+void confirmReset(QPushButton *action, bool all, const QString &expectedPath, int cancelAt = 0) {
     QObject driver;
     int step = 0;
     bool valid = true;
@@ -52,6 +53,10 @@ void confirmReset(QPushButton *action, bool all, int cancelAt = 0) {
         auto proceed = prompt->findChild<QPushButton *>("commitClearPlaytime");
         if (!box || !proceed) { valid = false; prompt->reject(); return; }
         valid &= !box->isChecked() && !proceed->isEnabled();
+        if (step == 1) {
+            const auto detail = prompt->findChild<QLabel *>("clearPlaytimeDetail");
+            valid &= detail && detail->text().split('\n').contains(expectedPath);
+        }
         if (step == 2) valid &= prompt->windowTitle() == "Why would you do this?" &&
                                 box->text() == "I'm not drunk" && proceed->text() == "Delete";
         const auto preview = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
@@ -176,6 +181,9 @@ int main(int argc, char **argv) {
                 else gameC = g.id;
             }
             require(!gameA.isEmpty() && !gameB.isEmpty() && !gameC.isEmpty(), "multi-game stats fixture");
+            auto renamed = multiLib.game(gameB);
+            renamed.name = "Death Diary";
+            multiLib.save(renamed);
             {
                 auto db = QSqlDatabase::addDatabase("QSQLITE", "monthly-fixture");
                 db.setDatabaseName(multiRoot + "/.novelty/library.sqlite"); require(db.open(), "open monthly fixture");
@@ -248,18 +256,37 @@ int main(int argc, char **argv) {
                 tabs->setCurrentIndex(0);
                 selector->setCurrentIndex(selector->findData(gameB));
                 require(one->isVisible() && !every->isVisible(), "wrong game clear controls");
-                confirmReset(one, false, 1);
+                confirmReset(one, false, renamed.folder, 1);
                 require(readPlaytime(multiRoot, gameB).sessions == 4, "cancel removed sessions");
-                confirmReset(one, false);
+                confirmReset(one, false, renamed.folder);
                 require(!one->isEnabled() && label(multi, "statisticsCount") == "0" &&
-                        readPlaytime(multiRoot, gameB).sessions == 0 && readPlaytime(multiRoot, gameA).sessions == 3,
+                        readPlaytime(multiRoot, gameB).sessions == 0 && readPlaytime(multiRoot, gameA).sessions == 3 &&
+                        readPlaytime(multiRoot, gameC).sessions == 4,
                         "game clear ignored Stats selector or left stale totals");
+                {
+                    auto db = QSqlDatabase::addDatabase("QSQLITE", "after-game-clear");
+                    db.setDatabaseName(multiRoot + "/.novelty/library.sqlite");
+                    db.setConnectOptions("QSQLITE_OPEN_READONLY");
+                    require(db.open(), "open library after game clear");
+                    QSqlQuery query(db);
+                    for (const auto table : {"play_sessions", "play_focus", "play_focus_days", "cleared_play_sessions"}) {
+                        require(query.exec(QString("SELECT session_id FROM %1 WHERE session_id != 'm_orphan'").arg(table)),
+                                "read session IDs after game clear");
+                        QSet<QString> ids;
+                        while (query.next()) ids.insert(query.value(0).toString());
+                        const QSet<QString> kept{"m1", "m3", "m5", "m6", "m9", "m10", "m11"};
+                        const QSet<QString> cleared{"m2", "m4", "m7", "m8"};
+                        require(ids == (QString(table) == "cleared_play_sessions" ? cleared : kept),
+                                "single-game clear affected the wrong session IDs");
+                    }
+                }
+                QSqlDatabase::removeDatabase("after-game-clear");
                 tabs->setCurrentIndex(1);
                 require(label(multi, "allStatsTitles") == "2 / 3" && topList->count() == 2, "stale library totals");
-                confirmReset(every, true, 1);
-                confirmReset(every, true, 2);
+                confirmReset(every, true, multiRoot, 1);
+                confirmReset(every, true, multiRoot, 2);
                 require(readAllPlaytime(multiRoot).sessions == 7, "cancel cleared all sessions");
-                confirmReset(every, true);
+                confirmReset(every, true, multiRoot);
                 require(!every->isEnabled() && label(multi, "allStatsSessions") == "0" &&
                         topList->count() == 0 && multiLib.games().size() == 3, "all-game clear failed");
                 dialog->reject();

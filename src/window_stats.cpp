@@ -69,6 +69,7 @@ bool confirmClear(QWidget *parent, const QString &title, const QString &detail,
     heading->setStyleSheet("font-size: 17px; font-weight: 700;");
     layout->addWidget(heading);
     auto description = new QLabel(&prompt);
+    description->setObjectName("clearPlaytimeDetail");
     description->setTextFormat(Qt::PlainText);
     description->setWordWrap(true);
     description->setText(detail);
@@ -489,16 +490,6 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
     showTab(tabs->currentIndex());
 
     const auto clear = [&](const std::optional<QString> &gameId) {
-        const auto root = library_->root();
-        const auto target = gameId ? QString("“%1”").arg(gamesById.value(*gameId).name) : QString("every game");
-        const auto title = gameId ? "Clear playtime for game" : "Clear all playtime";
-        const auto detail = QString("Delete all playtime and session history for %1? This includes every year in the following library.\n\n%2\n\n"
-                                    "Game files, saves and history on other devices will stay intact.").arg(target, root);
-        if (!confirmClear(&dialog, title, detail, "I understand this cannot be undone",
-                          gameId ? "Clear playtime" : "Clear all playtime")) return;
-        if (!gameId && !confirmClear(&dialog, "Why would you do this?",
-                                     "This will permanently delete every recorded session in this library.",
-                                     "I'm not drunk", "Delete")) return;
         try {
             clearPlaytime(*library_, gameId);
         } catch (const std::exception &error) {
@@ -512,9 +503,25 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
     };
     connect(clearGame, &QPushButton::clicked, &dialog, [&] {
         const auto id = gameSelector->currentData().toString();
-        if (gamesById.contains(id)) clear(id);
+        if (!gamesById.contains(id)) return;
+        const auto game = gamesById.value(id);
+        const auto detail = QString("Delete all playtime and session history for “%1” only?\n\n%2\n\n"
+                                    "Other games’ playtime, game files, saves and history on paired devices will stay intact.")
+                                .arg(game.name, game.folder);
+        if (confirmClear(&dialog, "Clear playtime for game", detail,
+                         "I understand this cannot be undone", "Clear playtime"))
+            clear(id);
     });
-    connect(clearAll, &QPushButton::clicked, &dialog, [&] { clear(std::nullopt); });
+    connect(clearAll, &QPushButton::clicked, &dialog, [&] {
+        const auto detail = QString("Delete playtime and session history for every game and every year in this library?\n\n%1\n\n"
+                                    "Game files, saves and history on paired devices will stay intact.").arg(library_->root());
+        if (!confirmClear(&dialog, "Clear all playtime", detail,
+                          "I understand this cannot be undone", "Clear all playtime")) return;
+        if (confirmClear(&dialog, "Why would you do this?",
+                         "This will permanently delete every recorded session in this library.",
+                         "I'm not drunk", "Delete"))
+            clear(std::nullopt);
+    });
 
     QTimer poll(&dialog);
     poll.setInterval(1000);
