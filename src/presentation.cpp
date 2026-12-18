@@ -195,7 +195,7 @@ QColor statusColor(const QString &status, bool setupPending) {
 }
 
 QIcon uiIcon(const QString &name) {
-    const int size = name == "book" ? 128 : 48;
+    const int size = name == "book" ? 256 : 48;
     QPixmap pix(size, size); pix.fill(Qt::transparent);
     QPainter p(&pix); p.setRenderHint(QPainter::Antialiasing);
     p.scale(size / 24., size / 24.);

@@ -64,7 +64,7 @@ void Window::devices() {
     QVBoxLayout *trustedBody = nullptr;
     layout->addWidget(sectionCard("Trusted devices", &dialog, &trustedBody), 1);
     auto list = new QListWidget(&dialog); list->setObjectName("trustedDevices"); trustedBody->addWidget(list, 1);
-    auto emptyHint = new QLabel("No paired devices yet. Click Pair device… to connect a nearby Steam Deck or PC on your LAN.", &dialog);
+    auto emptyHint = new QLabel("Pair a nearby PC or Steam Deck to transfer games and sync saves.", &dialog);
     emptyHint->setProperty("muted", true); emptyHint->setWordWrap(true);
     emptyHint->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     trustedBody->addWidget(emptyHint, 1);
@@ -82,7 +82,7 @@ void Window::devices() {
     };
     try { render(); } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); return; }
     auto actions = new QHBoxLayout; actions->setSpacing(8);
-    auto pairButton = new QPushButton("Pair device…", &dialog); markPrimary(pairButton);
+    auto pairButton = new QPushButton("Pair device…", &dialog); pairButton->setObjectName("pairDevice"); markPrimary(pairButton);
     auto renameButton = new QPushButton("Rename…", &dialog); renameButton->setEnabled(false);
     auto reconnectButton = new QPushButton("Reconnect…", &dialog); reconnectButton->setEnabled(false);
     auto revokeButton = new QPushButton("Revoke", &dialog); markDanger(revokeButton); revokeButton->setEnabled(false);
@@ -186,11 +186,13 @@ void Window::devices() {
 
         QVBoxLayout *connectBody = nullptr;
         column->addWidget(sectionCard("1. Connect (on one device)", &pair, &connectBody));
-        auto instructions = new QLabel("Open Pair device… on both devices, then connect from one side:", &pair);
+        auto instructions = new QLabel("Open Pair device on both devices. Enter the other device’s address and port here, then select Connect on this device only.", &pair);
         instructions->setProperty("muted", true); instructions->setWordWrap(true); connectBody->addWidget(instructions);
         auto row = new QHBoxLayout; row->setSpacing(8);
-        auto host = new QLineEdit(&pair); host->setPlaceholderText("Other device's LAN IP (e.g. 192.168.1.20)");
-        auto port = new QLineEdit(QString::number(listener.serverPort()), &pair);
+        auto host = new QLineEdit(&pair); host->setPlaceholderText("Other device’s LAN IP");
+        host->setAccessibleName("Other device’s LAN IP");
+        auto port = new QLineEdit(&pair); port->setObjectName("pairingPeerPort");
+        port->setPlaceholderText("Port"); port->setAccessibleName("Other device’s port");
         port->setValidator(new QIntValidator(1, 65535, port)); port->setMaximumWidth(84);
         auto connectButton = new QPushButton("Connect", &pair); markPrimary(connectButton);
         row->addWidget(host, 1); row->addWidget(port); row->addWidget(connectButton); connectBody->addLayout(row);
@@ -250,7 +252,7 @@ void Window::devices() {
                         row->setData(Qt::UserRole, item.sessionId);
                         row->setData(Qt::UserRole + 1, address); row->setData(Qt::UserRole + 2, int(item.port));
                         discovered->show();
-                        discoveryNote->setText("Select a nearby device above, then click Connect:");
+                        discoveryNote->setText("Select a nearby device to fill in its address and port.");
                     }
                 }
             });
@@ -278,6 +280,9 @@ void Window::devices() {
         auto approve = new QPushButton("Pair", &pair); approve->setObjectName("approvePairing");
         markPrimary(approve); approve->setEnabled(false); approve->hide(); verifyBody->addWidget(approve, 0, Qt::AlignRight);
         column->addStretch();
+        auto close = new QDialogButtonBox(QDialogButtonBox::Close, &pair);
+        connect(close, &QDialogButtonBox::rejected, &pair, &QDialog::reject);
+        column->addWidget(close);
 
         LanConnection *active = nullptr;
         bool enteringCode = false;

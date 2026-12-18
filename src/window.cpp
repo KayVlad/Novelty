@@ -600,7 +600,7 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
         QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus { border: 1px solid #62a4dc; }
         QLineEdit:disabled, QPlainTextEdit:disabled, QComboBox:disabled { color: #6e839c; background: #0e1b2d; border-color: #1e3047; }
 
-        QComboBox { padding-right: 28px; }
+        QComboBox { padding-right: 28px; combobox-popup: 0; }
         QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 26px; border: none; background: transparent; }
         QComboBox::down-arrow { image: url("%3"); width: 13px; height: 13px; }
         QComboBox::down-arrow:disabled { image: url("%4"); }

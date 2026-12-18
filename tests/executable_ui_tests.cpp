@@ -123,10 +123,23 @@ int main(int argc, char **argv) {
             auto devices = window.findChild<QDialog *>("devicesDialog");
             openedDevices = devices && devices->findChild<QListWidget *>("trustedDevices") &&
                             devices->findChild<QPushButton *>("approvePairing") == nullptr;
-            if (devices) devices->reject();
+            if (devices) {
+                bool checkedPairing = false;
+                QTimer::singleShot(0, devices, [&] {
+                    auto pair = devices->findChild<QDialog *>("pairDeviceDialog");
+                    auto port = pair ? pair->findChild<QLineEdit *>("pairingPeerPort") : nullptr;
+                    auto buttons = pair ? pair->findChild<QDialogButtonBox *>() : nullptr;
+                    checkedPairing = port && port->text().isEmpty() && buttons && buttons->button(QDialogButtonBox::Close);
+                    if (checkedPairing) buttons->button(QDialogButtonBox::Close)->click();
+                    else if (auto active = QApplication::activeModalWidget()) active->close();
+                });
+                if (auto pairButton = devices->findChild<QPushButton *>("pairDevice")) pairButton->click();
+                openedDevices &= checkedPairing;
+                devices->reject();
+            }
         });
         window.devices();
-        require(openedDevices, "Devices screen did not open with the profile-local trust list");
+        require(openedDevices, "Devices or manual pairing controls did not open correctly");
         require(window.findChild<QWidget *>("detailPanel")->width() == 340, "Sidebar width changed");
         Cover cover; cover.resize(304, 200); cover.show();
         QImage art(200, 400, QImage::Format_RGB32); art.fill(Qt::red);

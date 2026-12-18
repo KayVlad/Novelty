@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Novelty
+Comment=Launch and manage your visual novels
+Exec=novelty
+Icon=novelty
+StartupWMClass=Novelty
+Terminal=false
+Categories=Game;

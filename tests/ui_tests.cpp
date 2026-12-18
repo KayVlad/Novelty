@@ -235,6 +235,9 @@ int main(int argc, char **argv) {
             const auto previewDirectory = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
             if (!previewDirectory.isEmpty()) {
                 QDir().mkpath(previewDirectory);
+                // The freedesktop launcher uses this same artwork outside the Qt process.
+                if (!uiIcon("book").pixmap(256, 256).save(previewDirectory + "/novelty.png"))
+                    throw std::runtime_error("Cannot export the desktop icon");
                 if (!window.grab().save(previewDirectory + "/layout-small.png")) throw std::runtime_error("Cannot save smaller layout preview");
             }
             window.resize(1280, 800); QCoreApplication::processEvents();

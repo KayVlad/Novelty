@@ -1,5 +1,6 @@
 #include "core.h"
 #include "window.h"
+#include "presentation.h"
 #include "saves.h"
 #include "lan_sync.h"
 #include "save_server_config.h"
@@ -156,6 +157,8 @@ int main(int argc, char **argv) {
             return novelty::supervise(lib, parser.value(parser.isSet("install") ? "install" : parser.isSet("prepare") ? "prepare" : "run"), parser.isSet("prepare"), parser.value("prefix-tool"), extra, parser.isSet("install"), parser.isSet("debug-wine"), parser.value("approve-winetricks"), parser.value("hook"));
         }
         configurePortableSettings();
+        QApplication::setDesktopFileName("Novelty");
+        QApplication::setWindowIcon(novelty::uiIcon("book"));
         // The command-line folder seeds first launch; Settings owns subsequent GUI launches.
         const auto savedRoot = novelty::loadAppSettings()["gamesRoot"].toString();
         novelty::Window window(savedRoot.isEmpty() ? parser.value("root") : QString()); window.show();
