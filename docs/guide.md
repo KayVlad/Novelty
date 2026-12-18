@@ -122,10 +122,10 @@ It binds to `127.0.0.1:42428` by default and generates an owner-only `access.tok
 
 ## Build from source
 
-Use a writable checkout on x86-64 Linux. Install the following before running the README command.
+Use a writable checkout on x86-64 Linux. Install the following to [compile Novelty yourself](../README.md#compile-it-yourself).
 
 - Git, Bash, CMake 3.24 or newer, Make or Ninja, and a C++20 compiler.
-- Qt 6.5 or newer with development files for Core, Gui, Widgets, Network, DBus and Sql, plus the Qt SQLite driver.
+- Qt 6.4.2 or newer with development files for Core, Gui, Widgets, Network, DBus and Sql, plus the Qt SQLite driver.
 - OpenSSL development files and the MinGW-w64 cross-compiler `x86_64-w64-mingw32-g++` for the bundled Windows text companion. The Ubuntu package is `g++-mingw-w64-x86-64`. The build requires this compiler even if you leave LunaHook disabled.
 - Python 3 for the runtime installers. Python 3.12 or newer is recommended for GE-Proton extraction.
 
