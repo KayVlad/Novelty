@@ -55,6 +55,48 @@ QLabel *makeKpiTile(QHBoxLayout *row, QWidget *parent, const QString &caption, c
     row->addWidget(tile, 1);
     return value;
 }
+
+bool confirmClear(QWidget *parent, const QString &title, const QString &detail,
+                  const QString &acknowledgement, const QString &action) {
+    QDialog prompt(parent);
+    prompt.setObjectName("clearPlaytimePrompt");
+    prompt.setWindowTitle(title);
+    prompt.setMinimumWidth(520);
+    auto layout = new QVBoxLayout(&prompt);
+    layout->setContentsMargins(20, 18, 20, 18);
+    layout->setSpacing(14);
+    auto heading = new QLabel(title, &prompt);
+    heading->setStyleSheet("font-size: 17px; font-weight: 700;");
+    layout->addWidget(heading);
+    auto description = new QLabel(&prompt);
+    description->setTextFormat(Qt::PlainText);
+    description->setWordWrap(true);
+    description->setText(detail);
+    description->ensurePolished();
+    description->setMinimumHeight(description->heightForWidth(prompt.minimumWidth() - 40));
+    layout->addWidget(description);
+    auto confirm = new QCheckBox(acknowledgement, &prompt);
+    confirm->setObjectName("confirmClearPlaytime");
+    layout->addWidget(confirm);
+    auto buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &prompt);
+    auto proceed = buttons->addButton(action, QDialogButtonBox::DestructiveRole);
+    proceed->setObjectName("commitClearPlaytime");
+    proceed->setAutoDefault(false);
+    proceed->setEnabled(false);
+    markDanger(proceed);
+    buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+    layout->addWidget(buttons);
+    QObject::connect(confirm, &QCheckBox::toggled, proceed, &QPushButton::setEnabled);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &prompt, &QDialog::reject);
+    QObject::connect(proceed, &QPushButton::clicked, &prompt, &QDialog::accept);
+    return prompt.exec() == QDialog::Accepted && confirm->isChecked();
+}
+
+void updateClearButton(QPushButton *button, bool hasSessions, bool active = false) {
+    button->setEnabled(hasSessions && !active);
+    button->setToolTip(active ? "Close the running game before clearing playtime." :
+                       !hasSessions ? "No recorded playtime to clear." : "");
+}
 } // namespace
 
 void Window::stats(const QString &initialGameId, bool allGamesTab) {
@@ -238,6 +280,22 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
     tabs->addTab(statsScroll(allTab, &dialog), "All Games");
     if (allGamesTab || games.isEmpty()) tabs->setCurrentIndex(1);
 
+    auto footer = new QHBoxLayout;
+    auto clearGame = new QPushButton("Clear playtime for game…", &dialog);
+    clearGame->setObjectName("clearGamePlaytime");
+    auto clearAll = new QPushButton("Clear all playtime…", &dialog);
+    clearAll->setObjectName("clearAllPlaytime");
+    for (auto button : {clearGame, clearAll}) {
+        markDanger(button);
+        button->setAutoDefault(false);
+        footer->addWidget(button);
+    }
+    footer->addStretch();
+    auto buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    footer->addWidget(buttons);
+    layout->addLayout(footer);
+
     auto jumpToGame = [&](const QString &gameId) {
         const int idx = gameSelector->findData(gameId);
         if (idx < 0) return;
@@ -252,6 +310,7 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
     const auto renderGameStats = [&] {
         const auto id = gameSelector->currentData().toString();
         if (id.isEmpty() || !gamesById.contains(id)) {
+            updateClearButton(clearGame, false);
             coverThumb->clear();
             coverThumb->setText("—");
             gameMeta->setText("No local games in this library.");
@@ -290,6 +349,7 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
             if (stats.incompleteForeground) hint += (hint.isEmpty() ? "" : "\n") + QString("Some sessions have no foreground measurements.");
             statisticsTotal->setToolTip(hint);
             const bool hasSessions = stats.sessions > 0;
+            updateClearButton(clearGame, hasSessions, stats.active);
             const bool unmeasured = hasSessions && stats.incompleteForeground && stats.foregroundMs == 0;
             if (unmeasured) statisticsTotal->setText("Unmeasured");
             statisticsNotice->setText(!hasSessions ? "No recorded sessions." :
@@ -313,6 +373,7 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
             for (int i = 0; i < history->count(); ++i) previous.append(history->item(i)->text());
             if (previous != lines) { history->clear(); history->addItems(lines); }
         } catch (const std::exception &error) {
+            updateClearButton(clearGame, false);
             statisticsTotal->setText("Unavailable");
             statisticsTotal->setToolTip(QString::fromUtf8(error.what()));
             chart->hide(); heatmap->hide(); recentCard->hide();
@@ -339,6 +400,7 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
             }
 
             const bool hasSessions = all.sessions > 0;
+            updateClearButton(clearAll, hasSessions, all.active);
             const bool unmeasured = hasSessions && all.incompleteForeground && all.foregroundMs == 0;
             allTotal->setText(unmeasured ? "Unmeasured" : formatTrackedTime(all.foregroundMs));
             int playedTitles = 0;
@@ -404,6 +466,7 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
                 }
             }
         } catch (const std::exception &error) {
+            updateClearButton(clearAll, false);
             allTotal->setText("Unavailable");
             allNotice->setText("Library statistics could not be loaded.");
             allNotice->setToolTip(QString::fromUtf8(error.what()));
@@ -416,8 +479,42 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
 
     connect(gameSelector, &QComboBox::currentIndexChanged, &dialog, renderGameStats);
     connect(yearSelector, &QComboBox::currentIndexChanged, &dialog, renderAllStats);
-    renderGameStats();
-    renderAllStats();
+    const auto showTab = [&](int index) {
+        clearGame->setVisible(index == 0);
+        clearAll->setVisible(index == 1);
+        if (index == 0) renderGameStats();
+        else renderAllStats();
+    };
+    connect(tabs, &QTabWidget::currentChanged, &dialog, showTab);
+    showTab(tabs->currentIndex());
+
+    const auto clear = [&](const std::optional<QString> &gameId) {
+        const auto root = library_->root();
+        const auto target = gameId ? QString("“%1”").arg(gamesById.value(*gameId).name) : QString("every game");
+        const auto title = gameId ? "Clear playtime for game" : "Clear all playtime";
+        const auto detail = QString("Delete all playtime and session history for %1? This includes every year in the following library.\n\n%2\n\n"
+                                    "Game files, saves and history on other devices will stay intact.").arg(target, root);
+        if (!confirmClear(&dialog, title, detail, "I understand this cannot be undone",
+                          gameId ? "Clear playtime" : "Clear all playtime")) return;
+        if (!gameId && !confirmClear(&dialog, "Why would you do this?",
+                                     "This will permanently delete every recorded session in this library.",
+                                     "I'm not drunk", "Delete")) return;
+        try {
+            clearPlaytime(*library_, gameId);
+        } catch (const std::exception &error) {
+            QMessageBox::warning(&dialog, "Could not clear playtime", QString::fromUtf8(error.what()));
+            return;
+        }
+        yearSelector->setCurrentIndex(yearSelector->findData(QDate::currentDate().year()));
+        renderGameStats();
+        renderAllStats();
+        refresh();
+    };
+    connect(clearGame, &QPushButton::clicked, &dialog, [&] {
+        const auto id = gameSelector->currentData().toString();
+        if (gamesById.contains(id)) clear(id);
+    });
+    connect(clearAll, &QPushButton::clicked, &dialog, [&] { clear(std::nullopt); });
 
     QTimer poll(&dialog);
     poll.setInterval(1000);
@@ -427,9 +524,6 @@ void Window::stats(const QString &initialGameId, bool allGamesTab) {
     });
     poll.start();
 
-    auto buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    layout->addWidget(buttons);
     dialog.exec();
 }
 } // namespace novelty

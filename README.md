@@ -31,6 +31,8 @@ Before ordinary Play, Novelty checks for a different save snapshot on paired dev
 
 ## Keeping progress
 
+To reset one title, choose it in **Stats → Game** and select **Clear playtime for game**. **Stats → All Games → Clear all playtime** clears every year in the active library and requires a second confirmation. Close any affected running games first. Both actions keep game files, saves, other libraries and paired devices intact. Novelty keeps the cleared session IDs locally so LAN sync skips those sessions while continuing to import new ones.
+
 **Delete…** offers to uninstall an installed game. Leave local deletion unchecked to keep the library entry, settings, playtime and verified backups. Confirm every save location under **Manage → Saves** first. Uninstall removes the game folder and prefix, including any unmapped files inside them. Native Linux games can use **Browse → Select Ren’Py folder…** for a title under `~/.renpy`. External files stay in place.
 
 After reinstalling, select **Uninstalled → Relink folder…**, prepare the prefix if necessary and restore a snapshot under **Manage → Saves**. Server save deletion has its own confirmation and requires a previously accepted revision. It removes all revisions of that game key. Paired devices retain their copies. Reconnecting a game can bring its play sessions back from a peer.

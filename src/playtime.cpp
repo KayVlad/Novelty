@@ -1,4 +1,5 @@
 #include "playtime.h"
+#include "core.h"
 #include <QtCore/qcryptographichash.h>
 #include <QtCore/qjsondocument.h>
 #include <QtCore/qjsonobject.h>
@@ -171,6 +172,7 @@ int mergePlaytime(const QString &root, const QString &gameId, const QJsonArray &
     q.addBindValue(gameId); q.addBindValue(gameId); execute(q);
     if (!q.next()) fail("Game was removed during history sync.");
     q.finish();
+    const bool hasCleared = database.hasTable("cleared_play_sessions");
     int added = 0;
     for (const auto &value : page) {
         const auto row = value.toObject();
@@ -184,6 +186,13 @@ int mergePlaytime(const QString &root, const QString &gameId, const QJsonArray &
         if (QUuid(id).isNull() || QUuid(id).toString(QUuid::WithoutBraces) != id ||
             (state != "completed" && state != "interrupted") || elapsed < 0 || elapsed > 315576000000LL)
             fail("Invalid finalized play session.");
+        if (hasCleared) {
+            q.prepare("SELECT 1 FROM cleared_play_sessions WHERE session_id=?");
+            q.addBindValue(id); execute(q);
+            const bool cleared = q.next();
+            q.finish();
+            if (cleared) continue;
+        }
         q.prepare("INSERT INTO play_sessions(session_id,game_id,started_utc,elapsed_ms,ended_utc,state,checkpoint_utc,"
                   "start_monotonic_ms,boot_id,owner_pid,owner_start_ticks) VALUES(?,?,?,?,?,?,?,0,'',0,'') "
                   "ON CONFLICT(session_id) DO NOTHING");
@@ -211,6 +220,42 @@ int mergePlaytime(const QString &root, const QString &gameId, const QJsonArray &
     }
     if (!database.db.commit()) fail(database.db.lastError().text());
     return added;
+}
+
+void clearPlaytime(const Library &library, const std::optional<QString> &gameId) {
+    if (gameId && QUuid(*gameId).isNull()) fail("Select a game before clearing playtime.");
+    const auto profile = library.profileId();
+    Database database(library.root(), true);
+    QSqlQuery query(database.db);
+    // Serialize the active-session check, LAN imports and deletion. Closing this
+    // dedicated connection rolls the whole change back if any statement fails.
+    if (!query.exec("BEGIN IMMEDIATE")) fail(query.lastError().text());
+    if (!query.exec("SELECT value FROM settings WHERE key='profile_id'") ||
+        !query.next() || query.value(0).toString() != profile)
+        fail("The active library changed. Reopen Stats and try again.");
+    query.finish();
+    if (!database.hasTable()) return;
+
+    const auto scoped = [&](const QString &sql) {
+        query.prepare(sql);
+        if (gameId) query.addBindValue(*gameId);
+        execute(query);
+    };
+    const QString scope = gameId ? " WHERE game_id=?" : "";
+    scoped("SELECT 1 FROM play_sessions WHERE state='active'" +
+           QString(gameId ? " AND game_id=?" : "") + " LIMIT 1");
+    if (query.next()) fail("Close the running game before clearing its playtime.");
+    query.finish();
+
+    // Keep only the IDs locally. A paired device may offer this history again.
+    if (!query.exec("CREATE TABLE IF NOT EXISTS cleared_play_sessions (session_id TEXT PRIMARY KEY) WITHOUT ROWID"))
+        fail(query.lastError().text());
+    scoped("INSERT OR IGNORE INTO cleared_play_sessions SELECT session_id FROM play_sessions" + scope);
+    const QString matching = gameId ? " WHERE session_id IN (SELECT session_id FROM play_sessions WHERE game_id=?)" : "";
+    if (database.hasTable("play_focus_days")) scoped("DELETE FROM play_focus_days" + matching);
+    if (database.hasTable("play_focus")) scoped("DELETE FROM play_focus" + matching);
+    scoped("DELETE FROM play_sessions" + scope);
+    if (!database.db.commit()) fail(database.db.lastError().text());
 }
 
 void recoverPlaytime(const QString &root, const QString &gameId) {
@@ -356,6 +401,7 @@ AllGamesPlaytimeStats readAllPlaytime(const QString &root, int year, QDate today
     while (query.next()) {
         const auto gameId = query.value(0).toString();
         const auto state = query.value(1).toString();
+        if (state == "active") result.active = true;
         const auto started = QDateTime::fromString(query.value(2).toString(), Qt::ISODateWithMs);
         qint64 durationMs = query.value(3).toLongLong();
         if (durationMs < 0) fail("Invalid recorded playtime duration.");

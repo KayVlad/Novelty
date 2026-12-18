@@ -2280,6 +2280,17 @@ void progressChecks(const QString &base) {
     library.relink(library.planRelink(id, folder));
     restoreSaveSnapshot(library, id, snapshots.first().id);
     require(!library.game(id).uninstalled && QFileInfo::exists(folder + "/save/slot"), "restore after reinstall");
+    rejects([&] { clearPlaytime(library, QString()); }, "empty game ID cannot clear the library");
+    require(readPlaytime(root, id).sessions == 1, "invalid target must preserve history");
+    clearPlaytime(library, id);
+    require(playtimePage(root, id, {}).isEmpty() && playtimeRevisions(root).isEmpty() &&
+            mergePlaytime(root, id, page) == 0, "peer replay restored a cleared session");
+    require(mergePlaytime(root, id, {row}) == 1 && readPlaytime(root, id).sessions == 1,
+            "clearing blocked new peer sessions");
+    clearPlaytime(library, std::nullopt);
+    require(mergePlaytime(root, id, {row}) == 0 && readAllPlaytime(root).sessions == 0 &&
+            !listSaveSnapshots(library, id).isEmpty() && QFileInfo::exists(folder + "/save/slot"),
+            "library clear restored peer history or removed saves");
 
     const auto oldHome = qgetenv("HOME");
     qputenv("HOME", QFile::encodeName(base + "/native-home"));

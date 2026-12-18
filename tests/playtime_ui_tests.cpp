@@ -7,6 +7,7 @@
 #include <QtWidgets/qapplication.h>
 #include <QtWidgets/qlabel.h>
 #include <QtWidgets/qpushbutton.h>
+#include <QtWidgets/qcheckbox.h>
 #include <QtWidgets/qdialog.h>
 #include <QtWidgets/qlistwidget.h>
 #include <QtGui/qevent.h>
@@ -34,6 +35,38 @@ bool waitFor(const std::function<bool()> &predicate, int limit = 7000) {
 QString label(Window &window, const char *name) {
     const auto field = window.findChild<QLabel *>(name);
     require(field, "missing playtime label"); return field->text();
+}
+void confirmReset(QPushButton *action, bool all, int cancelAt = 0) {
+    QObject driver;
+    int step = 0;
+    bool valid = true;
+    std::function<void()> inspect = [&] {
+        auto prompt = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!prompt || prompt->objectName() != "clearPlaytimePrompt") {
+            valid = false;
+            if (prompt) prompt->reject();
+            return;
+        }
+        ++step;
+        auto box = prompt->findChild<QCheckBox *>("confirmClearPlaytime");
+        auto proceed = prompt->findChild<QPushButton *>("commitClearPlaytime");
+        if (!box || !proceed) { valid = false; prompt->reject(); return; }
+        valid &= !box->isChecked() && !proceed->isEnabled();
+        if (step == 2) valid &= prompt->windowTitle() == "Why would you do this?" &&
+                                box->text() == "I'm not drunk" && proceed->text() == "Delete";
+        const auto preview = qEnvironmentVariable("NOVELTY_UI_PREVIEW_DIR");
+        if (!preview.isEmpty()) prompt->grab().save(preview + (step == 2 ? "/stats-final.png" :
+                                                               all ? "/stats-clear-all.png" : "/stats-clear-game.png"));
+        box->click(); valid &= proceed->isEnabled();
+        box->click(); valid &= !proceed->isEnabled();
+        if (step == cancelAt) { prompt->reject(); return; }
+        box->click();
+        if (all && step == 1) QTimer::singleShot(0, &driver, inspect);
+        proceed->click();
+    };
+    QTimer::singleShot(0, &driver, inspect);
+    action->click();
+    require(valid && step == (cancelAt ? cancelAt : all ? 2 : 1), "clear confirmation gates failed");
 }
 void inspectPlaytime(Window &window, bool empty, bool unmeasured, const QString &name) {
     bool okay = false;
@@ -75,6 +108,11 @@ int main(int argc, char **argv) {
             inspectPlaytime(window, true, false, "stats-playtime-empty");
             window.launch();
             require(waitFor([&] { return readPlaytime(root, game.id).active; }), "GUI did not start a tracked session");
+            for (const auto &scope : {std::optional<QString>(game.id), std::optional<QString>()}) {
+                bool blocked = false;
+                try { clearPlaytime(library, scope); } catch (const std::exception &) { blocked = true; }
+                require(blocked && readPlaytime(root, game.id).active, "active session was erased");
+            }
             auto play = window.findChild<QPushButton *>("detailPrimaryAction");
             require(waitFor([&] { return label(window, "libraryNotice") == "Playing " + game.name &&
                 play && play->text() == "Running" && !play->isEnabled(); }), "launcher did not switch from Starting to Running");
@@ -204,10 +242,41 @@ int main(int argc, char **argv) {
                 QCoreApplication::processEvents();
                 if (!preview.isEmpty()) dialog->grab().save(preview + "/stats-all-games-tab.png");
                 verifiedStats = dialog->findChild<QLabel *>("allStatsTitles")->text() == "3 / 3" && topList->count() == 3;
+                auto one = dialog->findChild<QPushButton *>("clearGamePlaytime");
+                auto every = dialog->findChild<QPushButton *>("clearAllPlaytime");
+                require(one && every && !one->isVisible() && every->isVisible(), "wrong library clear controls");
+                tabs->setCurrentIndex(0);
+                selector->setCurrentIndex(selector->findData(gameB));
+                require(one->isVisible() && !every->isVisible(), "wrong game clear controls");
+                confirmReset(one, false, 1);
+                require(readPlaytime(multiRoot, gameB).sessions == 4, "cancel removed sessions");
+                confirmReset(one, false);
+                require(!one->isEnabled() && label(multi, "statisticsCount") == "0" &&
+                        readPlaytime(multiRoot, gameB).sessions == 0 && readPlaytime(multiRoot, gameA).sessions == 3,
+                        "game clear ignored Stats selector or left stale totals");
+                tabs->setCurrentIndex(1);
+                require(label(multi, "allStatsTitles") == "2 / 3" && topList->count() == 2, "stale library totals");
+                confirmReset(every, true, 1);
+                confirmReset(every, true, 2);
+                require(readAllPlaytime(multiRoot).sessions == 7, "cancel cleared all sessions");
+                confirmReset(every, true);
+                require(!every->isEnabled() && label(multi, "allStatsSessions") == "0" &&
+                        topList->count() == 0 && multiLib.games().size() == 3, "all-game clear failed");
                 dialog->reject();
             });
             multi.stats(gameA, false);
             require(verifiedStats, "All Games stats tab or game switcher failed");
+            {
+                auto db = QSqlDatabase::addDatabase("QSQLITE", "after-clear");
+                db.setDatabaseName(multiRoot + "/.novelty/library.sqlite");
+                require(db.open(), "open cleared library");
+                QSqlQuery query(db);
+                for (const auto table : {"play_sessions", "play_focus", "play_focus_days"})
+                    require(query.exec(QString("SELECT COUNT(*) FROM ") + table) && query.next() &&
+                            query.value(0).toInt() == 0, "leftover playtime records");
+            }
+            QSqlDatabase::removeDatabase("after-clear");
+            require(readPlaytime(root, game.id).sessions == 1, "clear crossed into a different library");
         }
         {
             PlaytimeChart chart; chart.resize(700,300);

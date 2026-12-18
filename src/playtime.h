@@ -6,8 +6,10 @@
 #include <QtCore/qjsonarray.h>
 #include <QtCore/qlist.h>
 #include <QtCore/qstring.h>
+#include <optional>
 
 namespace novelty {
+class Library;
 struct PlaySession {
     QString id, state;
     QDateTime started, ended, checkpoint;
@@ -46,6 +48,7 @@ struct AllGamesPlaytimeStats {
     int activeDays = 0;
     int yearActiveDays = 0;
     bool incompleteForeground = false;
+    bool active = false;
     QList<int> availableYears;
     QList<PlaytimeDay> days, heatmap;
     QList<QList<MonthlyGameSlice>> months; // 12 entries: index 0 = Jan .. 11 = Dec
@@ -55,6 +58,8 @@ struct AllGamesPlaytimeStats {
 QHash<QString, QString> playtimeRevisions(const QString &root);
 QJsonArray playtimePage(const QString &root, const QString &gameId, const QString &after);
 int mergePlaytime(const QString &root, const QString &gameId, const QJsonArray &page);
+// An explicit nullopt clears this library. An empty game ID is never a wildcard.
+void clearPlaytime(const Library &library, const std::optional<QString> &gameId);
 
 // Own short-lived SQLite connections: these never use Library's inherited connection.
 void recoverPlaytime(const QString &libraryRoot, const QString &gameId = {});
