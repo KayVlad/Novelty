@@ -2,11 +2,14 @@
 # Install the release for the current desktop user. Never replace bin/data.
 set -eu
 
-version=0.1.0
-sha256=30bd86a94c00da2222fbd57ecb857c7851f3ebff723611403201684441da915a
+version=0.2.0
+sha256=96b353c2a76b633fd4712290a43aed69b10afd0fbadda3331e4ca3d464b4826f
 url="https://github.com/KayVlad/Novelty/releases/download/v$version/Novelty-linux-x86_64.tar.gz"
 
 check_runtime() {
+    if [ -f "$tmp/Novelty/share/novelty/update.py" ]; then
+        command -v openssl >/dev/null || { echo "Missing OpenSSL command-line tools." >&2; return 1; }
+    fi
     command -v python3 >/dev/null &&
     HOME="$tmp" XDG_CONFIG_HOME="$tmp/config" NOVELTY_TEST_APP_DATA_DIR="$tmp/data" \
         "$tmp/Novelty/bin/novelty" --root "$tmp/library" --list >/dev/null
@@ -15,9 +18,9 @@ check_runtime() {
 install_runtime() {
     case "$( . /etc/os-release && echo "$ID" )" in
         ubuntu|debian|linuxmint)
-            set -- apt install libqt6widgets6 libqt6network6 libqt6dbus6 libqt6sql6-sqlite qt6-qpa-plugins qt6-wayland python3 ;;
-        fedora) set -- dnf install qt6-qtbase-gui qt6-qtwayland python3 openssl-libs ;;
-        arch) set -- pacman -S --needed qt6-base openssl-3 python ;;
+            set -- apt install libqt6widgets6 libqt6network6 libqt6dbus6 libqt6sql6-sqlite qt6-qpa-plugins qt6-wayland python3 openssl ;;
+        fedora) set -- dnf install qt6-qtbase-gui qt6-qtwayland python3 openssl-libs openssl ;;
+        arch) set -- pacman -S --needed qt6-base openssl-3 openssl python ;;
         *) echo "Novelty needs Qt 6.4.2+ with SQLite, OpenSSL 3 and Python 3." >&2; exit 1 ;;
     esac
     echo "Missing desktop libraries. Install them with: sudo $*"
@@ -50,7 +53,6 @@ main() {
     fi
 
     if [ -f "$tmp/Novelty/share/novelty/update.py" ]; then
-        command -v openssl >/dev/null || { echo "Install the OpenSSL 3 command-line tools first." >&2; exit 1; }
         python3 -I "$tmp/Novelty/share/novelty/update.py" install "$app" "v$version"
         icon="$app/current/share/novelty/novelty.png"
     else
