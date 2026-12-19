@@ -34,6 +34,12 @@ The game panel offers targeted fixes when Novelty can identify a problem. For ex
 
 ## Moving between devices
 
+Update both devices to a version with LAN v2 before installing a game over the network. Existing pairings still work. Open both libraries, choose the remote game and select **Install**.
+
+Novelty checks the source files first. For Windows games, it copies matching Proton and umu files from the receiving library when their checksums match. Each game keeps its own writable environment, so allow space for the full installation. Saves are checked separately after installation.
+
+If the connection drops or you cancel, select **Install** again from the same device. Novelty checks completed files and resumes a partial file at the last matching MiB boundary. A failed check restarts that file.
+
 Paired devices exchange finished and interrupted play sessions for matching games while both libraries are open. Replay uses the original device’s dates. LAN installs follow their source’s title, VNDB details and preview cover. Editing these locally pauses updates. For an existing linked game, choose **Sync title, VNDB and cover…** to select a source or keep local details.
 
 Before ordinary Play, Novelty checks for a different save snapshot on paired devices. **Play local** skips replacement. **Review saves** fetches the selected device’s progress for verification. The self-hosted server takes over save checks when enabled. Headless launches report differences on stderr and continue locally.

@@ -73,6 +73,12 @@ LanSaveExchange::LanSaveExchange(Library &library, LanConnection &connection, QO
     });
     QPointer<LanSaveExchange> guard(this);
     connection_.onMessage = [guard](const QJsonObject &message) { if (guard) guard->handle(message); };
+    connection_.onSaveBlock = [guard](const QString &id, const QByteArray &bytes) {
+        if (!guard || !guard->receivingBinary_ || id != guard->fetchRequest_)
+            throw std::runtime_error("Unexpected save block.");
+        guard->transferTimeout_.start(90000);
+        guard->receiveData(bytes);
+    };
     connection_.onDrain = [guard] { if (guard) { guard->pump(); if (guard->onTransportDrain) guard->onTransportDrain(); } };
 }
 LanSaveExchange::~LanSaveExchange() {
@@ -107,7 +113,7 @@ void LanSaveExchange::fetch(const QString &localGameId, const QString &remotePro
     if (!linked) throw std::runtime_error("Confirm the matching peer game before fetching its saves.");
     localGameId_ = localGameId; remoteGameId_ = remoteProfileGameId; requestedSnapshot_ = snapshotId;
     fetchRequest_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    connection_.send({{"type", "save-get"}, {"request_id", fetchRequest_},
+    connection_.send({{"type", "save-get"}, {"bulk", 2}, {"request_id", fetchRequest_},
         {"profile_game_id", remoteGameId_}, {"snapshot_id", snapshotId}});
     transferTimeout_.start(90000);
 }
@@ -184,8 +190,9 @@ void LanSaveExchange::answerFetch(const QJsonObject &request) {
         outgoingFolder_ = verifiedSaveSnapshotBundle(library_, gameId, snapshotId);
         outgoingEntries_.clear(); outgoingTotal_ = 0; outgoingIndex_ = 0;
         collectEntries(outgoingFolder_, {}, outgoingEntries_, outgoingTotal_);
+        sendingBinary_ = request["bulk"] == 2;
         outgoingRequest_ = id; outgoingActive_ = true;
-        connection_.send({{"type", "save-begin"}, {"request_id", id}, {"snapshot_id", snapshotId},
+        connection_.send({{"type", "save-begin"}, {"bulk", sendingBinary_ ? 2 : 1}, {"request_id", id}, {"snapshot_id", snapshotId},
             {"entries", outgoingEntries_.size()}, {"bytes", static_cast<double>(outgoingTotal_)}});
         pump();
     } catch (const std::exception &e) {
@@ -197,7 +204,7 @@ void LanSaveExchange::answerFetch(const QJsonObject &request) {
 void LanSaveExchange::pump() {
     if (!outgoingActive_ || !connection_.ready()) return;
     try {
-        while (connection_.pendingBytes() < 256 * 1024) {
+        while (connection_.pendingBytes() < LanConnection::highWater) {
             if (outgoingIndex_ >= outgoingEntries_.size()) {
                 connection_.send({{"type", "save-end"}, {"request_id", outgoingRequest_}});
                 outgoingActive_ = false; outgoingEntries_.clear(); outgoingFolder_.clear(); return;
@@ -213,11 +220,12 @@ void LanSaveExchange::pump() {
                 connection_.send({{"type", "save-file"}, {"request_id", outgoingRequest_},
                     {"path", entry.path}, {"size", static_cast<double>(entry.size)}, {"sha256", entry.sha256}});
             }
-            const auto bytes = outgoingFile_.read(chunkBytes);
+            const auto bytes = outgoingFile_.read(sendingBinary_ ? LanConnection::blockSize : chunkBytes);
             if (bytes.isEmpty() && outgoingFile_.error() != QFile::NoError)
                 throw std::runtime_error("Cannot read snapshot during transfer.");
             if (!bytes.isEmpty()) {
-                connection_.send({{"type", "save-chunk"}, {"request_id", outgoingRequest_},
+                if (sendingBinary_) connection_.sendBlock(LanConnection::Stream::Save, outgoingRequest_, bytes);
+                else connection_.send({{"type", "save-chunk"}, {"request_id", outgoingRequest_},
                     {"data", QString::fromLatin1(bytes.toBase64())}});
             } else {
                 outgoingFile_.close();
@@ -239,6 +247,7 @@ void LanSaveExchange::clearIncoming() {
 }
 
 void LanSaveExchange::receiveBegin(const QJsonObject &message) {
+    receivingBinary_ = message["bulk"] == 2;
     if (incomingActive_ || !uuid(fetchRequest_) || !uuid(requestedSnapshot_) ||
         message["request_id"].toString() != fetchRequest_ ||
         message["snapshot_id"].toString() != requestedSnapshot_) throw std::runtime_error("Unexpected save transfer.");
@@ -283,7 +292,13 @@ void LanSaveExchange::receiveChunk(const QJsonObject &message) {
     if (!incomingActive_ || !incomingFile_.isOpen()) throw std::runtime_error("Unexpected save data.");
     const auto encoded = message["data"].toString().toLatin1();
     const auto bytes = QByteArray::fromBase64(encoded);
-    if (bytes.isEmpty() || bytes.size() > chunkBytes || bytes.toBase64() != encoded ||
+    if (receivingBinary_ || bytes.isEmpty() || bytes.size() > chunkBytes || bytes.toBase64() != encoded)
+        throw std::runtime_error("Invalid legacy save chunk.");
+    receiveData(bytes);
+}
+
+void LanSaveExchange::receiveData(const QByteArray &bytes) {
+    if (!incomingActive_ || !incomingFile_.isOpen() ||
         bytes.size() > incomingFileSize_ - incomingFileReceived_ ||
         bytes.size() > incomingTotal_ - incomingReceived_)
         throw std::runtime_error("Invalid save data chunk.");

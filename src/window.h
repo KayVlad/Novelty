@@ -32,7 +32,8 @@ namespace novelty {
 class GeUpdateManager;
 class DownloadProgress;
 class VndbClient;
-class LanListener;
+class PeerService;
+class GameDownload;
 class LanConnection;
 class LanDiscovery;
 struct PeerGame {
@@ -120,7 +121,7 @@ private:
     bool prepareLaunchRuntime(Game &game, std::function<void()> resume);
     void launchGame(const QString &id, bool prepareOnly, const QString &tool = {}, const std::optional<ExtraLaunch> &extra = {}, bool installing = false, bool debugWine = false, bool withHook = false, const QString &retryFingerprint = {});
     QVBoxLayout *downloads_;
-    LanConnection *downloadConnection_ = nullptr;
+    GameDownload *download_ = nullptr;
     DownloadProgress *geProgress_ = nullptr;
     QDialog *runtimeJob_ = nullptr;
     QDialog *umuJob_ = nullptr;
@@ -133,7 +134,7 @@ private:
     void queryPeerGames(const TrustedPeer &);
     std::unique_ptr<Library> library_;
     std::unique_ptr<GeUpdateManager> geUpdates_;
-    std::unique_ptr<LanListener> saveListener_;
+    std::unique_ptr<PeerService> saveListener_;
     std::unique_ptr<LanDiscovery> peerDiscovery_;
     QSet<LanConnection *> catalogueConnections_;
     QSet<QString> cataloguePeers_;

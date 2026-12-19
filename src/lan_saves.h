@@ -31,6 +31,8 @@ private:
     void pump();
     void receiveBegin(const QJsonObject &);
     void receiveEntry(const QJsonObject &);
+    bool sendingBinary_ = false, receivingBinary_ = false;
+    void receiveData(const QByteArray &);
     void receiveChunk(const QJsonObject &);
     void receiveFileEnd(const QJsonObject &);
     void receiveEnd(const QJsonObject &);

@@ -1,3 +1,4 @@
+#include "lan_workers.h"
 #include "hook_inspector.h"
 #include "hook_session.h"
 #include "download_progress.h"
@@ -1046,7 +1047,7 @@ Window::~Window() {
     }
     delete runtimeJob_;
     delete umuJob_;
-    delete downloadConnection_;
+    delete download_;
     playtimeTimer_.stop();
     syncTimer_.stop();
     if (serverRetryProcess_ && serverRetryProcess_->state() != QProcess::NotRunning) {
@@ -1165,32 +1166,9 @@ void Window::openRoot(const QString &root, bool allowCreation, const QString &in
     };
     QTimer::singleShot(0, geUpdates_.get(), [updates = geUpdates_.get()] { updates->checkAtStartup(); });
     lanListenIssue_.clear();
-    saveListener_ = std::make_unique<LanListener>(*library_, false, this);
-    saveListener_->onConnection = [this](LanConnection *connection) {
-        connection->onReady = [this, connection](const QString &) {
-            auto exchange = new LanSaveExchange(*library_, *connection, connection);
-            auto games = new LanGameExchange(*library_, *connection, *exchange, connection);
-            games->coverStamp = [this](const QString &id) {
-                const QFileInfo file(metadataCoverPath(library_->dataRoot(), id));
-                return QString::number(file.lastModified().toMSecsSinceEpoch()) + ':' + QString::number(file.size());
-            };
-            games->previewData = [this](const QString &id) {
-                const auto path = metadataCoverPath(library_->dataRoot(), id);
-                invalidateCover(path);
-                const auto image = cachedCover(path);
-                QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly);
-                if (!image.isNull()) image.scaled(240, 336, Qt::KeepAspectRatio, Qt::SmoothTransformation).save(&buffer, "JPEG", 65);
-                return QJsonObject{{"cover_absent", !QFileInfo::exists(path)}, {"cover", bytes.size() <= 30 * 1024 ? QString::fromLatin1(bytes.toBase64()) : QString()}};
-            };
-            // Legacy unsolicited offers are deferred by LanSaveExchange. The listener
-            // remains available for game installation and requested manual transfers.
-        };
-        connection->onError = [connection](const QString &) { connection->deleteLater(); };
-        return true;
-    };
-    if (!saveListener_->listen(QHostAddress::AnyIPv4, 38373) &&
-        !saveListener_->listen(QHostAddress::AnyIPv4, 0)) {
-        lanListenIssue_ = "LAN save listening is unavailable: " + saveListener_->errorString();
+    saveListener_ = std::make_unique<PeerService>(rootPath_, this);
+    if (!saveListener_->serverPort()) {
+        lanListenIssue_ = "LAN save listening is unavailable: " + saveListener_->error;
         saveListener_.reset();
     }
     syncTimer_.start();

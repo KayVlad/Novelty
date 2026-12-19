@@ -1,5 +1,6 @@
 #include "game_environment_bundle.h"
 #include "game_environment.h"
+#include "transfer_hash.h"
 #include "filesystem_durability.h"
 #include "filesystem_checks.h"
 #include "save_internal.h"
@@ -66,17 +67,6 @@ QByteArray readExact(QIODevice &in, qint64 length) {
     }
     return result;
 }
-QString hashFile(const QString &p, std::stop_token stop) {
-    QFile f(p); if (!f.open(QIODevice::ReadOnly)) fail("Cannot read environment file: " + p);
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    while (!f.atEnd()) {
-        checkCancelled(stop);
-        const auto bytes = f.read(1024 * 1024);
-        if (bytes.isEmpty() && f.error() != QFile::NoError) fail("Cannot read environment file: " + p);
-        hash.addData(bytes);
-    }
-    return QString::fromLatin1(hash.result().toHex());
-}
 // Longest source roots first, so a game/prefix/runner is rebound before its library.
 using Roots = QList<QPair<QString, QString>>;
 Roots rootsFrom(const QJsonObject &sources, const QJsonObject &targets) {
@@ -129,7 +119,9 @@ QJsonObject readHeader(QFile &input) {
 QString gameEnvironmentRuntime(const Library &lib, const Game &g) {
     return lib.gamePath(g.id, "environment") + "/runtime";
 }
-void writeGameEnvironment(const Library &lib, const Game &original, const QString &archive, std::stop_token stop) {
+void writeGameEnvironment(const Library &lib, const Game &original, const QString &archive, std::stop_token stop,
+                          QList<EnvironmentPart> *parts, std::atomic<qint64> *progress) {
+    if (parts) parts->clear();
     auto game = original;
     if (game.runner.isEmpty() && !game.runnerSelector.isEmpty()) game.runner = resolveRunnerSelector(lib.root(), game.runnerSelector);
     if (game.runner.isEmpty()) game.runner = resolveRunnerSelector(lib.root(), lib.settings()["runner"].toString());
@@ -210,9 +202,16 @@ void writeGameEnvironment(const Library &lib, const Game &original, const QStrin
         } else if (info.isFile()) {
             if (info.size() < 0 || info.size() > maxPayload - total) fail("Game environment exceeds the transfer limit.");
             total += info.size();
+            QByteArray checkpoints;
+            const auto sha = transferHash(absolute, stop, parts ? &checkpoints : nullptr, progress);
+            if (parts) {
+                QString reuse;
+                if (path.startsWith("runner/")) reuse = "runners/" + QFileInfo(runner).fileName() + path.mid(6);
+                if (path.startsWith("runtime/umu/")) reuse = path;
+                parts->append({info.canonicalFilePath(), reuse, sha, info.size(), std::move(checkpoints)});
+            } else files.insert(path, absolute);
             add({{"path", path}, {"type", "file"}, {"size", double(info.size())},
-                {"sha256", hashFile(absolute, stop)}, {"mode", int(info.permissions() & (QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner | QFile::ReadGroup | QFile::WriteGroup | QFile::ExeGroup | QFile::ReadOther | QFile::WriteOther | QFile::ExeOther))}});
-            files.insert(path, absolute);
+                {"sha256", sha}, {"mode", int(info.permissions() & (QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner | QFile::ReadGroup | QFile::WriteGroup | QFile::ExeGroup | QFile::ReadOther | QFile::WriteOther | QFile::ExeOther))}});
         } else fail("Unsupported environment file: " + absolute);
     };
     walk(walk, runner, "runner");
@@ -231,13 +230,18 @@ void writeGameEnvironment(const Library &lib, const Game &original, const QStrin
     QJsonObject manifest{{"schema", 1}, {"architecture", QSysInfo::currentCpuArchitecture()}, {"sources", sources}, {"game", config}, {"entries", entries},
         {"bytes", double(total)}, {"prefix_present", hasPrefix}, {"winetricks_applied", applied},
         {"runner_name", QFileInfo(runner).fileName()}};
+    if (parts) manifest["schema"] = 2;
     const auto metadata = QJsonDocument(manifest).toJson(QJsonDocument::Compact);
     if (metadata.size() > maxMetadata) fail("Game environment metadata is too large.");
-    requireAvailableSpace(QFileInfo(archive).absolutePath(), total + metadata.size() + 12);
+    requireAvailableSpace(QFileInfo(archive).absolutePath(), (parts ? 0 : total) + metadata.size() + 12);
     QSaveFile output(archive); if (!output.open(QIODevice::WriteOnly)) fail("Cannot create game environment archive.");
     QByteArray header("NVGE\0\1\0\0", 8);
     for (int shift = 24; shift >= 0; shift -= 8) header.append(char((quint32(metadata.size()) >> shift) & 0xff));
     writeAll(output, header); writeAll(output, metadata);
+    if (parts) {
+        if (!output.commit()) fail("Cannot finish game environment manifest.");
+        return;
+    }
     for (const auto &v : entries) {
         const auto entry = v.toObject(); if (entry["type"] != "file") continue;
         checkCancelled(stop);
@@ -253,13 +257,15 @@ void writeGameEnvironment(const Library &lib, const Game &original, const QStrin
     }
     if (!output.commit()) fail("Cannot finish game environment archive.");
 }
-Game restoreGameEnvironment(const Library &lib, const Game &local, const QString &archive, const QString &sha256) {
+Game restoreGameEnvironment(const Library &lib, const Game &local, const QString &archive, const QString &sha256,
+                            int stagedParts) {
+    const bool streamed = stagedParts >= 0;
     save_detail::noLinks(archive);
-    if (!sha256.isEmpty() && hashFile(archive, {}) != sha256) fail("Received game environment checksum mismatch.");
+    if (!sha256.isEmpty() && transferHash(archive, {}) != sha256) fail("Received game environment checksum mismatch.");
     QFile input(archive); if (!input.open(QIODevice::ReadOnly)) fail("Received game environment is missing.");
     const auto manifest = readHeader(input);
     if (manifest["architecture"] != QSysInfo::currentCpuArchitecture()) fail("The source environment uses a different CPU architecture.");
-    if (manifest["schema"] != 1 || !manifest["entries"].isArray() || !manifest["game"].isObject() || !manifest["sources"].isObject())
+    if (manifest["schema"] != (streamed ? 2 : 1) || !manifest["entries"].isArray() || !manifest["game"].isObject() || !manifest["sources"].isObject())
         fail("Invalid game environment manifest.");
     const auto entries = manifest["entries"].toArray();
     if (entries.isEmpty() || entries.size() > maxEntries) fail("Invalid game environment entry count.");
@@ -297,6 +303,7 @@ Game restoreGameEnvironment(const Library &lib, const Game &local, const QString
     QStringList applied; for (const auto &verb : manifest["winetricks_applied"].toArray()) applied.append(verb.toString());
     validateWinetricks(applied);
     QHash<QString, QString> types; qint64 total = 0;
+    int files = 0;
     for (const auto &value : entries) {
         const auto entry = value.toObject(); const auto path = entry["path"].toString();
         const auto type = entry["type"].toString(); const auto scope = path.section('/', 0, 0);
@@ -311,6 +318,7 @@ Game restoreGameEnvironment(const Library &lib, const Game &local, const QString
             const int allowed = int(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner | QFile::ReadGroup | QFile::WriteGroup | QFile::ExeGroup | QFile::ReadOther | QFile::WriteOther | QFile::ExeOther);
             if (size < 0 || size > maxPayload - total || size != qint64(size) || !digest.match(hash).hasMatch() ||
                 entry["mode"].toInt(-1) < 0 || (entry["mode"].toInt() & ~allowed)) fail("Invalid game environment file.");
+            ++files;
             total += qint64(size);
         } else if (type == "link") {
             const auto target = entry["target"].toString(); const auto root = target.section('/', 0, 0).mid(1);
@@ -324,7 +332,8 @@ Game restoreGameEnvironment(const Library &lib, const Game &local, const QString
     for (auto it = types.begin(); it != types.end(); ++it)
         for (auto parent = QFileInfo(it.key()).path(); parent != "."; parent = QFileInfo(parent).path())
             if (types.value(parent) != "directory") fail("Environment entry passes through an undeclared directory or link.");
-    if (total != qint64(manifest["bytes"].toDouble(-1)) || input.size() - input.pos() != total ||
+    if (total != qint64(manifest["bytes"].toDouble(-1)) || input.size() - input.pos() != (streamed ? 0 : total) ||
+        (streamed && files != stagedParts) ||
         types.value("runner") != "directory" || (types.value("runner/proton") != "file" && types.value("runner/proton") != "link") || types.value("tool") != "file" ||
         (types.contains("prefix") != manifest["prefix_present"].toBool()) ||
         (manifest["prefix_present"].toBool() && (types.value("prefix") != "directory" || types.value("prefix/system.reg") != "file")))
@@ -353,7 +362,9 @@ Game restoreGameEnvironment(const Library &lib, const Game &local, const QString
     }
     if (!exists(destination)) {
         if (exists(lib.prefix(local.id))) fail("A local prefix already exists; refusing to replace it with peer state.");
-        requireAvailableSpace(lib.root(), total);
+        // v2 files already occupy space on the library filesystem.
+        requireAvailableSpace(lib.root(), streamed ? 0 : total);
+        int part = 0;
         QTemporaryDir temporary(lib.gamePath(local.id, "environment-stage-XXXXXX"));
         if (!temporary.isValid()) fail("Cannot stage received environment.");
         const auto stage = temporary.path();
@@ -363,14 +374,22 @@ Game restoreGameEnvironment(const Library &lib, const Game &local, const QString
             if (type == "directory") { if (!QDir().mkpath(path)) fail("Cannot create environment directory."); }
             else if (type == "file") {
                 if (!QDir().mkpath(QFileInfo(path).absolutePath())) fail("Cannot create environment parent.");
-                QFile output(path); if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly)) fail("Cannot create environment file.");
-                auto remaining = qint64(entry["size"].toDouble()); QCryptographicHash hash(QCryptographicHash::Sha256);
-                while (remaining > 0) {
-                    const auto bytes = readExact(input, std::min<qint64>(remaining, 1024 * 1024));
-                    writeAll(output, bytes); hash.addData(bytes); remaining -= bytes.size();
+                if (streamed) {
+                    const auto source = local.folder + '/' + environmentPartsName + '/' + QString::number(part++);
+                    save_detail::noLinks(source);
+                    if (!QFileInfo(source).isFile() || QFileInfo(source).size() != entry["size"].toInteger() ||
+                        transferHash(source, {}) != entry["sha256"].toString() || !QFile::rename(source, path))
+                        fail("Staged environment file failed verification.");
+                } else {
+                    QFile output(path); if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly)) fail("Cannot create environment file.");
+                    auto remaining = qint64(entry["size"].toDouble()); QCryptographicHash hash(QCryptographicHash::Sha256);
+                    while (remaining > 0) {
+                        const auto bytes = readExact(input, std::min<qint64>(remaining, 1024 * 1024));
+                        writeAll(output, bytes); hash.addData(bytes); remaining -= bytes.size();
+                    }
+                    if (QString::fromLatin1(hash.result().toHex()) != entry["sha256"].toString() || !output.flush()) fail("Game environment failed verification.");
+                    output.close();
                 }
-                if (QString::fromLatin1(hash.result().toHex()) != entry["sha256"].toString() || !output.flush()) fail("Game environment failed verification.");
-                output.close();
                 const auto relative = entry["path"].toString();
                 // Wine registry hives and Proton's tracked source paths are text; binaries stay byte-exact.
                 if (QStringList{"prefix/system.reg", "prefix/user.reg", "prefix/userdef.reg", "prefix/tracked_files"}.contains(relative)) {

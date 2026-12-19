@@ -2,6 +2,7 @@
 #include "runner_fixture.h"
 #include "app_settings.h"
 #include "lan_connection.h"
+#include "lan_workers.h"
 #include "metadata.h"
 #include "saves.h"
 #include "playtime.h"
@@ -104,7 +105,8 @@ int main(int argc, char **argv) {
         const auto deadPort = closed.serverPort(); closed.close();
         rememberPeerEndpoint(target, sourceIdentity.fingerprint, "127.0.0.1", deadPort);
         Window sender(sourceRoot); sender.show();
-        auto service = sender.findChild<QTcpServer *>(); require(service && service->serverPort() != deadPort, "source listener");
+        auto service = dynamic_cast<PeerService *>(sender.findChild<QThread *>("peerService"));
+        require(service && service->serverPort() && service->serverPort() != deadPort, "source listener");
         Window receiver(targetRoot, argv[1]); receiver.show();
         const auto prepared = [&] {
             for (const auto &game : target.games())
@@ -140,6 +142,21 @@ int main(int argc, char **argv) {
         require(menu && menu->actions().size() == 1 && menu->actions().first()->text() == "Install",
                 "remote context menu must offer Install only");
         auto install = menu->actions().first(); menu->hide(); install->trigger();
+        QPointer<QPushButton> cancel = receiver.findChild<QPushButton *>("cancelPeerDownload");
+        require(cancel && cancel->isEnabled(), "preparation must be cancellable");
+        cancel->click();
+        require(waitFor([&] { return !cancel || !cancel->isVisible(); }) && target.games().isEmpty(),
+                "cancel during preparation must leave the library unchanged");
+        require(waitFor([&] {
+            for (const auto &game : source.games()) if (source.busy(game.id)) return false;
+            return true;
+        }), "cancelling must release the source lock");
+        const auto retry = table->model()->index(0, 0);
+        table->setCurrentIndex(retry);
+        grid->contextAction(retry, QPoint(30, 30));
+        menu = receiver.findChild<QMenu *>("cardMenu");
+        require(menu && menu->actions().size() == 1, "cancelled transfers must be retryable");
+        install = menu->actions().first(); menu->hide(); install->trigger();
         require(waitFor([&] { return target.games().size() == 1 && QFileInfo::exists(metadataCoverPath(target.dataRoot(), target.games().first().id)); }), "context Install must transfer one game");
         require(table->model()->rowCount() == 2, "installation must replace its remote card, not duplicate it");
         require(QFileInfo::exists(metadataCoverPath(target.dataRoot(), target.games().first().id)), "installed cover persists");

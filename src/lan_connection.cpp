@@ -3,6 +3,8 @@
 #include "pairing.h"
 #include "peer_tls.h"
 #include <QtCore/qjsondocument.h>
+#include <QtCore/qscopeguard.h>
+#include <QtCore/quuid.h>
 #include <QtCore/qcryptographichash.h>
 #include <QtNetwork/qsslerror.h>
 #include <unistd.h>
@@ -23,9 +25,18 @@ void LanConnection::installSignals() {
     });
     QObject::connect(&socket_, &QSslSocket::encrypted, this, [this] { encrypted(); });
     QObject::connect(&socket_, &QSslSocket::readyRead, this, [this] { read(); });
-    QObject::connect(&socket_, &QSslSocket::bytesWritten, this, [this](qint64) {
-        if (ready_ && !failed_ && onDrain) onDrain();
-    });
+    socket_.setReadBufferSize(2 * highWater);
+    const auto scheduleDrain = [this](qint64) {
+        if (drainQueued_ || !ready() || !onDrain) return;
+        // Never re-enter a producer from inside QSslSocket::write().
+        drainQueued_ = true;
+        QTimer::singleShot(0, this, [this] {
+            drainQueued_ = false;
+            if (ready() && onDrain) onDrain();
+        });
+    };
+    QObject::connect(&socket_, &QSslSocket::bytesWritten, this, scheduleDrain);
+    QObject::connect(&socket_, &QSslSocket::encryptedBytesWritten, this, scheduleDrain);
     QObject::connect(&socket_, &QSslSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
         if (!failed_) fail("Peer connection failed: " + socket_.errorString());
     });
@@ -93,16 +104,25 @@ void LanConnection::encrypted() {
 }
 
 void LanConnection::read() {
-    if (!encrypted_ || failed_) return;
+    if (!encrypted_ || failed_ || reading_) return;
+    reading_ = true;
+    auto guard = qScopeGuard([this] { reading_ = false; });
+    qint64 budget = 2 * highWater;
     try {
-        while (socket_.bytesAvailable() > 0) {
+        while (socket_.bytesAvailable() > 0 && budget > 0) {
             // TCP/TLS can coalesce many valid frames with a previously partial frame.
             // Drain incrementally so the framing buffer bound never rejects a valid burst.
             const auto bytes = socket_.read(7 + maxControlPayload - input_.size());
             if (bytes.isEmpty()) break;
+            budget -= bytes.size();
             input_ += bytes;
             QByteArray payload;
             while (takeControlFrame(input_, payload)) {
+                if (payload.startsWith('\0')) {
+                    receiveBlock(payload);
+                    if (failed_) return;
+                    continue;
+                }
                 QJsonParseError error;
                 const auto document = QJsonDocument::fromJson(payload, &error);
                 if (error.error != QJsonParseError::NoError || !document.isObject())
@@ -111,7 +131,38 @@ void LanConnection::read() {
                 if (failed_) return;
             }
         }
+        if (budget <= 0 && socket_.bytesAvailable() > 0)
+            QTimer::singleShot(0, this, [this] { read(); });
     } catch (const std::exception &e) { fail(QString::fromUtf8(e.what())); }
+}
+
+// Inside the existing bounded NV frame, NUL distinguishes binary data from JSON.
+// Layout: NUL, stream, RFC 4122 request UUID, SHA-256, data. TLS orders blocks.
+void LanConnection::sendBlock(Stream stream, const QString &id, const QByteArray &bytes) {
+    const QUuid request(id);
+    if (!ready() || pairing_ || request.isNull() || bytes.isEmpty() || bytes.size() > blockSize ||
+        !isTrustedPeer(library_, peerFingerprint_))
+        throw std::runtime_error("Invalid peer data block.");
+    QByteArray payload;
+    payload.reserve(50 + bytes.size());
+    payload.append('\0').append(char(stream)).append(request.toRfc4122());
+    payload.append(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256)).append(bytes);
+    if (socket_.write(encodeControlFrame(payload)) < 0)
+        throw std::runtime_error("Cannot write peer data.");
+}
+
+void LanConnection::receiveBlock(const QByteArray &frame) {
+    if (!ready() || pairing_ || frame.size() <= 50 || frame.size() > 50 + blockSize ||
+        !isTrustedPeer(library_, peerFingerprint_))
+        throw std::runtime_error("Unexpected peer data block.");
+    const auto id = QUuid::fromRfc4122(frame.mid(2, 16));
+    const auto bytes = frame.mid(50);
+    if (id.isNull() || QCryptographicHash::hash(bytes, QCryptographicHash::Sha256) != frame.mid(18, 32))
+        throw std::runtime_error("Peer data block failed verification.");
+    const auto key = id.toString(QUuid::WithoutBraces);
+    if (frame[1] == char(Stream::Game) && onGameBlock) onGameBlock(key, bytes);
+    else if (frame[1] == char(Stream::Save) && onSaveBlock) onSaveBlock(key, bytes);
+    else throw std::runtime_error("Unknown peer data stream.");
 }
 
 void LanConnection::process(const QJsonObject &message) {

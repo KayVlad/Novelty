@@ -1,3 +1,4 @@
+#include "lan_workers.h"
 #include "window_internal.h"
 #include "download_progress.h"
 
@@ -241,90 +242,77 @@ void Window::installFromPeer() {
     } catch (const std::exception &e) { message(QString::fromUtf8(e.what())); return; }
     const auto title = game.descriptor["name"].toString();
     auto row = new DownloadProgress(downloads_, title, "Cancel");
+    row->button->setObjectName("cancelPeerDownload");
     row->updateProgress("Connecting to " + game.peer.name);
-    auto connection = new LanConnection(*library_, false, this);
-    downloadConnection_ = connection;
+    auto download = new GameDownload(library_->root(), game.peer, game.descriptor, this);
+    download_ = download;
     model_->peerDownload = selectedId;
     selectGame();
-    const auto finish = [this, connection, row](const QString &status) {
-        if (downloadConnection_ != connection) return;
-        downloadConnection_ = nullptr;
+    const auto finish = [this, download, row](const QString &status) {
+        if (download_ != download) return;
+        download_ = nullptr;
         model_->peerDownload.clear();
-        connection->close();
-        connection->deleteLater();
+        download->deleteLater();
         row->hide(); row->deleteLater();
         refresh(); message(status);
     };
-    connect(row->button, &QPushButton::clicked, connection, [finish] {
-        finish("Download cancelled. Completed files are kept for retry.");
+    connect(row->button, &QPushButton::clicked, download, [download, row] {
+        row->button->setEnabled(false);
+        row->updateProgress("Cancelling download");
+        download->requestInterruption();
     });
-    const auto failed = [finish, title](const QString &error) { finish(title + ": " + error); };
-    connection->onError = failed;
-    connection->onReady = [=, this](const QString &fingerprint) {
-        if (fingerprint != game.peer.fingerprint) { failed("The device identity changed."); return; }
-        try {
-            auto router = new LanSaveExchange(*library_, *connection, connection);
-            auto exchange = new LanGameExchange(*library_, *connection, *router, connection);
-            exchange->onError = failed;
-            exchange->onStatus = [row](const QString &text) {
-                row->updateProgress(text);
-                row->button->hide(); // Publishing a verified installation cannot be cancelled.
-            };
-            exchange->onProgress = [row](qint64 done, qint64 total) {
-                row->updateProgress("Downloading game files", done, total);
-            };
-            exchange->onInstalled = [=, this](const QString &id) {
-                model_->peerDownload = id;
-                if (!game.cover.isNull()) {
-                    QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); game.cover.save(&buffer, "PNG");
-                    saveMetadataCover(metadataCoverPath(library_->dataRoot(), id), bytes);
-                }
-                try { rememberDetails(*library_, id, game); }
-                catch (const std::exception &) { /* Keep the installation even if following fails. */ }
-                const bool viewingTransfer = selected().id == selectedId;
-                refresh();
-                if (viewingTransfer) revealGame(id);
-                row->updateProgress("Checking initial saves");
-                auto work = std::async(std::launch::async, [root = library_->root(), id, fingerprint] {
-                    Library worker(root);
-                    if (loadSaveServerConfig(worker).enabled) return QString();
-                    const auto result = refreshLinkedPeerSaves(worker, id, 5000, fingerprint);
-                    if (!result.issues.isEmpty()) return result.issues.join(" ");
-                    const auto installed = worker.game(id);
-                    if (installed.backend != "umu" || setupComplete(worker, installed)) {
-                        try { adoptInitialPeerSave(worker, id); }
-                        catch (const std::exception &e) { return QString::fromUtf8(e.what()); }
-                    }
-                    return QString();
-                }).share();
-                auto poll = new QTimer(connection);
-                connect(poll, &QTimer::timeout, connection, [=, this] {
-                    if (work.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-                    if (!pendingLaunch_.isEmpty() || runtimeJob_ || importing_ || removing_) {
-                        row->updateProgress("Installed · waiting to prepare"); return;
-                    }
-                    poll->stop();
-                    try {
-                        const auto issue = work.get();
-                        const bool prepare = library_->game(id).backend == "umu";
-                        finish(title + " installed.");
-                        peerLastAttempt_.remove(fingerprint);
-                        QTimer::singleShot(0, this, [this] { refreshPeerGames(); });
-                        if (prepare) launchGame(id, true);
-                        if (!issue.isEmpty()) message(title + " installed. Initial saves need attention: " + issue);
-                    } catch (const std::exception &e) { finish(title + " installed. " + QString::fromUtf8(e.what())); }
-                });
-                poll->start(100);
-                connection->onError = {};
-                exchange->onError = {};
-                connection->close();
-            };
-            exchange->install(game.descriptor);
-            row->updateProgress("Preparing files on " + game.peer.name);
-        } catch (const std::exception &e) { failed(QString::fromUtf8(e.what())); }
+    download->progress = [row](const QString &text, qint64 done, qint64 total, bool publishing) {
+        row->updateProgress(text, done, total);
+        if (publishing) row->button->hide();
     };
-    try { connection->connectTo(game.peer.address, game.peer.port); }
-    catch (const std::exception &e) { failed(QString::fromUtf8(e.what())); }
+    connect(download, &QThread::finished, this, [=, this] {
+        download->progress = {};
+        const auto id = download->installedId;
+        if (id.isEmpty()) { finish(title + ": " + download->error); return; }
+        const auto fingerprint = game.peer.fingerprint;
+        model_->peerDownload = id;
+        if (!game.cover.isNull()) {
+            QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); game.cover.save(&buffer, "PNG");
+            saveMetadataCover(metadataCoverPath(library_->dataRoot(), id), bytes);
+        }
+        try { rememberDetails(*library_, id, game); }
+        catch (const std::exception &) { /* Keep the installation even if following fails. */ }
+        const bool viewingTransfer = selected().id == selectedId;
+        refresh();
+        if (viewingTransfer) revealGame(id);
+        row->updateProgress("Checking initial saves");
+        auto work = std::async(std::launch::async, [root = library_->root(), id, fingerprint] {
+            Library worker(root);
+            if (loadSaveServerConfig(worker).enabled) return QString();
+            const auto result = refreshLinkedPeerSaves(worker, id, 5000, fingerprint);
+            if (!result.issues.isEmpty()) return result.issues.join(" ");
+            const auto installed = worker.game(id);
+            if (installed.backend != "umu" || setupComplete(worker, installed)) {
+                try { adoptInitialPeerSave(worker, id); }
+                catch (const std::exception &e) { return QString::fromUtf8(e.what()); }
+            }
+            return QString();
+        }).share();
+        auto poll = new QTimer(download);
+        connect(poll, &QTimer::timeout, download, [=, this] {
+            if (work.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+            if (!pendingLaunch_.isEmpty() || runtimeJob_ || importing_ || removing_) {
+                row->updateProgress("Installed · waiting to prepare"); return;
+            }
+            poll->stop();
+            try {
+                const auto issue = work.get();
+                const bool prepare = library_->game(id).backend == "umu";
+                finish(title + " installed.");
+                peerLastAttempt_.remove(fingerprint);
+                QTimer::singleShot(0, this, [this] { refreshPeerGames(); });
+                if (prepare) launchGame(id, true);
+                if (!issue.isEmpty()) message(title + " installed. Initial saves need attention: " + issue);
+            } catch (const std::exception &e) { finish(title + " installed. " + QString::fromUtf8(e.what())); }
+        });
+        poll->start(100);
+    });
+    download->start();
 }
 bool Window::syncSavesFromPeer(const QString &gameId, QWidget *parent, const QString &fingerprint) {
     if (!library_ || !rootAvailable()) throw std::runtime_error("Reconnect the Games folder before transferring saves.");

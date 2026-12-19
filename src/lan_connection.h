@@ -24,7 +24,14 @@ public:
     void acceptDescriptor(qintptr descriptor);
     void approvePairing(const QString &peerName);
     void send(const QJsonObject &message);
-    qint64 pendingBytes() const { return socket_.bytesToWrite(); }
+    static constexpr qsizetype blockSize = 60 * 1024;
+    static constexpr qint64 highWater = 256 * 1024;
+    enum class Stream : char { Game = 'G', Save = 'S' };
+    void sendBlock(Stream, const QString &id, const QByteArray &);
+    using BlockCallback = std::function<void(const QString &, const QByteArray &)>;
+    BlockCallback onGameBlock, onSaveBlock;
+    // bytesWritten only means Qt handed plaintext to the TLS engine.
+    qint64 pendingBytes() const { return socket_.bytesToWrite() + socket_.encryptedBytesToWrite(); }
     void close();
     bool ready() const { return ready_ && !failed_; }
     QString peerFingerprint() const { return peerFingerprint_; }
@@ -45,6 +52,8 @@ private:
     void installSignals();
     void encrypted();
     void read();
+    void receiveBlock(const QByteArray &);
+    bool drainQueued_ = false, reading_ = false;
     void process(const QJsonObject &);
     void finishPairing();
     void showVerification();

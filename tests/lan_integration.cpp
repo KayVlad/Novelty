@@ -6,6 +6,7 @@
 #include "lan_saves.h"
 #include "lan_sync.h"
 #include "lan_games.h"
+#include "game_environment_bundle.h"
 #include "saves.h"
 #include "pairing.h"
 #include "peer_tls.h"
@@ -365,12 +366,18 @@ int main(int argc, char **argv) {
         QEventLoop transfer;
         QTimer transferTimeout; transferTimeout.setSingleShot(true);
         QObject::connect(&transferTimeout, &QTimer::timeout, &transfer, &QEventLoop::quit);
-        bool imported = false;
+        bool imported = false, binarySave = false;
+        qint64 peakPending = 0;
         QString transferError;
         trustedListener.onConnection = [&](LanConnection *connection) {
             connection->onReady = [&, connection](const QString &) {
                 auto router = new LanSaveExchange(deck, *connection, connection);
                 new LanGameExchange(deck, *connection, *router, connection);
+                auto socket = connection->findChild<QSslSocket *>();
+                connection->onDrain = [&, socket, pump = connection->onDrain] {
+                    pump();
+                    peakPending = std::max(peakPending, socket->bytesToWrite() + socket->encryptedBytesToWrite());
+                };
             };
             connection->onError = [&, connection](const QString &message) {
                 transferError = message; transfer.quit(); connection->deleteLater();
@@ -382,6 +389,10 @@ int main(int argc, char **argv) {
         trustedClient.onReady = [&](const QString &fingerprint) {
             auto exchange = new LanSaveExchange(desktop, trustedClient, &trustedClient);
             exchange->onError = [&](const QString &message) { transferError = message; transfer.quit(); };
+            trustedClient.onSaveBlock = [&, receive = trustedClient.onSaveBlock](const QString &id, const QByteArray &bytes) {
+                binarySave = true;
+                receive(id, bytes);
+            };
             exchange->onMatches = [&, exchange, fingerprint](const QJsonArray &matches) {
                 if (matches.size() != 1) { transferError = "Expected one compatible game."; transfer.quit(); return; }
                 const auto item = matches.first().toObject();
@@ -407,9 +418,36 @@ int main(int argc, char **argv) {
         };
         trustedClient.connectTo("127.0.0.1", trustedListener.serverPort());
         transferTimeout.start(15000); transfer.exec(); transferTimeout.stop();
-        if (!transferError.isEmpty() || !imported)
+        if (!transferError.isEmpty() || !imported || !binarySave)
             throw std::runtime_error(("Save transfer failed: " + transferError).toStdString());
         std::puts("PASS: authenticated snapshot transfer, import and fresh-install restore");
+        {
+            // v1 clients can still pull saves, but must never trigger the old
+            // multi-gigabyte environment capture when requesting a game.
+            LanConnection legacy(desktop, false);
+            QEventLoop loop;
+            bool update = false, chunks = false, complete = false;
+            legacy.onReady = [&](const QString &) {
+                legacy.send({{"type", "game-manifest"}, {"environment_schema", 1},
+                             {"request_id", sourceSnapshot.id}, {"profile_game_id", sourceConfig.profileGameId}});
+            };
+            legacy.onMessage = [&](const QJsonObject &message) {
+                if (message["type"] == "game-error") {
+                    update = message["message"].toString().contains("Update both devices");
+                    legacy.send({{"type", "save-get"}, {"request_id", sourceSnapshot.id},
+                                 {"profile_game_id", sourceConfig.profileGameId}, {"snapshot_id", sourceSnapshot.id}});
+                }
+                if (message["type"] == "save-chunk" && !message["data"].toString().isEmpty()) chunks = true;
+                if (message["type"] == "save-end") { complete = true; loop.quit(); }
+            };
+            legacy.onError = [&](const QString &) { loop.quit(); };
+            QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+            legacy.connectTo("127.0.0.1", trustedListener.serverPort());
+            loop.exec();
+            legacy.close();
+            if (!update || !chunks || !complete) throw std::runtime_error("Legacy peer compatibility failed.");
+        }
+        std::puts("PASS: v1 peers receive an update prompt for games and can still download saves");
         QFile newer(deckGame.folder + "/saves/slot1.sav");
         if (!newer.open(QIODevice::WriteOnly | QIODevice::Truncate) || newer.write("new LAN progress") != 16)
             throw std::runtime_error("Cannot write newer LAN fixture save.");
@@ -442,11 +480,27 @@ int main(int argc, char **argv) {
         QString gameError, installedId;
         bool senderProtected = false;
         bool interruptTransfer = false, interrupted = false;
-        for (const auto &name : {"a-asset.bin", "b-asset.bin"}) {
-            QFile asset(deckGame.folder + '/' + name);
-            if (!asset.open(QIODevice::WriteOnly) || asset.write(QByteArray(128 * 1024, 'x')) != 128 * 1024)
-                throw std::runtime_error("Cannot create interrupted transfer fixture");
-        }
+        constexpr int mib = 1024 * 1024;
+        const auto fixture = [](const QString &path, const QByteArray &bytes) {
+            QFile file(path);
+            if (!QDir().mkpath(QFileInfo(path).path()) || !file.open(QIODevice::WriteOnly) ||
+                file.write(bytes) != bytes.size()) throw std::runtime_error("Cannot create LAN v2 fixture");
+        };
+        fixture(deckGame.folder + "/a-asset.bin", QByteArray(128 * 1024, 'x'));
+        fixture(deckGame.folder + "/b-asset.bin", QByteArray(5 * mib, 'y'));
+        // More than one request batch, with both a local hit and a same-size mismatch.
+        for (int i = 0; i < 140; ++i)
+            fixture(sourceRunner + "/share/file" + QString::number(i), QByteArray::number(i));
+        const auto managed = newDevice.dataRoot() + "/runners/source-proton";
+        fixture(sourceRunner + "/exact", QByteArray(mib, 'e'));
+        fixture(managed + "/exact", QByteArray(mib, 'e'));
+        fixture(sourceRunner + "/different", "source");
+        fixture(managed + "/different", "target");
+        fixture(deck.dataRoot() + "/runtime/umu/runtime-file", QByteArray(mib, 'r'));
+        fixture(newDevice.dataRoot() + "/runtime/umu/runtime-file", QByteArray(mib, 'r'));
+        qint64 reused = 0, offset = -1, headerSize = -1;
+        bool binaryGame = false, sentLocalMatch = false, sentMismatch = false;
+        qint64 interruptAfter = mib + 256 * 1024;
         const auto registrationSql = [&](const QString &statement) {
             const auto connection = QStringLiteral("lan-registration-fault");
             {
@@ -476,8 +530,28 @@ int main(int argc, char **argv) {
                     exchange->install(games.first().toObject());
                 } catch (const std::exception &e) { gameError = QString::fromUtf8(e.what()); gameTransfer.quit(); }
             };
+            QHash<QString, QString> hints;
+            gameClient.onMessage = [&, hints, receive = gameClient.onMessage](const QJsonObject &message) mutable {
+                const auto path = message["path"].toString();
+                if (message["type"] == "game-entry") {
+                    hints.insert(path, message["reuse"].toString());
+                    if (path == environmentArchiveName) headerSize = message["size"].toInteger();
+                }
+                if (message["type"] == "game-file-begin") {
+                    if (path == "b-asset.bin") offset = message["offset"].toInteger(-1);
+                    const auto hint = hints.value(path);
+                    if (hint.endsWith("/exact") || hint.endsWith("/runtime-file")) sentLocalMatch = true;
+                    if (hint.endsWith("/different")) sentMismatch = true;
+                }
+                receive(message);
+            };
+            gameClient.onGameBlock = [&, receive = gameClient.onGameBlock](const QString &id, const QByteArray &bytes) {
+                binaryGame = true;
+                receive(id, bytes);
+            };
+            exchange->onReused = [&](qint64 bytes) { reused = bytes; };
             exchange->onProgress = [&](qint64 done, qint64) {
-                if (interruptTransfer && done > 150 * 1024) {
+                if (interruptTransfer && done > interruptAfter) {
                     interruptTransfer = false; interrupted = true;
                     gameClient.close(); gameTransfer.quit();
                 }
@@ -512,12 +586,23 @@ int main(int argc, char **argv) {
         interruptTransfer = true; runGameTransfer();
         if (!interrupted || !installedId.isEmpty() || !newDevice.games().isEmpty())
             throw std::runtime_error("An interrupted transfer registered a game");
+        if (!binaryGame || reused != 2 * mib || headerSize <= 0 || headerSize >= mib)
+            throw std::runtime_error("LAN v2 did not separate the environment header or reuse verified files.");
+        interruptAfter = 2 * mib + 256 * 1024;
+        interruptTransfer = true; interrupted = false; offset = -1;
+        runGameTransfer();
+        if (!interrupted || offset != mib || !gameError.isEmpty())
+            throw std::runtime_error(("LAN v2 did not resume at a verified checkpoint: " + gameError).toStdString());
         // Simulate an outdated staged file + removed file left behind from an interrupted attempt;
         // retrying must self-heal by pruning stale entries and re-downloading changed files.
         const auto stageDir = newDevice.root() + "/.novelty-incoming-" +
             ensureDeviceIdentity(deck).fingerprint.left(16) + '-' + loadSaveConfig(deck, deckGame.id).profileGameId;
         if (!QFileInfo(stageDir).isDir()) throw std::runtime_error("Expected incoming LAN stage after interruption");
         {
+            QFile badPartial(stageDir + "/b-asset.bin.novelty-part");
+            if (!badPartial.open(QIODevice::ReadWrite) || badPartial.write("!") != 1)
+                throw std::runtime_error("Could not corrupt the resume fixture");
+            offset = -1;
             QFile stale(stageDir + "/obsolete-from-prior-attempt.bin");
             if (!stale.open(QIODevice::WriteOnly) || stale.write("stale") != 5)
                 throw std::runtime_error("Could not seed stale staged file");
@@ -529,6 +614,9 @@ int main(int argc, char **argv) {
         if (gameError.isEmpty() || !installedId.isEmpty() ||
             !QFileInfo::exists(newDevice.root() + "/Game/.novelty-transfer.json") || !discover(newDevice.root()).isEmpty())
             throw std::runtime_error("Failed LAN registration did not retain its retry marker and hide incomplete discovery.");
+        if (offset != 0 || sentLocalMatch || !sentMismatch ||
+            peakPending < LanConnection::blockSize || peakPending > LanConnection::highWater + 70 * 1024)
+            throw std::runtime_error("LAN v2 failed corrupt checkpoint fallback, runtime selection or queue bound.");
         registrationSql("DROP TRIGGER fail_game_update");
         runGameTransfer();
         if (!gameError.isEmpty() || installedId.isEmpty() ||
@@ -536,6 +624,14 @@ int main(int argc, char **argv) {
             newDevice.game(installedId).folder != newDevice.root() + "/Game")
             throw std::runtime_error(("LAN game install failed: " + gameError).toStdString());
         const auto reproduced = newDevice.game(installedId);
+        QFile different(reproduced.runner + "/different"), original(managed + "/different");
+        if (!different.open(QIODevice::ReadOnly) || different.readAll() != "source" ||
+            !original.open(QIODevice::ReadOnly) || original.readAll() != "target" ||
+            !QFileInfo::exists(reproduced.runner + "/share/file139") ||
+            QFileInfo::exists(reproduced.folder + '/' + environmentPartsName) ||
+            QFileInfo::exists(reproduced.folder + '/' + environmentArchiveName))
+            throw std::runtime_error("LAN v2 did not isolate the runtime or clean up its transfer files.");
+        std::puts("PASS: binary saves and games, bounded TLS backlog, verified resume, runtime reuse and batched files");
         if (reproduced.arguments != QStringList{"--asset=" + reproduced.folder + "/assets", "--literal"} ||
             defaultServerGameKey(newDevice, installedId) != defaultServerGameKey(deck, deckGame.id))
             throw std::runtime_error("LAN registration lost rebound arguments or the explicit server game link");

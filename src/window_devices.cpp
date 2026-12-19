@@ -1,3 +1,4 @@
+#include "lan_workers.h"
 #include "window_internal.h"
 #include <net/if.h>
 

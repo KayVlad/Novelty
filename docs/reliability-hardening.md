@@ -64,7 +64,7 @@ Staging disposition is deliberately conservative:
 | Server `.request-*` with matching owner marker | Remove at exclusive startup after revision recovery. |
 | Unmarked/malformed request or orphan revision | Keep for inspection; never infer ownership from a prefix alone. |
 | Folder import with valid identity journal | Existing conservative recovery checks source/stage/destination before cleanup. |
-| LAN installation with transfer marker | Keep and resume only verified completed files; incomplete installations remain unplayable. |
+| LAN installation with transfer marker | Reuse verified files and resume a partial file after its prefix digest matches the sender’s checkpoint. Incomplete installations remain unplayable. |
 | Snapshot/import partial stage without unambiguous recovery ownership | Keep for inspection. No broad crash-stage or snapshot-history pruning. |
 
 Checks for available bytes reduce avoidable failures; they reserve no disk space and do not establish future availability. Current server revisions and local snapshots can grow without bound. A bounded retention option should be a separate explicit increment which protects the current revision, journals, Undo, pending/conflicting snapshots and ancestry references. Until then, monitor free space and maintain independent backups; sync is not an independent backup.
