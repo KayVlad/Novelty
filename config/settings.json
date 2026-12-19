@@ -2,6 +2,7 @@
   "schema": 1,
   "gamesRoot": "",
   "libraryView": "grid",
+  "autoAppUpdates": true,
   "autoGeUpdates": true,
   "hookWebSocketEnabled": true,
   "hookWebSocketPort": 6677,

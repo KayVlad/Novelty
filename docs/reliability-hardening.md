@@ -93,3 +93,18 @@ Final command: `bash scripts/build.sh` on Linux using the project Deck SDK fallb
 During repeated full runs, `ui_lifecycle` timed out once at its existing 30-second limit without identifying a failing assertion. Its targeted rerun passed in 16.16 seconds; the final full run passed in 14.54 seconds. The cause of that isolated timeout is not established and is retained as an observation for GUI acceptance, rather than described as a fixed production bug. The expanded HTTP fixture initially exceeded its former two-second staging allowance; the test now allows ten seconds to reach the deliberately held commit while keeping the independent sub-400 ms HEAD/identity responsiveness assertion.
 
 The reviewed critical save-safety invariants and confirmed security defects now have fixes or already-landed implementations plus regression coverage. In my assessment the next appropriate milestone is the controlled real-device acceptance campaign, with independent backups and baseline hashes first. This is not a production durability certification.
+
+
+## Publishing a managed desktop release
+
+The application version comes from the CMake project. Use a new version for every release because LAN connections require an exact match. Build the release on the supported Linux baseline and run the test suite. Prepare the five GitHub assets in a fresh directory with Python 3.9+ and OpenSSL 3.
+
+```sh
+python3 scripts/release.py build dist/release
+```
+
+The signing command reads an Ed25519 private key from `~/.config/novelty-release/signing.pem` or the location passed with `--key`. Back up this key securely outside the checkout. The command checks that it matches the public key pinned in `scripts/update.py`. Losing the key requires a manual installation to establish a new trust anchor.
+
+Create a draft GitHub release with the exact `vX.Y.Z` tag printed by the command. Attach all five generated files, including the generated `install.sh` with its pinned checksum. The other files are `Novelty-linux-x86_64.tar.gz`, `SHA256SUMS`, `Novelty-update.json` and `Novelty-update.json.sig`. Publish it as a stable release after testing the installer. The packaging command never publishes or uploads files.
+
+The updater checks the signed manifest and archive digest before staging and again before activation. A shared lock protects active launcher and monitor processes. Activation uses a versioned directory and an atomic switch of the `current` symlink. A startup marker lets the launcher restore the prior release after an interrupted switch. Application rollback leaves library data in place, so schema migrations must remain compatible with the previous release.

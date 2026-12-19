@@ -26,7 +26,9 @@ void PeerService::run() {
     try {
         Library library(root_);
         LanListener listener(library, false);
-        listener.onConnection = [&library](LanConnection *connection) {
+        listener.onConnection = [this, &library](LanConnection *connection) {
+            ++connections_;
+            connect(connection, &QObject::destroyed, [this] { --connections_; });
             connection->onReady = [&library, connection](const QString &) {
                 auto router = new LanSaveExchange(library, *connection, connection);
                 auto games = new LanGameExchange(library, *connection, *router, connection);

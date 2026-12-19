@@ -139,6 +139,14 @@ private:
     QSet<LanConnection *> catalogueConnections_;
     QSet<QString> cataloguePeers_;
     QSet<QString> onlinePeers_;
+    QHash<QString, QString> peerVersions_;
+    QHash<QString, QString> peerVersionIssues_;
+    void checkAppUpdate(bool manual = false);
+    void showAppUpdate(const QString &version);
+    void restartForUpdate();
+    QProcess *updateCheck_ = nullptr;
+    QWidget *updateRow_ = nullptr;
+    QString updateStatus_, pendingUpdate_;
     QHash<QString, QList<PeerGame>> peerGames_;
     QHash<QString, qint64> peerLastAttempt_;
     QString lanListenIssue_;

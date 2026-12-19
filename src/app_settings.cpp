@@ -1,3 +1,4 @@
+#include "release.h"
 #include "app_settings.h"
 #include "core.h"
 #include "default_config.h"
@@ -103,7 +104,9 @@ QJsonObject localDefaults() { return {{"schema", 1}, {"externalProtonPaths", QJs
 QString appDataDirectory() {
     // Child launch supervisors inherit the same isolated data folder in tests.
     const auto test = qEnvironmentVariable("NOVELTY_TEST_APP_DATA_DIR");
-    return canonicalPath(test.isEmpty() ? QCoreApplication::applicationDirPath() + "/data" : test);
+    if (!test.isEmpty()) return canonicalPath(test);
+    const auto root = managedInstallRoot();
+    return canonicalPath(root.isEmpty() ? QCoreApplication::applicationDirPath() + "/data" : root + "/bin/data");
 }
 QString appSettingsPath() { return appDataDirectory() + "/settings.json"; }
 QJsonObject defaultAppSettings() { return QJsonDocument::fromJson(defaults::app).object(); }

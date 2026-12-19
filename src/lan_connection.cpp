@@ -1,3 +1,5 @@
+#include "release.h"
+#include <QtCore/qregularexpression.h>
 #include "lan_connection.h"
 #include "devices.h"
 #include "pairing.h"
@@ -38,10 +40,12 @@ void LanConnection::installSignals() {
     QObject::connect(&socket_, &QSslSocket::bytesWritten, this, scheduleDrain);
     QObject::connect(&socket_, &QSslSocket::encryptedBytesWritten, this, scheduleDrain);
     QObject::connect(&socket_, &QSslSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
+        if (awaitingVersion_ && !failed_) { checkVersion({}); return; }
         if (!failed_) fail("Peer connection failed: " + socket_.errorString());
     });
     QObject::connect(&socket_, &QSslSocket::disconnected, this, [this] {
-        if (!failed_) fail("Peer disconnected.");
+        if (awaitingVersion_ && !failed_) checkVersion({});
+        else if (!failed_) fail("Peer disconnected.");
     });
 }
 
@@ -77,8 +81,11 @@ void LanConnection::encrypted() {
     if (!pairing_) {
         try {
             peerFingerprint_ = authorizedPeerFingerprint(library_, socket_);
-            ready_ = true; timeout_.stop();
-            if (onReady) onReady(peerFingerprint_);
+            awaitingVersion_ = true;
+            const QJsonObject hello{{"type", "novelty-version"}, {"version", releaseVersion()}};
+            if (socket_.write(encodeControlFrame(QJsonDocument(hello).toJson(QJsonDocument::Compact))) < 0)
+                throw std::runtime_error("Cannot send Novelty version.");
+            timeout_.start(8000);
         } catch (const std::exception &e) { fail(QString::fromUtf8(e.what())); }
         return;
     }
@@ -91,7 +98,7 @@ void LanConnection::encrypted() {
             fail("This device is already paired. Reconnect normally or revoke it first."); return;
         }
         localNonce_ = newPairingNonce();
-        QJsonObject hello{{"type", "pair-hello"}, {"nonce", QString::fromLatin1(localNonce_.toHex())}};
+        QJsonObject hello{{"type", "pair-hello"}, {"version", releaseVersion()}, {"nonce", QString::fromLatin1(localNonce_.toHex())}};
         if (codePairing_) {
             // Commit before revealing either nonce. A short verification code must
             // not let an intermediary choose its nonce after seeing ours.
@@ -165,12 +172,45 @@ void LanConnection::receiveBlock(const QByteArray &frame) {
     else throw std::runtime_error("Unknown peer data stream.");
 }
 
+bool LanConnection::checkVersion(const QJsonObject &message) {
+    static const QRegularExpression version(R"(^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$)");
+    const auto value = message["version"].toString();
+    remoteVersion_ = version.match(value).hasMatch() ? value : QString();
+    if (remoteVersion_ == releaseVersion()) return true;
+    versionMismatch_ = true;
+    if (remoteVersion_.isEmpty()) {
+        fail("No version received. Check that both devices run Novelty " + releaseVersion() + ".");
+        return false;
+    }
+    const auto components = [](const QString &number) {
+        QList<int> parts;
+        for (const auto &part : number.split('.')) parts.append(part.toInt());
+        return parts;
+    };
+    const bool localOlder = components(releaseVersion()) < components(remoteVersion_);
+    fail("Novelty " + releaseVersion() + " here, " + remoteVersion_ + " there. " +
+         (localOlder ? "Update this device in Settings → Advanced." : "Update the other device."));
+    return false;
+}
+
 void LanConnection::process(const QJsonObject &message) {
     const auto type = message["type"].toString();
+    if (awaitingVersion_) {
+        if (type != "novelty-version" || message.size() != 2) { checkVersion({}); return; }
+        if (!checkVersion(message)) return;
+        if (!isTrustedPeer(library_, peerFingerprint_)) { fail("Peer access was revoked."); return; }
+        awaitingVersion_ = false;
+        ready_ = true;
+        timeout_.stop();
+        if (onReady) onReady(peerFingerprint_);
+        return;
+    }
+    if (type == "novelty-version") { fail("Unexpected Novelty version message."); return; }
     if (pairing_ && !ready_) {
         if (type == "pair-hello" && !helloReceived_ && remoteCommitment_.isEmpty()) {
+            if (!checkVersion(message)) return;
             const bool code = message["verification"] == "code-v1";
-            if (code != codePairing_ || message.size() != (code ? 4 : 2)) {
+            if (code != codePairing_ || message.size() != (code ? 5 : 3)) {
                 fail("Update Novelty on both devices to use the same pairing screen."); return;
             }
             const auto encoded = message["nonce"].toString();
@@ -280,6 +320,7 @@ void LanConnection::finishPairing() {
         rememberPeerEndpoint(library_, peerFingerprint_, socket_.peerAddress().toString(), 38373);
         ready_ = true; timeout_.stop();
         if (servicePort_) send({{"type", "service-endpoint"}, {"port", int(servicePort_)}});
+        socket_.flush();
         if (onReady) onReady(peerFingerprint_);
     } catch (const std::exception &e) { fail(QString::fromUtf8(e.what())); }
 }

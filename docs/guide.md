@@ -32,9 +32,23 @@ If a changed setup fails, choose **Retry last working setup** for one launch. **
 
 The game panel offers targeted fixes when Novelty can identify a problem. For example, a fatal Wine loader error for `quartz.dll` or `qasf.dll` can open **Compatibility** with the matching Winetricks request filled in. Review and save the request, then approve installation on Play. You can inspect the log in **Manage → Diagnostics**.
 
+## Updating Novelty
+
+Starting with v0.2.0, the desktop installer enables automatic updates. Older installations need one more run of the installer once a managed release is available. Source builds and manually extracted archives stay under your control.
+
+When you open the desktop app, Novelty checks GitHub for a stable release at most once a day. It downloads the signed update in the background and tests the new launcher in a temporary library. Choose **What’s new**, **Restart & update**, or **Later**. A pending update waits for the next ordinary startup with no other Novelty sessions running. A failed trial launch restores the previous release.
+
+Use **Settings → Advanced** to turn automatic updates off or check manually. A manual check also prepares an available update. Steam game launches and background monitors skip update checks.
+
 ## Moving between devices
 
-Update both devices to a version with LAN v2 before installing a game over the network. Existing pairings still work. Open both libraries, choose the remote game and select **Install**.
+Use the same Novelty version on both devices. A version mismatch pauses LAN transfers and sync. **Devices** shows which side needs an update. Existing pairings remain saved and reconnect automatically once the versions match.
+
+1. Open **Settings → Saves & Devices → Devices & pairing** on both machines and choose **Pair device**.
+2. On one machine, select the other pairing screen or enter its displayed IP and temporary pairing port. Select **Connect**.
+3. Enter the six-digit code and select **Pair**. On the machine displaying the code, select **Confirm pairing** only if you entered it on the intended device.
+
+Keep both libraries open, choose the remote game and select **Install**. If discovery fails after pairing, use **Reconnect** with the address and service port on the other machine’s Devices screen. Novelty verifies the device before saving the address.
 
 Novelty checks the source files first. For Windows games, it copies matching Proton and umu files from the receiving library when their checksums match. Each game keeps its own writable environment, so allow space for the full installation. Saves are checked separately after installation.
 
@@ -54,11 +68,11 @@ After reinstalling, select **Uninstalled → Relink folder…**, prepare the pre
 
 ## Data Layout
 
-For a source build, `<app>` is the `build/` directory. Novelty also keeps a hidden `.novelty` directory in each Games folder.
+For a source build, `<app>` is the `build/` directory. Desktop installs use `$XDG_DATA_HOME/novelty-launcher/bin`, usually `~/.local/share/novelty-launcher/bin`. Novelty also keeps a hidden `.novelty` directory in each Games folder.
 
 | Path | Purpose |
 | --- | --- |
-| `<app>/data/settings.json` | App preferences (selected Games folder, library view, auto GE update check) |
+| `<app>/data/settings.json` | App preferences (selected Games folder, library view, Novelty and GE update preferences) |
 | `<app>/data/libraries.json` | Library shortcuts, local names and profile IDs |
 | `<app>/data/local-settings.json` | External Proton paths registered on this machine |
 | `<Games>/.novelty/settings.json` | Library defaults (default recipe, backend, runner, `umu`, `steam`) |

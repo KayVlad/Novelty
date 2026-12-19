@@ -1,0 +1,2 @@
+#pragma once
+#define NOVELTY_VERSION "@PROJECT_VERSION@"

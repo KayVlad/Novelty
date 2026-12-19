@@ -1,3 +1,4 @@
+#include "release.h"
 #include "core.h"
 #include "runner_fixture.h"
 #include "setup.h"
@@ -120,7 +121,7 @@ static void codePairingTests(const QString &root) {
     QDir().mkpath(root + "/host"); QDir().mkpath(root + "/guest");
     Library host(root + "/host"), guest(root + "/guest");
     const auto hostId = ensureDeviceIdentity(host), guestId = ensureDeviceIdentity(guest);
-    for (int scenario = 0; scenario < 6; ++scenario) {
+    for (int scenario = 0; scenario < 7; ++scenario) {
         QEventLoop loop; QTimer timeout; timeout.setSingleShot(true);
         QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
         QString hostCode, guestCode, error;
@@ -172,7 +173,7 @@ static void codePairingTests(const QString &root) {
                     return;
                 }
                 const auto commitment = QCryptographicHash::hash(QByteArray(32, 'a'), QCryptographicHash::Sha256).toHex();
-                malformed.write(encodeControlFrame(QJsonDocument(QJsonObject{{"type", "pair-hello"},
+                malformed.write(encodeControlFrame(QJsonDocument(QJsonObject{{"type", "pair-hello"}, {"version", scenario == 6 ? QString("99.0.0") : releaseVersion()},
                     {"nonce", QString::fromLatin1(commitment)}, {"verification", "code-v1"}, {"name", scenario == 3 ? QString("Bazzite\u202e desk") : QString("Bazzite desk")}}).toJson()));
                 malformed.write(encodeControlFrame(QJsonDocument(QJsonObject{{"type", "pair-code-nonce"},
                     {"nonce", QString::fromLatin1(QByteArray(32, 'b').toHex())}}).toJson()));
@@ -189,6 +190,8 @@ static void codePairingTests(const QString &root) {
                 throw std::runtime_error("Remote approval or cancellation bypassed local human confirmation.");
         } else if (error.isEmpty() || hostReady || guestReady || !trustedPeers(host).isEmpty() || !trustedPeers(guest).isEmpty())
             throw std::runtime_error("Invalid code or nonce commitment was not rejected safely.");
+        if (scenario == 6 && (!error.contains("99.0.0") || !error.contains(releaseVersion())))
+            throw std::runtime_error("Mismatched pairing did not show both versions.");
         if (scenario == 2 && !error.contains("changed during")) throw std::runtime_error("Nonce commitment was not checked.");
     }
     std::puts("PASS: six-digit pairing, device names, wrong-code limit, two-sided approval and nonce commitment verification");
@@ -299,6 +302,46 @@ int main(int argc, char **argv) {
         std::puts("PASS: two-sided TLS pairing, matching phrase and automatic transfer endpoints");
         client.close(); listener.close();
 
+        for (const auto &otherVersion : {QString(), QString("0.1.0"), QString("99.0.0")}) {
+            QEventLoop loop;
+            LanListener service(deck, false);
+            if (!service.listen(QHostAddress::LocalHost, 0)) throw std::runtime_error("Version fixture listen failed");
+            bool ready = false, delivered = false, mismatch = false;
+            QString issue;
+            service.onConnection = [&](LanConnection *connection) {
+                connection->onReady = [&](const QString &) { ready = true; };
+                connection->onMessage = [&](const QJsonObject &) { delivered = true; };
+                connection->onError = [&, connection](const QString &reason) {
+                    mismatch = connection->versionMismatch();
+                    issue = reason;
+                    loop.quit();
+                };
+                return true;
+            };
+            QSslSocket peer;
+            configureDeviceTls(peer, ensureDeviceIdentity(desktop));
+            QObject::connect(&peer, &QSslSocket::sslErrors, &loop, [&](const QList<QSslError> &errors) {
+                acceptExpectedPeerTlsErrors(peer, errors);
+            });
+            QObject::connect(&peer, &QSslSocket::encrypted, &loop, [&] {
+                QByteArray frames;
+                if (!otherVersion.isEmpty()) frames += encodeControlFrame(QJsonDocument(QJsonObject{
+                    {"type", "novelty-version"}, {"version", otherVersion}}).toJson());
+                frames += encodeControlFrame(QJsonDocument(QJsonObject{{"type", "game-list"}}).toJson());
+                peer.write(frames);
+            });
+            QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+            peer.connectToHostEncrypted("127.0.0.1", service.serverPort(), "novelty.local");
+            loop.exec();
+            if (ready || delivered || !mismatch || !issue.contains(releaseVersion()) ||
+                (!otherVersion.isEmpty() && !issue.contains(otherVersion)) ||
+                (otherVersion == "99.0.0" && !issue.contains("Update this device")) ||
+                (otherVersion == "0.1.0" && !issue.contains("Update the other device")) ||
+                !isTrustedPeer(deck, ensureDeviceIdentity(desktop).fingerprint))
+                throw std::runtime_error("Version mismatch leaked a ready connection, application data or changed trust.");
+        }
+        std::puts("PASS: missing, older and newer versions cannot exchange data, pairing survives");
+
         {
             QEventLoop admission;
             LanListener bounded(deck, false);
@@ -337,7 +380,7 @@ int main(int argc, char **argv) {
             auto burstSocket = burstClient.findChild<QSslSocket *>();
             bool heldRead = false, coalesced = false;
             QObject::connect(burstSocket, &QSslSocket::readyRead, &burst, [&] {
-                if (heldRead || received) return;
+                if (!burstClient.ready() || heldRead || received) return;
                 heldRead = true; burstSocket->blockSignals(true);
                 QTimer::singleShot(150, &burst, [&] {
                     coalesced = burstSocket->bytesAvailable() >= 128 * 1024;
@@ -422,7 +465,7 @@ int main(int argc, char **argv) {
             throw std::runtime_error(("Save transfer failed: " + transferError).toStdString());
         std::puts("PASS: authenticated snapshot transfer, import and fresh-install restore");
         {
-            // v1 clients can still pull saves, but must never trigger the old
+            // After version negotiation the legacy save encoding still works. Never trigger the old
             // multi-gigabyte environment capture when requesting a game.
             LanConnection legacy(desktop, false);
             QEventLoop loop;
@@ -447,7 +490,7 @@ int main(int argc, char **argv) {
             legacy.close();
             if (!update || !chunks || !complete) throw std::runtime_error("Legacy peer compatibility failed.");
         }
-        std::puts("PASS: v1 peers receive an update prompt for games and can still download saves");
+        std::puts("PASS: same-version peers reject legacy game requests and support the legacy save encoding");
         QFile newer(deckGame.folder + "/saves/slot1.sav");
         if (!newer.open(QIODevice::WriteOnly | QIODevice::Truncate) || newer.write("new LAN progress") != 16)
             throw std::runtime_error("Cannot write newer LAN fixture save.");

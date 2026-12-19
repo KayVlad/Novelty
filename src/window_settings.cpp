@@ -1,3 +1,4 @@
+#include "release.h"
 #include "hook_session.h"
 #include "hygiene.h"
 #include "window_internal.h"
@@ -395,6 +396,28 @@ void Window::settings() {
     compatibilityPage->addStretch();
 
     auto advancedPage = page("Advanced");
+    QVBoxLayout *updateBody = nullptr;
+    advancedPage->addWidget(sectionCard("Novelty " + releaseVersion(), &dialog, &updateBody));
+    const bool managed = !managedInstallRoot().isEmpty();
+    auto autoUpdates = new QCheckBox("Automatically update Novelty", &dialog);
+    autoUpdates->setObjectName("autoAppUpdates");
+    autoUpdates->setToolTip("Check once a day on startup and apply signed releases on the next idle launch.");
+    autoUpdates->setVisible(managed);
+    auto checkUpdates = new QPushButton(managed ? "Check for updates" : "View releases", &dialog);
+    checkUpdates->setObjectName("appUpdateCheck");
+    checkUpdates->setEnabled(!updateCheck_);
+    auto updatesRow = new QHBoxLayout;
+    updatesRow->addWidget(autoUpdates); updatesRow->addStretch(); updatesRow->addWidget(checkUpdates);
+    updateBody->addLayout(updatesRow);
+    auto updateInfo = new QLabel(managed ? updateStatus_ : "This build is managed outside the Novelty installer.", &dialog);
+    updateInfo->setObjectName("appUpdateStatus");
+    updateInfo->setWordWrap(true);
+    updateInfo->setTextFormat(Qt::PlainText);
+    updateBody->addWidget(updateInfo);
+    connect(checkUpdates, &QPushButton::clicked, &dialog, [this, managed] {
+        if (managed) checkAppUpdate(true);
+        else QDesktopServices::openUrl(QUrl("https://github.com/KayVlad/Novelty/releases/latest"));
+    });
     QVBoxLayout *launcherCardBody = nullptr;
     advancedPage->addWidget(sectionCard("Custom launchers", &dialog, &launcherCardBody));
     auto advancedForm = form(launcherCardBody);
@@ -429,6 +452,7 @@ void Window::settings() {
     QJsonObject baseline; SaveServerConfig existingServer;
     QJsonObject initialApp;
     try { initialApp = loadAppSettings(); } catch (...) { initialApp = defaultAppSettings(); }
+    autoUpdates->setChecked(initialApp["autoAppUpdates"].toBool(true));
     hookWsEnabled->setChecked(initialApp["hookWebSocketEnabled"].toBool(true));
     hookWsPort->setText(QString::number(initialApp["hookWebSocketPort"].toInt(6677)));
     hookWsPort->setEnabled(hookWsEnabled->isChecked());
@@ -636,6 +660,17 @@ void Window::settings() {
         catch (...) {
             if (desired != before && selected->settings() == desired) selected->setSettings(before);
             throw;
+        }
+        if (managed && autoUpdates->isChecked() != initialApp["autoAppUpdates"].toBool(true)) {
+            const bool enabled = autoUpdates->isChecked();
+            setAppSetting("autoAppUpdates", enabled);
+            initialApp["autoAppUpdates"] = enabled;
+            if (enabled) checkAppUpdate();
+            else {
+                if (updateRow_) updateRow_->hide();
+                updateStatus_.clear();
+                updateInfo->clear();
+            }
         }
         if (managerPinChosen || desired["runner"] != before["runner"]) syncGeProvisioningPolicy(*selected, desired["runner"].toString());
         loadForm(desired, configured);

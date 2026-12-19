@@ -6,7 +6,7 @@ type this command on your linux terminal
 curl -fsSL https://github.com/KayVlad/Novelty/releases/latest/download/install.sh | sh
 ```
 
-The [installer](install.sh) downloads and verifies the prebuilt launcher for x86-64 Linux, adds **Novelty** to your applications menu and opens it. If any system libraries are missing, it asks before installing them. Run the same command to update.
+The [installer](install.sh) downloads and verifies the prebuilt launcher for x86-64 Linux, adds **Novelty** to your applications menu and opens it. If any system libraries are missing, it asks before installing them. Run the same command to update an older install. Starting with v0.2.0, [automatic updates](docs/guide.md#updating-novelty) are enabled by default for desktop installs.
 
 [Download the Linux archive](https://github.com/KayVlad/Novelty/releases/latest/download/Novelty-linux-x86_64.tar.gz) · [Compile it yourself](#compile-it-yourself)
 

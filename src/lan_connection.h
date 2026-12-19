@@ -34,6 +34,8 @@ public:
     qint64 pendingBytes() const { return socket_.bytesToWrite() + socket_.encryptedBytesToWrite(); }
     void close();
     bool ready() const { return ready_ && !failed_; }
+    bool versionMismatch() const { return versionMismatch_; }
+    QString peerVersion() const { return remoteVersion_; }
     QString peerFingerprint() const { return peerFingerprint_; }
     void setServicePort(quint16 port) { servicePort_ = port; }
     void usePairingCode(const QString &deviceName) { codePairing_ = true; deviceName_ = deviceName.left(80).trimmed(); }
@@ -51,6 +53,9 @@ public:
 private:
     void installSignals();
     void encrypted();
+    bool checkVersion(const QJsonObject &);
+    QString remoteVersion_;
+    bool versionMismatch_ = false, awaitingVersion_ = false;
     void read();
     void receiveBlock(const QByteArray &);
     bool drainQueued_ = false, reading_ = false;

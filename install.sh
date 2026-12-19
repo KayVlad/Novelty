@@ -49,17 +49,26 @@ main() {
         check_runtime
     fi
 
-    mkdir -p "$app/bin" "$app/share"
-    cp -R "$tmp/Novelty/share/novelty" "$app/share/"
-    mv -f "$tmp/Novelty/bin/novelty-text-companion.exe" "$app/bin/"
-    mv -f "$tmp/Novelty/bin/novelty" "$app/bin/"
+    if [ -f "$tmp/Novelty/share/novelty/update.py" ]; then
+        command -v openssl >/dev/null || { echo "Install the OpenSSL 3 command-line tools first." >&2; exit 1; }
+        python3 -I "$tmp/Novelty/share/novelty/update.py" install "$app" "v$version"
+        icon="$app/current/share/novelty/novelty.png"
+    else
+        # The original 0.1.0 package predates managed releases.
+        [ ! -e "$app/.novelty-managed" ] || { echo "Use a current installer to update Novelty." >&2; exit 1; }
+        mkdir -p "$app/bin" "$app/share"
+        cp -R "$tmp/Novelty/share/novelty" "$app/share/"
+        mv -f "$tmp/Novelty/bin/novelty-text-companion.exe" "$app/bin/"
+        mv -f "$tmp/Novelty/bin/novelty" "$app/bin/"
+        icon="$app/share/novelty/novelty.png"
+    fi
     exec_path=$(printf '%s' "$app/bin/novelty" | sed 's/[%]/%%/g; s/["$`\\]/\\\\&/g')
     cat > "$tmp/Novelty.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Novelty
 Exec="$exec_path"
-Icon=$app/share/novelty/novelty.png
+Icon=$icon
 StartupWMClass=Novelty
 Terminal=false
 Categories=Game;

@@ -1,3 +1,4 @@
+#include "release.h"
 #include "lan_workers.h"
 #include "hook_inspector.h"
 #include "hook_session.h"
@@ -651,6 +652,8 @@ Window::Window(const QString &root, const QString &launcherExecutable, QUrl meta
     info->addStretch();
     scroll->setWidget(content); p->addWidget(scroll, 1); p->addWidget(detailActionBar_); body->addWidget(panel);
     workspaceLayout->addLayout(body, 1);
+    if (!managedInstallRoot().isEmpty())
+        QTimer::singleShot(0, this, [this] { checkAppUpdate(); });
     downloads_ = new QVBoxLayout; downloads_->setSpacing(6); workspaceLayout->addLayout(downloads_);
     rootLayout->addWidget(workspace, 1);
 
@@ -1047,6 +1050,11 @@ Window::~Window() {
     }
     delete runtimeJob_;
     delete umuJob_;
+    if (updateCheck_) {
+        updateCheck_->disconnect(this);
+        updateCheck_->kill();
+        updateCheck_->waitForFinished(1000);
+    }
     delete download_;
     playtimeTimer_.stop();
     syncTimer_.stop();
@@ -1147,7 +1155,7 @@ void Window::openRoot(const QString &root, bool allowCreation, const QString &in
     peerDiscovery_.reset();
     for (auto connection : catalogueConnections_) { connection->close(); delete connection; }
     catalogueConnections_.clear(); cataloguePeers_.clear(); peerGames_.clear(); peerLastAttempt_.clear();
-    onlinePeers_.clear(); serverNextRetry_.clear(); serverRetryFailures_.clear();
+    onlinePeers_.clear(); peerVersions_.clear(); peerVersionIssues_.clear(); serverNextRetry_.clear(); serverRetryFailures_.clear();
     saveListener_.reset();
     library_ = std::move(next); rootPath_ = library_->root(); copyTracker_.clear(); scanDelay_.stop();
     libraryPicker_->rememberRoot(rootPath_, library_->profileId());
@@ -1812,7 +1820,8 @@ void Window::addToSteam(const QString &gameId, QWidget *parent) {
         const auto configDir = userdata + '/' + account + "/config";
         const auto shortcutPath = configDir + "/shortcuts.vdf";
         const auto packagedLauncher = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../Novelty");
-        const auto launcher = QFileInfo(packagedLauncher).isFile() && QFileInfo(packagedLauncher).isExecutable()
+        const auto managed = managedInstallRoot();
+        const auto launcher = !managed.isEmpty() ? managed + "/bin/novelty" : QFileInfo(packagedLauncher).isFile() && QFileInfo(packagedLauncher).isExecutable()
             ? canonicalPath(packagedLauncher) : QCoreApplication::applicationFilePath();
         auto result = addSteamShortcut(*library_, game, shortcutPath, launcher);
         const auto cover = cachedCover(metadataCoverPath(library_->dataRoot(), game.id));

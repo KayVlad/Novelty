@@ -90,6 +90,8 @@ void Window::refreshPeerGames() {
             onlinePeers_.remove(fingerprint); changed = true;
         }
         if (changed) refresh();
+        peerVersions_.removeIf([&](auto it) { return !trusted.contains(it.key()); });
+        peerVersionIssues_.removeIf([&](auto it) { return !trusted.contains(it.key()); });
         for (const auto &peer : peers) queryPeerGames(peer);
         if (peerDiscovery_) peerDiscovery_->announce();
     } catch (const std::exception &e) { message("Could not check paired devices: " + QString::fromUtf8(e.what())); }
@@ -111,7 +113,14 @@ void Window::queryPeerGames(const TrustedPeer &peer) {
         if (!error.isEmpty()) {
             bool changed = onlinePeers_.remove(peer.fingerprint);
             for (auto &game : peerGames_[peer.fingerprint]) if (game.online) { game.online = false; changed = true; }
-            if (changed) {
+            if (connection->versionMismatch() && connection->peerFingerprint() == peer.fingerprint) {
+                const bool newIssue = peerVersionIssues_.value(peer.fingerprint) != error;
+                peerVersions_[peer.fingerprint] = connection->peerVersion();
+                peerVersionIssues_[peer.fingerprint] = error;
+                peerLastAttempt_[peer.fingerprint] = QDateTime::currentMSecsSinceEpoch() + 25000;
+                if (changed) refresh();
+                if (newIssue && pendingLaunch_.isEmpty()) message(peer.name + " · " + error);
+            } else if (changed) {
                 refresh();
                 if (pendingLaunch_.isEmpty()) message(peer.name + " is unavailable: " + error + " Retrying automatically.");
             }
@@ -131,6 +140,8 @@ void Window::queryPeerGames(const TrustedPeer &peer) {
     connection->onReady = [this, connection, peer, finish](const QString &fingerprint) {
         if (fingerprint != peer.fingerprint) { finish("Device identity did not match."); return; }
         try {
+            peerVersions_[fingerprint] = connection->peerVersion();
+            if (peerVersionIssues_.remove(fingerprint)) message("Reconnected to " + peer.name + ".");
             rememberPeerEndpoint(*library_, fingerprint, peer.address, peer.port);
             auto router = new LanSaveExchange(*library_, *connection, connection);
             auto exchange = new LanGameExchange(*library_, *connection, *router, connection);

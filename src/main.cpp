@@ -1,3 +1,5 @@
+#include "release.h"
+#include <unistd.h>
 #include "core.h"
 #include "window.h"
 #include "presentation.h"
@@ -74,7 +76,7 @@ int main(int argc, char **argv) {
     std::unique_ptr<QCoreApplication> app;
     if (headless) app = std::make_unique<QCoreApplication>(argc, argv);
     else app = std::make_unique<QApplication>(argc, argv);
-    QCoreApplication::setOrganizationName("Novelty"); QCoreApplication::setApplicationName("Novelty"); QCoreApplication::setApplicationVersion("0.1.0");
+    QCoreApplication::setOrganizationName("Novelty"); QCoreApplication::setApplicationName("Novelty"); QCoreApplication::setApplicationVersion(novelty::releaseVersion());
     QCommandLineParser parser; parser.setApplicationDescription("A focused visual novel launcher for Linux and Steam Deck.");
     parser.addHelpOption(); parser.addVersionOption();
     parser.addOption({"root", "Main Games folder", "path"});
@@ -100,6 +102,7 @@ int main(int argc, char **argv) {
     parser.addOption({"startup-report", "Report time until the first UI event (development)"});
     parser.process(*app);
     try {
+        novelty::holdReleaseLock();
         if (headless) {
             if (parser.isSet("monitor")) {
                 if (parser.optionNames().size() != 1 || !parser.positionalArguments().isEmpty())
@@ -166,7 +169,16 @@ int main(int argc, char **argv) {
         QApplication::setWindowIcon(novelty::uiIcon("book"));
         // The command-line folder seeds first launch; Settings owns subsequent GUI launches.
         const auto savedRoot = novelty::loadAppSettings()["gamesRoot"].toString();
-        novelty::Window window(savedRoot.isEmpty() ? parser.value("root") : QString()); window.show();
+        auto owner = std::make_unique<novelty::Window>(savedRoot.isEmpty() ? parser.value("root") : QString());
+        auto &window = *owner;
+        window.show();
+        const auto installRoot = novelty::managedInstallRoot();
+        if (!installRoot.isEmpty() && qEnvironmentVariableIsSet("NOVELTY_UPDATE_TRIAL")) {
+            QTimer::singleShot(0, &window, [installRoot] {
+                QFile::remove(installRoot + "/.updates/trial");
+                qunsetenv("NOVELTY_UPDATE_TRIAL");
+            });
+        }
         if (parser.isSet("startup-report")) QTimer::singleShot(0, &window, [&] {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
             std::fprintf(stderr, "Novelty ready: %lld ms\n", static_cast<long long>(ms)); std::fflush(stderr);
@@ -177,6 +189,14 @@ int main(int argc, char **argv) {
             QImage image(surface->size(), QImage::Format_ARGB32_Premultiplied); image.fill(Qt::transparent); surface->render(&image);
             app->exit(image.save(parser.value("screenshot")) ? 0 : 1);
         });
-        return app->exec();
+        const int result = app->exec();
+        const bool restart = window.property("restartForUpdate").toBool();
+        owner.reset();
+        if (restart && !installRoot.isEmpty()) {
+            const auto launcher = QFile::encodeName(installRoot + "/bin/novelty");
+            ::execl(launcher.constData(), launcher.constData(), static_cast<char *>(nullptr));
+            throw std::runtime_error("Cannot restart Novelty. Open it again from the applications menu.");
+        }
+        return result;
     } catch (const std::exception &e) { std::fprintf(stderr, "Novelty: %s\n", e.what()); return 1; }
 }

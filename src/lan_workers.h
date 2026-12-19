@@ -11,10 +11,12 @@ public:
     PeerService(const QString &root, QObject *parent);
     ~PeerService() override;
     quint16 serverPort() const { return port_; }
+    bool busy() const { return connections_.load() != 0; }
     QString error;
 private:
     void run() override;
     QString root_;
+    std::atomic<int> connections_{0};
     std::promise<quint16> listening_;
     quint16 port_ = 0;
 };
