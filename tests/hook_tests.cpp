@@ -194,12 +194,14 @@ void inspectorTest(const QString &root) {
           "ready event is displayed");
     send({{"event","target"},{"pid",42}});
     send({{"event","thread"},{"name","DialogueA"},{"hookcode","fixture-a"},{"key","42:a"},{"pid",42}});
+    // Lamune's encoding detector emits these lines between ordinary JSON events.
+    socket.write("0.333333 SHIFT_JIS 932\r\n0.750000 BIG5 950\r\n");
     send({{"event","thread"},{"name","DialogueB"},{"key","42:b"},{"pid",42}});
     send({{"event","info"},{"text","Diagnostic output"}});
     for(int i=0;i<220;++i) send({{"event","text"},{"text",QString("日本語 %1").arg(i)},{"key","42:b"},{"pid",42}});
     for (const auto *line : {"「ここにいるよ。」", "「そこにいるの？」", "「ここに来て！」", "別の台詞"})
         send({{"event","text"},{"text",line},{"key","42:a"},{"pid",42}});
-    check(waitFor([&]{return streams->count()==2;}),"separate streams");
+    check(waitFor([&]{return streams->count()==2;}),"encoding diagnostics do not interrupt stream discovery");
     check(latest->toPlainText().isEmpty(),"manual selection");
     check(waitFor([&]{return streams->item(1)->text().contains("日本語 219");}), "live stream preview");
     check(waitFor([&]{return streams->item(0)->text().contains("Recommended");}) &&
@@ -273,7 +275,14 @@ void inspectorTest(const QString &root) {
     QApplication::processEvents();
     wsData.append(wsClient.readAll());
     check(wsData.count(QByteArray("最後の台詞")) == 1, "removed stream cannot flush twice");
-    int pid=42;
+    int pid=0;
+    check(!decodeTextEvent("0.333333 SHIFT_JIS 932\r\n",pid), "encoding guess cannot precede target identification");
+    pid=42;
+    auto guess=decodeTextEvent("1.000000 UTF-8 65001\n",pid);
+    check(guess && guess->kind==TextEventKind::Ignore && pid==42, "encoding guess ignored without changing target");
+    check(!decodeTextEvent("0.333333 SHIFT_JIS 932 extra\r\n",pid) &&
+          !decodeTextEvent("not a diagnostic\n",pid) &&
+          !decodeTextEvent("{\"event\":\"text\",\n",pid), "invalid helper events still rejected");
     check(!decodeTextEvent("{\"event\":\"text\",\"pid\":41,\"key\":\"41:a\",\"text\":\"x\"}",pid),"wrong PID rejected");
     check(!decodeTextEvent(QByteArray(33000,'a'),pid) && !decodeTextEvent(QByteArray(1,char(255)),pid),"frame and Unicode validation");
     view.finish();

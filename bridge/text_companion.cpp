@@ -166,9 +166,15 @@ void attach(SOCKET s, const Target &game, const std::wstring &dir, Handle &job) 
         throw std::runtime_error("Wine could not create a cleanup job for the text helper.");
     auto exe = dir + L"\\kimochi-hookd-x64.exe";
     auto command = L"\"" + exe + L"\" luna --dir \"" + env(L"NOVELTY_TEXT_ENGINE") + L"\"";
+    // Only stdout carries events. Keep diagnostic writes out of the JSON pipe.
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    Handle diagnostics(CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (diagnostics.get() == INVALID_HANDLE_VALUE)
+        throw std::runtime_error("Cannot redirect text helper diagnostics.");
     STARTUPINFOW startup{}; startup.cb = sizeof(startup); startup.dwFlags = STARTF_USESTDHANDLES;
     startup.hStdInput = input.read.get(); startup.hStdOutput = output.write.get();
-    startup.hStdError = output.write.get();
+    startup.hStdError = diagnostics.get();
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
                         nullptr, dir.c_str(), &startup, &pi))

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Novelty VERSION 0.2.0 LANGUAGES CXX)
+project(Novelty VERSION 0.2.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(NOVELTY_LOCAL_QT "Use the matching Deck runtime and project-local development headers" OFF)

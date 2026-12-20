@@ -2,8 +2,8 @@
 # Install the release for the current desktop user. Never replace bin/data.
 set -eu
 
-version=0.2.0
-sha256=96b353c2a76b633fd4712290a43aed69b10afd0fbadda3331e4ca3d464b4826f
+version=0.2.1
+sha256=eb1676b0b41c0facc24f8cc185995f5bcb7fa33535534d1f91d3569d233eb822
 url="https://github.com/KayVlad/Novelty/releases/download/v$version/Novelty-linux-x86_64.tar.gz"
 
 check_runtime() {
