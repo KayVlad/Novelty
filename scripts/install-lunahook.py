@@ -121,15 +121,16 @@ def extract_provider(archive, stage, files):
 
 
 class ToolStore:
-    def __init__(self, app_data, catalog, download=fetch):
-        self.root = Path(app_data).absolute() / 'tools/lunahook'
+    def __init__(self, app_data, catalog, download=fetch, *, direct=False):
+        self.root = Path(app_data).absolute() / 'tools' / ('lunahost' if direct else 'lunahook')
         self.versions = self.root / 'versions'
         self.pointer = self.root / 'active.json'
         self.session_lock = self.root.parent / '.lunahook-session.lock'
         self.writer_lock = self.root.parent / '.lunahook-install.lock'
         self.download = download
         self.releases = catalog['releases']
-        self.target = catalog['recommended']
+        # The direct adapter matches the callback ABI of this exact release.
+        self.target = '12.1.4.1' if direct else catalog['recommended']
         if catalog['schema'] != 1 or self.target not in self.releases:
             raise ValueError('Invalid bundled LunaHook catalog')
         for version, release in self.releases.items():
@@ -340,7 +341,8 @@ def main():
     parser.add_argument('action', choices=ACTIONS)
     args = parser.parse_args()
     try:
-        store = ToolStore(args.app_data, read_json(BUNDLE / 'catalog.json'))
+        store = ToolStore(args.app_data, read_json(BUNDLE / 'catalog.json'),
+                          direct=os.environ.get('NOVELTY_LUNAHOST') == 'direct')
         print(json.dumps(store.run(args.action)))
     except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, tarfile.TarError, EOFError) as error:
         sys.exit(f'LunaHook: {error}')

@@ -11,6 +11,23 @@ Right-click a supported Windows game and choose **Play with hook**, or select it
 
 Close or hide the selector to keep reading in another app. Use **Ctrl+Shift+P** in Novelty or **Show active LunaHook** to bring it back. **Stop hook** ends capture for this launch and leaves the game running. Quitting the game releases the reader port.
 
+## Read in the browser
+
+Choose **Open texthooker** once and leave the tab beside the game. The tab shows the game title and a **Live** indicator when the local connection is ready. Select a stream in Novelty and advance the game. If the current line appeared before you selected the stream, click **Send latest**.
+
+- Use **Aa** to adjust text size, line spacing, typeface, column width and theme. The browser remembers the style on this address.
+- Scroll up to read back. Select text or hold Shift over a word for a dictionary lookup. **Jump to latest** or **End** resumes following the dialogue.
+- **Pause** or **Space** in the reader holds up to 500 incoming lines. Resume to see them. Pausing in the inspector itself stops output to all readers.
+- Hover a line to copy or remove it. **Aa → Clear page** asks for confirmation. Clearing or removing lines affects this tab only.
+
+The page displays up to 500 lines. During a session the server keeps up to 200 recent lines or 512 KiB in memory, whichever comes first. This lets a newly opened or reconnecting tab catch up. The tab stores only display preferences and line identifiers in browser storage. Starting a new session resets the page. Other WebSocket readers still receive new plain-text lines only.
+
+## Try the experimental direct backend
+
+On this branch, start a source build with `NOVELTY_LUNAHOST=direct ./run.sh` and use **Play with hook** as usual. Novelty verifies a separate copy of the pinned LunaTranslator tools on first use. Both modes use the same stream picker, presets, processing and reader.
+
+The direct companion receives text and stream events through LunaHost callbacks. It uses the LunaTranslator 12.1.4.1 interfaces. Close the game and start Novelty normally to return to the default Kimochi helper. Tool installation and removal apply to whichever backend you started.
+
 ## Combine a speaker and dialogue
 
 Select the speaker stream first, enable **Combine**, then check the dialogue row. Numbers show the order in which the streams will be sent. Uncheck and recheck a row to put it last. Choose a line break, a space or no separator. While Combine is enabled, clicking the text of a row previews it without changing the checked outputs.
@@ -36,3 +53,15 @@ Delay, encoding and filter changes last for this session unless you save a prese
 ## If no text appears
 
 Check that the selected executable is the game itself. A separate launcher that starts a different executable may prevent detection. Native Linux games, Steam shortcuts and unsupported titles may have no hook option. Use a compatible Proton build and the packaged Windows text companion. Try ordinary Play to check that the game itself launches. Finish active hook sessions before changing the LunaHook installation.
+
+## Test the reader from a checkout
+
+The regular CTest suite runs the inspector with both backends and checks the WebSocket protocol. To exercise the page itself, build the test driver and run the optional Chromium check with Node.js, `playwright-core` and Chromium available. Set `CHROMIUM` to an existing Chromium executable if Playwright's browser isn't installed.
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build --target novelty_reader_driver
+node tests/reader_browser.cjs ./build/novelty_reader_driver
+```
+
+The driver binds an ephemeral loopback port and uses sample lines. It doesn't need a game or an active LunaHook session.

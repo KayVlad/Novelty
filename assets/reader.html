@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en" data-theme="ink">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Novelty Texthooker</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg:#10151d; --panel:#171e29; --fg:#edf1f8; --muted:#9baac0; --edge:#2b3544;
+  --soft:#202c3b; --accent:#91e0c3; --on-accent:#102d27; --danger:#ffa9a2;
+  --size:26px; --leading:1.75; --measure:32em;
+  --sans:"Noto Sans CJK JP","Yu Gothic",system-ui,sans-serif;
+  --serif:"Noto Serif CJK JP","Yu Mincho",serif;
+  font:14px/1.5 system-ui,sans-serif;
+}
+:root[data-theme=paper] {
+  color-scheme:light;
+  --bg:#faf7ef; --panel:#fffdf8; --fg:#272824; --muted:#68695e; --edge:#dfdccf;
+  --soft:#edeae0; --accent:#176854; --on-accent:white; --danger:#a42e31;
+}
+:root[data-theme=black] {
+  --bg:#000; --panel:#101010; --fg:#fafafa; --muted:#aaa; --edge:#303030; --soft:#222;
+}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body {margin:0; background:var(--bg); color:var(--fg); height:100vh; height:100dvh; display:flex; flex-direction:column}
+header,footer {display:flex; align-items:center; gap:6px; padding:10px clamp(10px,2.4vw,36px); user-select:none}
+header {border-bottom:1px solid var(--edge)}
+footer {border-top:1px solid var(--edge); color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums}
+svg {width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; flex:none}
+.brand {color:var(--accent); width:25px; height:25px; margin-right:6px}
+#title {font-size:15px; font-weight:600; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; margin-right:auto}
+#status {display:flex; align-items:center; gap:7px; color:var(--muted); font-size:13px; margin:0 10px 0 6px}
+#status:before {content:""; width:7px; height:7px; background:currentColor; border-radius:50%}
+#status[data-live=true] {color:var(--accent)}
+button,select {font:inherit; font-size:13px; font-weight:550; color:var(--fg); background:transparent; border:1px solid transparent; border-radius:8px; padding:6px 10px; min-height:36px; display:inline-flex; gap:7px; align-items:center; justify-content:center; cursor:pointer}
+button:disabled {opacity:.45;cursor:default}
+button:not(:disabled):hover,button[aria-pressed=true],button[aria-expanded=true] {background:var(--soft)}
+button:focus-visible,select:focus-visible,main:focus-visible,input:focus-visible {outline:2px solid var(--accent); outline-offset:-2px}
+button[aria-pressed=true] {color:var(--accent)}
+select, .border {background:var(--panel); border-color:var(--edge)}
+input {accent-color:var(--accent)}
+#appearance {font:600 19px Georgia,serif}
+#prefs {position:fixed; z-index:3; top:58px; right:clamp(8px,2.4vw,36px); width:min(312px,calc(100vw - 16px)); background:var(--panel); border:1px solid var(--edge); padding:16px 18px; border-radius:14px; box-shadow:0 14px 42px #0003; max-height:calc(100% - 70px); overflow:auto}
+#prefs label,#prefs .row {display:flex; justify-content:space-between;align-items:center; gap:6px; margin:10px 0}
+#prefs .row {margin:0}
+#prefs input {width:100%;margin:0}
+#prefs select {max-width:60%; background:var(--soft)}
+#prefs output {color:var(--accent); font-variant-numeric:tabular-nums}
+#clear {color:var(--danger)}
+main {flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; scrollbar-color:var(--edge) transparent; position:relative}
+#log {font-family:var(--face,var(--sans)); font-size:var(--size); line-height:var(--leading); max-width:calc(var(--measure) + 108px); margin:auto; padding:clamp(12px,4vh,44px) 18px 0}
+#log:not(:empty) {padding-bottom:clamp(30px,16vh,200px)}
+article {padding: .61em 80px .61em 18px; position:relative; border-bottom:1px solid var(--edge)}
+article:last-child {border-bottom:none}
+article:last-child:before {content:"";position:absolute; left:0; top:.85em; bottom:.85em; width:3px; border-radius:3px; background:var(--accent)}
+.text {white-space:pre-wrap; overflow-wrap:anywhere; line-break:strict; margin:0; cursor:text}
+::selection {background:#387369;color:white}
+.actions {position:absolute; top:50%; transform:translateY(-50%); right:0; display:flex; user-select:none; font-family:system-ui,sans-serif}
+.actions button {width:36px; padding:0; color:var(--muted)}
+.actions button:hover {color:var(--fg)}
+@media (hover:hover) {
+  article:not(:hover):not(:focus-within) .actions {opacity:0}
+}
+#empty {max-width:420px; padding:0 20px; margin:clamp(32px,20vh,260px) auto 0; text-align:center; color:var(--muted); text-wrap:balance}
+#empty svg {color:var(--accent); width:36px; height:36px; stroke-width:1.35}
+h1 {color:var(--fg); font-size:19px; margin:10px 0 6px}
+p {margin:0 0 14px}
+#stats {margin-right:auto;white-space:nowrap}
+#notice {position:fixed; z-index:2; left:50%; transform:translateX(-50%); padding:9px 16px; border-radius:24px; box-shadow:0 4px 20px #0003; font-weight:600; white-space:nowrap}
+#jump,#jump:hover {color:var(--on-accent);background:var(--accent);margin-right:auto}
+#jump:not([hidden]) + #stats {display:none}
+#notice {bottom:auto; top:66px; color:var(--fg);background:var(--panel);border:1px solid var(--edge); font-size:13px; max-width:95vw; white-space:normal; text-align:center}
+@media (max-width:650px) {
+  .wide,.brand {display:none}
+  header,footer {gap:2px;padding:6px 8px}
+  button {padding:6px 8px; min-width:36px}
+  #status {margin-right:5px}
+  #log {padding-inline:7px}
+  article {padding-left:12px;padding-right:42px}
+  .actions {flex-direction:column}
+  .actions button {min-height:31px}
+  #prefs {top:50px}
+  #jump {font-size:12px;padding-inline:6px}
+  #status {white-space:nowrap; font-size:12px}
+  #title {min-width:0}
+  footer button {flex-shrink:0}
+  #stats {overflow:hidden; text-overflow:ellipsis}
+  #stats {font-size:12px}
+}
+@media (max-height:340px) {
+  header,footer {padding-block:2px}
+  #empty {margin-top:8px}
+  #empty svg {display:none}
+  #log:not(:empty) {padding-block:4px 12px}
+
+}
+</style>
+</head>
+<body>
+<svg style="display:none" aria-hidden="true">
+  <symbol id="book" viewBox="0 0 24 24"><path d="M12 6C9 4 6 3.5 2 4v15c4-.5 7 0 10 2 3-2 6-2.5 10-2V4c-4-.5-7 0-10 2v15M16 8l3-1M16 12l3-1"/></symbol>
+  <symbol id="copyIcon" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4c0-1-.8-1-2-1H5a2 2 0 0 0-2 2v8c0 1 1 2 2 2"/></symbol>
+  <symbol id="removeIcon" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18L18 6"/></symbol>
+</svg>
+<header>
+  <svg class="brand" aria-hidden="true"><use href="#book"/></svg>
+  <span id="title">Novelty Texthooker</span>
+  <span id="status" role="status">Connecting…</span>
+  <button id="pause" aria-pressed="false" title="Pause or resume the reader (Space)">
+    <svg viewBox="0 0 24 24"><path id="pauseIcon" d="M8 5v14M16 5v14" stroke-width="3"/></svg><span>Pause</span>
+  </button>
+  <button id="appearance" aria-expanded="false" aria-label="Reading settings" title="Reading settings" aria-controls="prefs">Aa</button>
+</header>
+<section hidden id="prefs" aria-label="Reading settings">
+  <div class="row"><strong>Reading settings</strong><button id="close" aria-label="Close settings"><svg><use href="#removeIcon"/></svg></button></div>
+  <label for="size">Text size <output id="sizeOut"></output></label>
+  <input id="size" type="range" min="14" max="60" step="1">
+  <label for="leading">Line spacing <output id="leadingOut"></output></label>
+  <input id="leading" type="range" min="1.2" max="2.4" step="0.05">
+  <label>Typeface <select id="face"><option value="sans">Sans serif</option><option value="serif">Serif</option></select></label>
+  <label>Line width <select id="measure"><option value="23">Narrow</option><option value="32">Standard</option><option value="44">Wide</option></select></label>
+  <label>Theme <select id="theme"><option value="ink">Ink</option><option value="paper">Paper</option><option value="black">Black</option></select></label>
+  <div class="row"><button id="reset">Reset style</button><button id="clear" disabled>Clear page</button></div>
+</section>
+<main id="reader" tabindex="0" aria-label="Dialogue">
+  <section id="empty">
+    <svg aria-hidden="true"><use href="#book"/></svg>
+    <h1>Waiting for dialogue</h1>
+    <p id="hint">Select a text stream in Novelty’s LunaHook window, then advance the game. Use <strong>Send latest</strong> to bring in the current line.</p>
+  </section>
+  <div id="log" lang="ja"></div>
+</main>
+<footer>
+  <button id="jump" hidden></button>
+  <span id="stats"></span>
+  <button id="copy" disabled title="Copy latest line" aria-label="Copy latest line"><svg><use href="#copyIcon"/></svg><span class="wide">Copy latest</span></button>
+  <button id="follow" aria-pressed="true" title="Follow new dialogue (End)">
+    <svg viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M5 21h14"/></svg>Follow
+  </button>
+</footer>
+<div id="notice" role="status" hidden></div>
+<template id="row">
+  <article>
+    <p class="text" dir="auto"></p>
+    <div class="actions">
+      <button title="Copy line" aria-label="Copy line"><svg><use href="#copyIcon"/></svg></button>
+      <button title="Remove line" aria-label="Remove line"><svg><use href="#removeIcon"/></svg></button>
+    </div>
+  </article>
+</template>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const reader = $('reader'), log = $('log'), root = document.documentElement;
+const defaults = {size:26, leading:1.75, theme:'ink', face:'sans', measure:'32'};
+let following = true, paused = false, unread = 0, chars = 0, last = 0, session = '';
+let pending = [], dropped = 0, noticeTimer, scrollFrame, dragging = false, lookup = false;
+function notice(message) {
+  $('notice').textContent = message;
+  $('notice').hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => $('notice').hidden = true, 2500);
+}
+function bottom() { return reader.scrollHeight - reader.scrollTop - reader.clientHeight < 4; }
+function follow(on) {
+  following = on;
+  $('follow').setAttribute('aria-pressed', String(on));
+  if (on) {
+    unread = 0;
+    reader.scrollTop = reader.scrollHeight;
+  }
+  $('jump').hidden = on || paused || !log.childElementCount;
+  $('jump').textContent = unread ? unread + ' new · Jump to latest ↓' : 'Jump to latest ↓';
+}
+function move() {
+  if (!scrollFrame) scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0;
+    if (following && !paused && !selecting()) follow(true);
+  });
+}
+function applyStyle() {
+  const values = {};
+  for (const id of Object.keys(defaults)) values[id] = $(id).value;
+  root.dataset.theme = values.theme;
+  root.style.setProperty('--size', values.size + 'px');
+  root.style.setProperty('--leading', values.leading);
+  root.style.setProperty('--face', 'var(--' + values.face + ')');
+  root.style.setProperty('--measure', values.measure + 'em');
+  $('sizeOut').textContent = values.size + ' px';
+  $('leadingOut').textContent = values.leading;
+  try { localStorage.setItem('novelty.reader',JSON.stringify(values)); } catch {}
+  move();
+}
+function loadStyle(prefs) {
+  for (const [id,value] of Object.entries(defaults)) {
+    $(id).value = prefs?.[id] ?? value;
+    if (!$(id).value) $(id).value = value;
+    $(id).oninput = applyStyle;
+  }
+  applyStyle();
+}
+try { loadStyle(JSON.parse(localStorage.getItem('novelty.reader'))); } catch { loadStyle(defaults); }
+$('reset').onclick = () => loadStyle(defaults);
+function settings(open) {
+  $('prefs').hidden = !open;
+  $('appearance').setAttribute('aria-expanded', String(open));
+  if (open) { $('notice').hidden = true; $('size').focus(); }
+  else $('clear').textContent = 'Clear page';
+}
+$('appearance').onclick = () => settings($('prefs').hidden);
+$('close').onclick = () => { settings(false); $('appearance').focus(); };
+document.addEventListener('pointerdown', e => {
+  if (!e.target.closest('#prefs,#appearance')) settings(false);
+});
+async function copyLine(row) {
+  if (!row) return;
+  try {
+    await navigator.clipboard.writeText(row.firstElementChild.textContent);
+    notice('Copied');
+  } catch { notice('Copy unavailable. Select the text and copy it manually.'); }
+}
+$('copy').onclick = () => copyLine(log.lastElementChild);
+function stats() {
+  const count = log.childElementCount;
+  $('empty').hidden = count > 0;
+  $('stats').textContent = count + (count === 1 ? ' line · ' : ' lines · ') + chars.toLocaleString() + ' chars';
+  if (!count) $('jump').hidden = true;
+  $('copy').disabled = count === 0;
+  $('clear').disabled = !count && !pending.length;
+  $('pause').lastElementChild.textContent = paused ? 'Resume' + (pending.length ? ' (' + pending.length + ')' : '') : 'Pause';
+}
+function remove(row) {
+  chars -= Number(row.dataset.chars);
+  row.remove();
+}
+function append({id,text}) {
+  const row = $('row').content.firstElementChild.cloneNode(true);
+  row.firstElementChild.textContent = text;
+  row.dataset.chars = Array.from(text.replace(/\s/gu,'')).length;
+  chars += Number(row.dataset.chars);
+  row.querySelector('[aria-label="Copy line"]').onclick = () => copyLine(row);
+  row.querySelector('[aria-label="Remove line"]').onclick = () => {
+    if (id > last - 200) removed.add(id);
+    saveHidden();
+    remove(row);
+    stats();
+  };
+  log.append(row);
+  while (log.childElementCount > 500) remove(log.firstElementChild);
+}
+function selecting() {
+  const selection = getSelection();
+  return dragging || lookup || (!selection.isCollapsed && log.contains(selection.anchorNode));
+}
+function receive(record) {
+  if (paused || selecting()) {
+    if (pending.length === 500) { pending.shift(); dropped++; }
+    pending.push(record);
+  } else append(record);
+  stats();
+  if (paused) return;
+  if (!following || selecting()) unread++;
+  if (following && !selecting()) move();
+  else follow(false);
+}
+function drain() {
+  if (paused || selecting() || !pending.length) return;
+  pending.forEach(append);
+  pending = [];
+  if (dropped) notice(dropped + ' older lines skipped while paused');
+  dropped = 0;
+  stats();
+  if (following) move();
+  else follow(false);
+}
+// Keep only opaque cursors in this tab. Dialogue stays in memory.
+let removed = new Set(), clearedThrough = 0;
+function saveHidden() {
+  try {
+    sessionStorage.setItem('reader.hidden', JSON.stringify({
+      session, clearedThrough, removed:[...removed].slice(-200)
+    }));
+  } catch {}
+}
+function resetLog() {
+  log.replaceChildren();
+  pending = [];
+  chars = unread = dropped = 0;
+  stats();
+  follow(true);
+}
+$('clear').onclick = () => {
+  if ($('clear').textContent === 'Clear page') { $('clear').textContent = 'Confirm clear'; return; }
+  clearedThrough = last;
+  removed.clear();
+  saveHidden();
+  resetLog();
+  settings(false);
+};
+function latest() {
+  getSelection().removeAllRanges();
+  dragging = false;
+  drain();
+  follow(true);
+}
+$('follow').onclick = () => following ? follow(false) : latest();
+$('jump').onclick = latest;
+$('pause').onclick = () => {
+  paused = !paused;
+  $('pause').setAttribute('aria-pressed', String(paused));
+  $('pauseIcon').setAttribute('d',paused ? 'M6 4l13 8-13 8z' : 'M8 5v14M16 5v14');
+  stats();
+  if (!paused) {
+    if (!following) unread += pending.length;
+    drain();
+  }
+  follow(following);
+};
+reader.addEventListener('wheel',e => { if (e.deltaY < 0 && reader.scrollTop > 0) follow(false); },{passive:true});
+reader.addEventListener('scroll',() => {
+  if (following && !scrollFrame && !bottom() && !paused) follow(false);
+});
+log.addEventListener('pointerdown', e => { dragging = e.target.closest('.text') !== null; });
+for (const name of ['pointerup','pointercancel','blur']) window.addEventListener(name,() => { dragging = false; drain(); });
+document.addEventListener('selectionchange',drain);
+// A dictionary lookup may not create a native selection. Hold the page
+// still while Shift is down, then release any buffered text.
+window.addEventListener('keyup', e => {
+  if (e.key === 'Shift') { lookup = false; drain(); }
+});
+window.addEventListener('blur', () => { lookup = false; drain(); });
+window.addEventListener('resize',move);
+document.addEventListener('keydown',e => {
+  if (e.key === 'Shift' && log.matches(':hover')) lookup = true;
+  if (e.key === 'Escape') { settings(false); return; }
+  if (e.target.closest('button,input,select') || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  if (e.key === 'End') { e.preventDefault(); latest(); }
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (!e.repeat) $('pause').click();
+  }
+});
+let retry = 500;
+function connect() {
+  const socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/reader');
+  socket.onmessage = event => {
+    let data;
+    try { data = JSON.parse(event.data); } catch { socket.close(); return; }
+    if (!data || typeof data !== 'object') { socket.close(); return; }
+    if (data.session) {
+      if (session !== data.session) {
+        session = data.session;
+        last = clearedThrough = 0;
+        removed.clear();
+        resetLog();
+        try {
+          const hidden = JSON.parse(sessionStorage.getItem('reader.hidden'));
+          if (hidden?.session === session) {
+            last = clearedThrough = hidden.clearedThrough;
+            removed = new Set(hidden.removed);
+          }
+        } catch {}
+      }
+      if (last && last + 1 < data.first) notice('Some older lines are no longer available.');
+      $('title').textContent = data.title || 'Novelty Texthooker';
+      $('title').title = $('title').textContent;
+      document.title = data.title ? data.title + ' · Novelty Texthooker' : 'Novelty Texthooker';
+      retry = 500;
+      $('status').textContent = 'Live';
+      $('status').dataset.live = true;
+    } else if (Number.isSafeInteger(data.id) && data.id > last && typeof data.text === 'string') {
+      last = data.id;
+      removed.delete(last - 200);
+      if (!removed.has(last)) receive(data);
+    }
+  };
+  socket.onclose = () => {
+    $('status').textContent = 'Reconnecting…';
+    $('status').dataset.live = false;
+    setTimeout(connect,retry);
+    retry = Math.min(8000,retry * 2);
+  };
+}
+stats();
+connect();
+</script>
+</body>
+</html>

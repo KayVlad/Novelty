@@ -74,6 +74,7 @@ private:
     HookFilters filters_;
     QTcpServer *server_;
     QTcpSocket *client_ = nullptr;
+    const QString gameTitle_;
     std::unique_ptr<TextWebSocketServer> wsServer_;
     QBoxLayout *controlGroups_;
     QListWidget *streams_;

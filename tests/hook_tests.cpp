@@ -115,6 +115,31 @@ void pipelineAndWebSocketTest() {
         check(response.startsWith("HTTP/1.1 200 OK"), "HTTP 200 status");
     }
 
+    // The local page gets a replay. External WebSocket clients below still
+    // receive only live, plain text, even when there is already some history.
+    ws.broadcast("前の行");
+    const auto host = "127.0.0.1:" + QByteArray::number(ws.port());
+    for (const bool local : {false, true}) {
+        QTcpSocket reader;
+        reader.connectToHost(QHostAddress::LocalHost, ws.port());
+        check(reader.waitForConnected(), "reader connection");
+        const auto origin = local ? "http://" + host : QByteArray("https://example.org");
+        reader.write("GET /reader HTTP/1.1\r\nHost: " + host + "\r\nOrigin: " + origin +
+                     "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                     "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+        reader.flush();
+        QByteArray response;
+        check(waitFor([&] {
+            response.append(reader.readAll());
+            return local ? response.contains("前の行") : response.contains("403 Forbidden");
+        }), "reader history is restricted to the built-in page");
+        if (local) {
+            check(response.contains("\"session\":") && response.contains("\"id\":1"), "reader replay has an identity");
+            reader.disconnectFromHost();
+            check(waitFor([&] { return ws.clientCount() == 0; }), "reader disconnected");
+        } else check(!response.contains("前の行"), "no replay on foreign origin");
+    }
+
     // RFC 6455 WebSocket upgrade + broadcast + ping/pong
     {
         QTcpSocket client;
@@ -500,7 +525,11 @@ void monitorTest(Library &lib, Game game, const QString &script) {
     };
     create(game.runner + "/proton", "PROTON_REMOTE_DEBUG_CMD");
     create(tools + "/.lunahook-session.lock");
-    for (const QString &name : QStringList{"kimochi-hookd-x64.exe", "LunaHost64.dll", "LunaHook64.dll",
+    if (qgetenv("NOVELTY_LUNAHOST") == "direct") {
+        create(tools + "/LunaSubprocess32.exe");
+        create(tools + "/LunaSubprocess64.exe");
+    } else create(tools + "/kimochi-hookd-x64.exe");
+    for (const QString &name : QStringList{"LunaHost64.dll", "LunaHook64.dll",
                                            "BakinClrHelper.dll", "LunaTmpFontLoader.dll"})
         create(tools + '/' + name);
     lib.save(game);
@@ -631,7 +660,8 @@ int main(int argc,char **argv) {
             }
         }); cancel.start(20);action->trigger();
         check(waitFor([&]{return cancelled;}),"first-use cancellation");
-        check(!QFileInfo::exists(lib.prefix(game.id)) && !QFileInfo::exists(appDataDirectory()+"/tools/lunahook"),"first-use cancellation preserves prefix and store");
+        check(!QFileInfo::exists(lib.prefix(game.id)) && !QFileInfo::exists(appDataDirectory()+"/tools/lunahook") &&
+              !QFileInfo::exists(appDataDirectory()+"/tools/lunahost"),"first-use cancellation preserves prefix and stores");
         for(const auto &bad: {QStringList{"--hook","bad"},QStringList{"--prepare",game.id,"--hook","33e300b4-bbf1-4870-8bf8-e3b0c75b6c38"}})
             check(QProcess::execute(args[1],QStringList{"--root",root}+bad)!=0,"hook CLI validation");
         {

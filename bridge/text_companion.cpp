@@ -10,6 +10,9 @@
 #include <memory>
 #include <algorithm>
 #include <cstdlib>
+#include <deque>
+#include <cstdint>
+#include <cstdio>
 
 namespace {
 struct Close { void operator()(void *h) const { if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); } };
@@ -89,7 +92,8 @@ std::string helperCommand(const std::string &line, const std::string &pid) {
     return "{\"cmd\":\"" + cmd + "\",\"" + (cmd == "flush" ? "ms" : "codepage") + "\":" + number + "}\n";
 }
 
-bool readControls(SOCKET socket, HANDLE input, const std::string &pid, std::string &pending) {
+template<typename Apply>
+bool readControls(SOCKET socket, std::string &pending, Apply apply) {
     char buffer[1024];
     const int n = recv(socket, buffer, sizeof(buffer), 0);
     if (n <= 0) return false;
@@ -99,11 +103,8 @@ bool readControls(SOCKET socket, HANDLE input, const std::string &pid, std::stri
             pending += buffer[i];
             continue;
         }
-        const auto cmd = helperCommand(pending, pid);
+        if (!apply(pending)) return false;
         pending.clear();
-        DWORD written = 0;
-        if (cmd.empty() || !WriteFile(input, cmd.data(), DWORD(cmd.size()), &written, nullptr) ||
-            written != cmd.size()) return false;
     }
     return true;
 }
@@ -145,6 +146,8 @@ Target target(const std::wstring &image, ULONGLONG earliest) {
     } while (Process32NextW(snapshot.get(), &entry));
     return found;
 }
+#include "luna_host.h"
+
 struct Pipe {
     Handle read, write;
     Pipe() {
@@ -155,6 +158,11 @@ struct Pipe {
     }
 };
 void attach(SOCKET s, const Target &game, const std::wstring &dir, Handle &job) {
+    if (GetEnvironmentVariableW(L"NOVELTY_TEXT_PROVIDER", nullptr, 0) &&
+        env(L"NOVELTY_TEXT_PROVIDER") == L"direct") {
+        luna::run(s, game, dir);
+        return;
+    }
     Pipe input, output;
     if (!SetHandleInformation(input.write.get(), HANDLE_FLAG_INHERIT, 0) ||
         !SetHandleInformation(output.read.get(), HANDLE_FLAG_INHERIT, 0))
@@ -205,7 +213,12 @@ void attach(SOCKET s, const Target &game, const std::wstring &dir, Handle &job) 
         }
         if (deadline && GetTickCount64() >= deadline) break;
         if (state == WAIT_FAILED) throw std::runtime_error("Lost the game process handle.");
-        if (!deadline && socketReadable(s) && !readControls(s, input.write.get(), pid, pending)) break;
+        if (!deadline && socketReadable(s) && !readControls(s, pending, [&](const std::string &line) {
+            const auto cmd = helperCommand(line, pid);
+            DWORD written = 0;
+            return !cmd.empty() && WriteFile(input.write.get(), cmd.data(), DWORD(cmd.size()), &written, nullptr) &&
+                   written == cmd.size();
+        })) break;
         DWORD available = 0;
         if (PeekNamedPipe(output.read.get(), nullptr, 0, nullptr, &available, nullptr) && available) {
             char buffer[8192];

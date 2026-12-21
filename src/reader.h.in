@@ -1,0 +1,4 @@
+#pragma once
+namespace novelty {
+inline constexpr char readerHtml[] = R"NOVELTY(@NOVELTY_READER_HTML@)NOVELTY";
+}

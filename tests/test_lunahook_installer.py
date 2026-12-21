@@ -249,6 +249,16 @@ class LunaHookTests(unittest.TestCase):
         catalog = luna.read_json(luna.BUNDLE / 'catalog.json')
         store = luna.ToolStore(self.data, catalog)
         release = store.releases[store.target]
+        direct = luna.ToolStore(self.data, catalog, direct=True)
+        self.assertNotEqual(direct.root, store.root)
+        self.assertEqual(direct.session_lock, store.session_lock)
+        standalone = direct.releases[direct.target]
+        self.assertNotIn('provider', standalone)
+        for arch in ('32', '64'):
+            self.assertIn(f'LunaSubprocess{arch}.exe', standalone['files'])
+            hook = f'LunaHook{arch}.dll'
+            self.assertEqual(standalone['files'][hook], release['files'][hook])
+        self.assertEqual(standalone['files']['LunaHost64.dll'], release['files']['LunaHost64.dll'])
         for name in ('LunaHost64.dll', 'kimochi-hookd-x64.exe', 'kimochi-hookd-x86.exe', 'LunaHook64.dll',
                      'LunaHook32.dll', 'LICENSE.LunaTranslator', 'COPYING.uchardet'):
             self.assertIn(name, release['files'])

@@ -54,7 +54,7 @@ bool isSentenceBoundary(const QString &pending, const QString &incoming) {
 HookInspector::HookInspector(const QString &root, const QString &game, const QString &title, QWidget *parent)
     : QDialog(parent), id_(nonce()), dir_(hookDirectory(id_)), token_(nonce()), reply_(nonce()),
       presetPath_(root + "/.novelty/installations/" + game + "/hook-prefs.json"), server_(new QTcpServer(this)),
-      wsServer_(std::make_unique<TextWebSocketServer>(this)), flushTimer_(new QTimer(this)) {
+      gameTitle_(title), wsServer_(std::make_unique<TextWebSocketServer>(this)), flushTimer_(new QTimer(this)) {
     setObjectName("hookInspector");
     codePath_ = appDataDirectory() + "/hook-codes/" +
                 QCryptographicHash::hash(presetPath_.toUtf8(), QCryptographicHash::Sha256).toHex() + ".json";
@@ -584,7 +584,7 @@ void HookInspector::syncWebSocket() {
     if (terminal_ || !wsBox_->isChecked()) {
         wsServer_->stop();
     } else if (!wsServer_->isListening() || wsServer_->port() != wsPort_) {
-        if (!wsServer_->start(static_cast<quint16>(wsPort_), &wsError_)) {
+        if (!wsServer_->start(static_cast<quint16>(wsPort_), &wsError_, gameTitle_)) {
             if (wsError_.isEmpty()) wsError_ = "Port unavailable";
         }
     }

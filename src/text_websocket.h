@@ -3,6 +3,7 @@
 #include <QtCore/qstring.h>
 #include <QtCore/qhash.h>
 #include <QtCore/qbytearray.h>
+#include <QtCore/qlist.h>
 #include <functional>
 
 class QTcpServer;
@@ -15,7 +16,7 @@ public:
     explicit TextWebSocketServer(QObject *parent = nullptr);
     ~TextWebSocketServer() override;
 
-    bool start(quint16 port, QString *error = nullptr);
+    bool start(quint16 port, QString *error = nullptr, const QString &title = {});
     void stop();
     bool isListening() const;
     quint16 port() const;
@@ -26,6 +27,7 @@ public:
 private:
     struct Peer {
         bool upgraded = false;
+        bool reader = false;
         QByteArray buffer;
     };
     void handleReadyRead(QTcpSocket *socket);
@@ -34,6 +36,10 @@ private:
     void sendFrame(QTcpSocket *socket, quint8 opcode, const QByteArray &payload);
     void removeSocket(QTcpSocket *socket);
 
+    QString title_, session_;
+    QList<QByteArray> history_;
+    qsizetype historyBytes_ = 0;
+    qint64 sequence_ = 0;
     QTcpServer *server_;
     QHash<QTcpSocket *, Peer> peers_;
 };

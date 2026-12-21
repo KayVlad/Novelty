@@ -1,4 +1,8 @@
 #include "text_websocket.h"
+#include "reader.h"
+#include <QtCore/qjsondocument.h>
+#include <QtCore/qjsonobject.h>
+#include <QtCore/quuid.h>
 #include <QtCore/qcryptographichash.h>
 #include <QtCore/qtimer.h>
 #include <QtNetwork/qhostaddress.h>
@@ -16,103 +20,13 @@ QByteArray websocketAccept(const QByteArray &key) {
     return QCryptographicHash::hash(key + guid, QCryptographicHash::Sha1).toBase64();
 }
 
-const QByteArray &texthookerHtml() {
-    static const QByteArray html = R"HTML(<!doctype html>
-<html lang="ja">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Novelty Texthooker</title>
-<style>
-  :root { --bg: #0a1423; --panel: #122237; --border: #263b55; --text: #e6edf7; --muted: #9eafc5; --accent: #315f87; --font-size: 24px; }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font-family: "Noto Sans CJK JP", "Hiragino Sans", "Yu Gothic", system-ui, sans-serif; }
-  header { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); font-size: 13px; }
-  .badge { padding: 3px 8px; border-radius: 999px; background: #21344d; color: var(--muted); font-weight: 600; }
-  .badge.ok { background: #174534; color: #8ff0c3; }
-  .stats { color: var(--muted); margin-right: auto; }
-  button { background: #1b2c43; color: var(--text); border: 1px solid #354b69; border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 13px; }
-  button:hover { background: #29415f; }
-  button.active { background: var(--accent); border-color: #4c80aa; }
-  main { max-width: 960px; margin: 0 auto; padding: 18px 20px 45vh; }
-  .line { position: relative; margin: 0 0 14px; padding: 12px 40px 12px 16px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; font-size: var(--font-size); line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
-  .line .del { position: absolute; top: 8px; right: 8px; opacity: 0; padding: 2px 7px; font-size: 12px; }
-  .line:hover .del { opacity: 0.85; }
-  .empty { color: var(--muted); text-align: center; margin-top: 20vh; font-size: 15px; }
-</style>
-</head>
-<body>
-<header>
-  <span id="status" class="badge">Connecting…</span>
-  <span id="stats" class="stats">0 lines · 0 chars</span>
-  <button id="smaller" title="Smaller text">A−</button>
-  <button id="larger" title="Larger text">A+</button>
-  <button id="autoscroll" class="active">Auto-scroll</button>
-  <button id="pause">Pause</button>
-  <button id="clear">Clear</button>
-</header>
-<main id="log"><div class="empty" id="empty">Waiting for hooked game text… Hover Japanese words with Yomitan once text appears.</div></main>
-<script>
-(() => {
-  const log = document.getElementById('log');
-  const empty = document.getElementById('empty');
-  const status = document.getElementById('status');
-  const stats = document.getElementById('stats');
-  const pauseBtn = document.getElementById('pause');
-  const autoBtn = document.getElementById('autoscroll');
-  let paused = false, autoscroll = true, lines = 0, chars = 0, ws = null;
-  let fontSize = Number(localStorage.getItem('novelty_th_font')) || 24;
-  const applyFont = () => {
-    fontSize = Math.max(14, Math.min(48, fontSize));
-    document.documentElement.style.setProperty('--font-size', fontSize + 'px');
-    localStorage.setItem('novelty_th_font', String(fontSize));
-  };
-  const updateStats = () => { stats.textContent = `${lines} lines · ${chars} chars`; };
-  const addLine = (text) => {
-    if (paused || !text) return;
-    if (empty.parentNode) empty.remove();
-    const p = document.createElement('p');
-    p.className = 'line';
-    const body = document.createElement('span');
-    body.textContent = text;
-    const del = document.createElement('button');
-    del.className = 'del';
-    del.textContent = '×';
-    del.title = 'Remove line';
-    del.onclick = () => { lines--; chars -= text.length; p.remove(); updateStats(); };
-    p.appendChild(body);
-    p.appendChild(del);
-    log.appendChild(p);
-    lines++; chars += text.length;
-    while (log.children.length > 500) {
-      const first = log.firstElementChild;
-      if (first && first !== empty) { chars -= (first.firstElementChild?.textContent.length || 0); lines--; first.remove(); }
-      else break;
-    }
-    updateStats();
-    if (autoscroll) window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
-  };
-  document.getElementById('smaller').onclick = () => { fontSize -= 2; applyFont(); };
-  document.getElementById('larger').onclick = () => { fontSize += 2; applyFont(); };
-  autoBtn.onclick = () => { autoscroll = !autoscroll; autoBtn.classList.toggle('active', autoscroll); };
-  pauseBtn.onclick = () => { paused = !paused; pauseBtn.classList.toggle('active', paused); pauseBtn.textContent = paused ? 'Resume' : 'Pause'; };
-  document.getElementById('clear').onclick = () => { log.innerHTML = ''; log.appendChild(empty); lines = 0; chars = 0; updateStats(); };
-  applyFont();
-  const connect = () => {
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocket(`${proto}//${location.host}/`);
-    ws.onopen = () => { status.textContent = 'Connected'; status.className = 'badge ok'; };
-    ws.onmessage = (e) => { if (typeof e.data === 'string') addLine(e.data); };
-    ws.onclose = () => { status.textContent = 'Reconnecting…'; status.className = 'badge'; setTimeout(connect, 1500); };
-    ws.onerror = () => { ws.close(); };
-  };
-  connect();
-})();
-</script>
-</body>
-</html>
-)HTML";
-    return html;
+// Only the built-in page requests replay. External text readers stay live-only.
+constexpr int historyLines = 200;
+constexpr int historyLimit = 512 * 1024;
+constexpr int writeLimit = 1024 * 1024;
+
+QByteArray message(const QJsonObject &obj) {
+    return QJsonDocument(obj).toJson(QJsonDocument::Compact);
 }
 } // namespace
 
@@ -141,17 +55,22 @@ TextWebSocketServer::~TextWebSocketServer() {
     stop();
 }
 
-bool TextWebSocketServer::start(quint16 port, QString *error) {
+bool TextWebSocketServer::start(quint16 port, QString *error, const QString &title) {
     stop();
     if (!server_->listen(QHostAddress::LocalHost, port)) {
         if (error) *error = server_->errorString();
         return false;
     }
+    title_ = title.left(200);
+    session_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
     return true;
 }
 
 void TextWebSocketServer::stop() {
     if (server_->isListening()) server_->close();
+    history_.clear();
+    historyBytes_ = 0;
+    sequence_ = 0;
     const auto sockets = peers_.keys();
     peers_.clear();
     for (auto *socket : sockets) {
@@ -173,11 +92,20 @@ int TextWebSocketServer::clientCount() const {
 }
 
 void TextWebSocketServer::broadcast(const QString &text) {
+    if (!isListening() || text.isEmpty()) return;
     const auto payload = text.toUtf8();
+    const auto record = message({{"id", ++sequence_}, {"text", text}});
+    history_.append(record);
+    historyBytes_ += record.size();
+    while (history_.size() > historyLines || historyBytes_ > historyLimit)
+        historyBytes_ -= history_.takeFirst().size();
     const auto sockets = peers_.keys();
     for (auto *socket : sockets) {
         const auto it = peers_.constFind(socket);
-        if (it != peers_.cend() && it->upgraded) sendFrame(socket, 0x1, payload);
+        if (it == peers_.cend() || !it->upgraded) continue;
+        // A stalled tab must never block the game or grow the launcher indefinitely.
+        if (socket->bytesToWrite() > writeLimit) socket->abort();
+        else sendFrame(socket, 0x1, it->reader ? record : payload);
     }
 }
 
@@ -215,6 +143,7 @@ void TextWebSocketServer::handleHttp(QTcpSocket *socket, Peer &peer) {
         if (peer.buffer.size() > maxHeaderBytes) socket->abort();
         return;
     }
+    if (end > maxHeaderBytes) { socket->abort(); return; }
     const QByteArray head = peer.buffer.left(end);
     peer.buffer.remove(0, end + 4);
     const auto lines = head.split('\n');
@@ -228,16 +157,28 @@ void TextWebSocketServer::handleHttp(QTcpSocket *socket, Peer &peer) {
         socket->disconnectFromHost();
         return;
     }
-    QByteArray upgrade, wsKey;
+    QByteArray upgrade, wsKey, origin, host;
     for (qsizetype i = 1; i < lines.size(); ++i) {
         const auto colon = lines[i].indexOf(':');
         if (colon <= 0) continue;
         const auto name = lines[i].left(colon).trimmed().toLower();
         const auto value = lines[i].mid(colon + 1).trimmed();
-        if (name == "upgrade") upgrade = value.toLower();
+        if (name == "host") host = value.toLower();
+        else if (name == "origin") origin = value.toLower();
+        else if (name == "upgrade") upgrade = value.toLower();
         else if (name == "sec-websocket-key") wsKey = value;
     }
     if (upgrade == "websocket" && !wsKey.isEmpty() && wsKey.size() <= 64) {
+        if (path == "/reader") {
+            const auto suffix = ":" + QByteArray::number(port());
+            if ((host != "127.0.0.1" + suffix && host != "localhost" + suffix) ||
+                origin != "http://" + host) {
+                socket->write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                socket->disconnectFromHost();
+                return;
+            }
+            peer.reader = true;
+        }
         const QByteArray response =
             "HTTP/1.1 101 Switching Protocols\r\n"
             "Upgrade: websocket\r\n"
@@ -246,15 +187,23 @@ void TextWebSocketServer::handleHttp(QTcpSocket *socket, Peer &peer) {
         socket->write(response);
         socket->flush();
         peer.upgraded = true;
-        if (onClientsChanged) onClientsChanged(clientCount());
+        if (peer.reader) {
+            sendFrame(socket, 1, message({{"session", session_}, {"title", title_},
+                                          {"first", sequence_ - history_.size() + 1}}));
+            for (const auto &record : history_) sendFrame(socket, 1, record);
+        }
         if (!peer.buffer.isEmpty()) handleWebSocket(socket, peer);
+        if (onClientsChanged) onClientsChanged(clientCount());
         return;
     }
     if (path == "/" || path == "/index.html") {
-        const auto &body = texthookerHtml();
+        static const auto body = QByteArray::fromRawData(readerHtml, sizeof(readerHtml) - 1);
         const QByteArray response =
             "HTTP/1.1 200 OK\r\n"
             "Content-Type: text/html; charset=utf-8\r\n"
+            "X-Content-Type-Options: nosniff\r\n"
+            "X-Frame-Options: DENY\r\n"
+            "Referrer-Policy: no-referrer\r\n"
             "Cache-Control: no-store\r\n"
             "Connection: close\r\n"
             "Content-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body;

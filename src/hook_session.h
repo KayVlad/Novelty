@@ -5,6 +5,7 @@
 namespace novelty {
 void claimHookRequest(const Library &, const Game &, const QString &id);
 bool hookSessionInUse();
+bool hookToolsAvailable(const QString &tool);
 bool hookGameEligible(const Game &);
 bool validHookId(const QString &);
 QString hookDirectory(const QString &id);

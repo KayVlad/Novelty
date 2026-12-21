@@ -55,6 +55,13 @@ static int peMachine(const QString &path) {
     if (pe.size() != 24 || !pe.startsWith(QByteArray("PE\0\0",4)) || (quint8(pe[23]) & 0x20)) return 0;
     return quint8(pe[4]) | (quint8(pe[5]) << 8);
 }
+bool hookToolsAvailable(const QString &tool) {
+    if (tool.isEmpty()) return false;
+    if (qgetenv("NOVELTY_LUNAHOST") == "direct")
+        return QFileInfo(tool + "/LunaSubprocess32.exe").isFile() &&
+               QFileInfo(tool + "/LunaSubprocess64.exe").isFile();
+    return QFileInfo(tool + "/kimochi-hookd-x64.exe").isFile();
+}
 bool hookGameEligible(const Game &g) {
     if (g.backend != "umu" || g.installPending ||
         !g.executable.endsWith(".exe", Qt::CaseInsensitive) || !QFileInfo(g.executable).isFile() ||
@@ -115,7 +122,9 @@ void HookSession::prepare(const QString &libraryRoot, const QString &gameId, con
         manager.start(managerBinary.isEmpty() ? QCoreApplication::applicationFilePath() : managerBinary, {"--lunahook", "status"});
         if (!manager.waitForFinished(10000) || manager.exitCode() != 0) fail("LunaHook verification failed. Repair the tool and retry.");
         const auto tool = QJsonDocument::fromJson(manager.readAllStandardOutput()).object()["path"].toString();
-        if (!QFileInfo(tool + "/kimochi-hookd-x64.exe").isFile()) fail("Install the approved text helper and retry.");
+        const bool direct = qgetenv("NOVELTY_LUNAHOST") == "direct";
+        if (!hookToolsAvailable(tool)) fail("Install the approved text helper and retry.");
+        cmd.environment.insert("NOVELTY_TEXT_PROVIDER", direct ? "direct" : "compatibility");
         // The provider retries with the other DLL on failure. Expose only the selected
         // game's architecture in its temporary engine directory.
         const auto engine = directory_ + "/engine";

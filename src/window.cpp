@@ -1028,7 +1028,7 @@ void Window::runHookManager(const QString &action, const QString &id) {
         row->deleteLater(); process->deleteLater();
         if (!id.isEmpty()) { hookRequest_.clear(); selectGame(); }
         if (exit != QProcess::NormalExit) { message("LunaHook operation stopped."); return; }
-        if (action == "status" && (code || !QFileInfo(result["path"].toString() + "/kimochi-hookd-x64.exe").isFile())) {
+        if (action == "status" && (code || !hookToolsAvailable(result["path"].toString()))) {
             hookRequest_ = id; selectGame();
             if (QMessageBox::question(this, "Install text tools?", "Download and verify the shared LunaHook text tools for this game?",
                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes) runHookManager("install", id);
