@@ -24,6 +24,7 @@
 #include <QtWidgets/qboxlayout.h>
 #include <QtWidgets/qcheckbox.h>
 #include <QtWidgets/qcombobox.h>
+#include <QtWidgets/qdialogbuttonbox.h>
 #include <QtWidgets/qframe.h>
 #include <QtWidgets/qlabel.h>
 #include <QtWidgets/qlineedit.h>
@@ -167,6 +168,32 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     processing->setObjectName("hookProcessing");
     actions->addWidget(processing);
     connect(processing, &QPushButton::clicked, this, [this] { editFilters(); });
+    deepLBtn_ = new QPushButton("DeepL…", this);
+    deepLBtn_->setObjectName("hookDeepL");
+    deepLBtn_->setToolTip("Set a temporary DeepL API key for inline translations in the browser reader.");
+    actions->addWidget(deepLBtn_);
+    connect(deepLBtn_, &QPushButton::clicked, this, [this] {
+        auto *dialog = new QDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle("DeepL translation");
+        auto *layout = new QVBoxLayout(dialog);
+        layout->addWidget(new QLabel("Enter a DeepL API key for inline translation in this reader session.\n"
+                                     "Only lines you request go to DeepL and count toward your quota.\n"
+                                     "Leave blank and press OK to switch back to the DeepL website.", dialog));
+        auto *key = new QLineEdit(dialog);
+        key->setEchoMode(QLineEdit::Password);
+        key->setPlaceholderText("DeepL API key (Free or Pro)");
+        key->setMaxLength(256);
+        layout->addWidget(key);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+        connect(buttons, &QDialogButtonBox::accepted, dialog, [this, dialog, key] {
+            wsServer_->setDeepLKey(key->text().toUtf8());
+            dialog->accept();
+        });
+        dialog->open();
+    });
     savePresetBtn_ = new QPushButton("Save preset", this);
     savePresetBtn_->setObjectName("hookSavePreset");
     savePresetBtn_->setToolTip("Remember active streams, delay, encoding and filters. Working custom hooks you inserted and selected will be reinserted on this device.");
@@ -369,14 +396,14 @@ HookInspector::HookInspector(const QString &root, const QString &game, const QSt
     sendLatest->setToolTip("Send the latest processed text from the active streams to your reader or clipboard.");
     historyHeader->addWidget(sendLatest);
     connect(sendLatest, &QPushButton::clicked, this, [this] {
-        QStringList parts;
+        QStringList parts, raw;
         for (const auto &key : outputKeys()) {
             const auto part = processHookText(text_.value(key).lastRaw, filters_);
-            if (!part.isEmpty()) parts.append(part);
+            if (!part.isEmpty()) { parts.append(part); raw.append(text_.value(key).lastRaw); }
         }
         collected_.clear();
         combineTimer_->stop();
-        dispatchOutput(parts.join(separatorBox_->currentData().toString()));
+        dispatchOutput(parts.join(separatorBox_->currentData().toString()), raw.join('\n'));
     });
     auto *clearHistory = new QPushButton("Clear", historyCard);
     clearHistory->setObjectName("hookClearHistory");
@@ -595,6 +622,7 @@ void HookInspector::updateWebSocketLabel() {
     const bool listening = wsServer_->isListening();
     openBrowserBtn_->setEnabled(listening);
     copyWsBtn_->setEnabled(listening);
+    deepLBtn_->setEnabled(listening);
     if (terminal_ || !wsBox_->isChecked()) {
         wsStatus_->setText("WS off");
         wsStatus_->setToolTip("WebSocket server is disabled.");
@@ -714,7 +742,7 @@ void HookInspector::commitLine(const QString &key, const QString &rawLine) {
         bar->setValue(follow ? bar->maximum() : scroll);
     }
     if (combineBox_->isChecked()) queueOutput(key, cleaned);
-    else if (current) dispatchOutput(cleaned);
+    else if (current) dispatchOutput(cleaned, rawLine);
 }
 
 QStringList HookInspector::outputKeys() const {
@@ -736,33 +764,36 @@ void HookInspector::setCombinedStreams(const QStringList &keys) {
 void HookInspector::queueOutput(const QString &key, const QString &line) {
     if (!combined_.contains(key)) return;
     if (collected_.contains(key)) {
-        if (dedupeBox_->isChecked() && collected_.value(key) == line) return;
+        if (dedupeBox_->isChecked() && collected_.value(key).text == line) return;
         flushCombined();
     }
-    collected_.insert(key, line);
+    collected_.insert(key, CollectedLine{line, text_.value(key).lastRaw});
     if (collected_.size() == combined_.size()) flushCombined();
     else combineTimer_->start(std::clamp(flushDelayMs(), 20, 100));
 }
 
 void HookInspector::flushCombined() {
     combineTimer_->stop();
-    QStringList parts;
+    QStringList parts, raw;
     for (const auto &key : combined_) {
-        if (collected_.contains(key)) parts.append(collected_.value(key));
+        if (!collected_.contains(key)) continue;
+        parts.append(collected_.value(key).text);
+        raw.append(collected_.value(key).raw);
     }
     collected_.clear();
     const auto line = parts.join(separatorBox_->currentData().toString());
     if (line.isEmpty() || (dedupeBox_->isChecked() && line == lastCombined_)) return;
     lastCombined_ = line;
-    dispatchOutput(line);
+    dispatchOutput(line, raw.join('\n'));
 }
 
-void HookInspector::dispatchOutput(const QString &line) {
+void HookInspector::dispatchOutput(const QString &line, const QString &raw) {
     if (pauseBox_->isChecked() || line.isEmpty()) return;
     if (autoCopyBox_->isChecked()) {
         if (auto *cb = QGuiApplication::clipboard()) cb->setText(line);
     }
-    if (wsBox_->isChecked() && wsServer_->isListening()) wsServer_->broadcast(line);
+    if (wsBox_->isChecked() && wsServer_->isListening())
+        wsServer_->broadcast(line, filters_.ruby ? hookReadings(raw, line) : QJsonObject{});
 }
 
 void HookInspector::resizeEvent(QResizeEvent *event) {

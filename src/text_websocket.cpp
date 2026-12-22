@@ -30,8 +30,8 @@ QByteArray message(const QJsonObject &obj) {
 }
 } // namespace
 
-TextWebSocketServer::TextWebSocketServer(QObject *parent)
-    : QObject(parent), server_(new QTcpServer(this)) {
+TextWebSocketServer::TextWebSocketServer(QObject *parent, QNetworkAccessManager *network)
+    : QObject(parent), network_(network), server_(new QTcpServer(this)) {
     connect(server_, &QTcpServer::newConnection, this, [this] {
         while (auto *socket = server_->nextPendingConnection()) {
             if (peers_.size() >= maxPeers) {
@@ -67,6 +67,7 @@ bool TextWebSocketServer::start(quint16 port, QString *error, const QString &tit
 }
 
 void TextWebSocketServer::stop() {
+    cancelAids();
     if (server_->isListening()) server_->close();
     history_.clear();
     historyBytes_ = 0;
@@ -91,10 +92,12 @@ int TextWebSocketServer::clientCount() const {
     return count;
 }
 
-void TextWebSocketServer::broadcast(const QString &text) {
+void TextWebSocketServer::broadcast(const QString &text, const QJsonObject &readings) {
     if (!isListening() || text.isEmpty()) return;
     const auto payload = text.toUtf8();
-    const auto record = message({{"id", ++sequence_}, {"text", text}});
+    QJsonObject data{{"id", ++sequence_}, {"text", text}};
+    if (!readings.isEmpty()) data["readings"] = readings;
+    const auto record = message(data);
     history_.append(record);
     historyBytes_ += record.size();
     while (history_.size() > historyLines || historyBytes_ > historyLimit)
@@ -188,7 +191,7 @@ void TextWebSocketServer::handleHttp(QTcpSocket *socket, Peer &peer) {
         socket->flush();
         peer.upgraded = true;
         if (peer.reader) {
-            sendFrame(socket, 1, message({{"session", session_}, {"title", title_},
+            sendFrame(socket, 1, message({{"session", session_}, {"title", title_}, {"deepL", !deepLKey_.isEmpty()},
                                           {"first", sequence_ - history_.size() + 1}}));
             for (const auto &record : history_) sendFrame(socket, 1, record);
         }
@@ -251,6 +254,9 @@ void TextWebSocketServer::handleWebSocket(QTcpSocket *socket, Peer &peer) {
         }
         if (opcode == 0x9) {
             sendFrame(socket, 0xA, payload.left(125));
+        }
+        if (peer.reader && b0 == 0x81 && len <= 512) {
+            readerRequest(socket, QJsonDocument::fromJson(payload).object());
         }
     }
 }

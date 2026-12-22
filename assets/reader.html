@@ -9,7 +9,7 @@
   color-scheme: dark;
   --bg:#10151d; --panel:#171e29; --fg:#edf1f8; --muted:#9baac0; --edge:#2b3544;
   --soft:#202c3b; --accent:#91e0c3; --on-accent:#102d27; --danger:#ffa9a2;
-  --size:26px; --leading:1.75; --measure:32em;
+  --size:26px; --leading:1.75; --measure:32em; --top:12px;
   --sans:"Noto Sans CJK JP","Yu Gothic",system-ui,sans-serif;
   --serif:"Noto Serif CJK JP","Yu Mincho",serif;
   font:14px/1.5 system-ui,sans-serif;
@@ -48,38 +48,50 @@ input {accent-color:var(--accent)}
 #prefs input {width:100%;margin:0}
 #prefs select {max-width:60%; background:var(--soft)}
 #prefs output {color:var(--accent); font-variant-numeric:tabular-nums}
+#aidHint {font-size:12px; color:var(--muted); margin:6px 0 10px}
 #clear {color:var(--danger)}
-main {flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; scrollbar-color:var(--edge) transparent; position:relative}
-#log {font-family:var(--face,var(--sans)); font-size:var(--size); line-height:var(--leading); max-width:calc(var(--measure) + 108px); margin:auto; padding:clamp(12px,4vh,44px) 18px 0}
-#log:not(:empty) {padding-bottom:clamp(30px,16vh,200px)}
-article {padding: .61em 80px .61em 18px; position:relative; border-bottom:1px solid var(--edge)}
+main {flex:1; min-height:0; overflow:auto; overflow-anchor:none; overscroll-behavior:contain; scrollbar-gutter:stable; scrollbar-color:var(--edge) transparent; position:relative; container-type:size}
+#log {
+  font-family:var(--face,var(--sans)); font-size:var(--size); line-height:var(--leading);
+  max-width:calc(var(--measure) + 108px); margin:auto; padding:0 18px;
+  /* Keep at least half the reader and, where possible, two lines for dialogue. */
+  padding-top:clamp(0px,var(--top),min(50cqh,100cqh - 2lh - 1.22em));
+}
+#log:empty {display:none}
+article {padding:.61em 108px .61em 18px; position:relative; border-bottom:1px solid var(--edge); min-height:68px}
 article:last-child {border-bottom:none}
-article:last-child:before {content:"";position:absolute; left:0; top:.85em; bottom:.85em; width:3px; border-radius:3px; background:var(--accent)}
+article:first-child:before {content:"";position:absolute; left:0; top:.75em; bottom:.75em; width:3px; border-radius:3px; background:var(--accent)}
 .text {white-space:pre-wrap; overflow-wrap:anywhere; line-break:strict; margin:0; cursor:text}
+/* Readings sit outside the text flow, so toggling never changes wrapping. */
+.readings {position:absolute; inset:0; overflow:hidden; pointer-events:none; user-select:none; color:var(--accent)}
+.readings span {position:absolute; font-size:.46em; line-height:1; white-space:nowrap; transform-origin:center bottom}
+.translation {font:400 max(14px,.72em)/1.5 system-ui,sans-serif; margin:.4em 0 0; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--muted)}
 ::selection {background:#387369;color:white}
-.actions {position:absolute; top:50%; transform:translateY(-50%); right:0; display:flex; user-select:none; font-family:system-ui,sans-serif}
-.actions button {width:36px; padding:0; color:var(--muted)}
+.actions {position:absolute; top:50%; transform:translateY(-50%); right:0; display:grid; grid-template-columns:40px 48px; user-select:none; font-family:system-ui,sans-serif}
+.actions button {padding:0; min-height:32px; color:var(--muted)}
 .actions button:hover {color:var(--fg)}
+.actions button[aria-pressed=true] {color:var(--accent)}
+.actions .furigana {font-size:17px}
+.actions .translate {font-size:12px}
 @media (hover:hover) {
-  article:not(:hover):not(:focus-within) .actions {opacity:0}
+  article:not(:first-child):not(:hover):not(:focus-within) .actions {opacity:0}
 }
 #empty {max-width:420px; padding:0 20px; margin:clamp(32px,20vh,260px) auto 0; text-align:center; color:var(--muted); text-wrap:balance}
 #empty svg {color:var(--accent); width:36px; height:36px; stroke-width:1.35}
 h1 {color:var(--fg); font-size:19px; margin:10px 0 6px}
 p {margin:0 0 14px}
 #stats {margin-right:auto;white-space:nowrap}
-#notice {position:fixed; z-index:2; left:50%; transform:translateX(-50%); padding:9px 16px; border-radius:24px; box-shadow:0 4px 20px #0003; font-weight:600; white-space:nowrap}
+#notice {position:fixed; z-index:2; bottom:66px; left:50%; transform:translateX(-50%); width:max-content; max-width:95vw; padding:9px 16px; border-radius:24px; box-shadow:0 4px 20px #0003; font-weight:600; color:var(--fg); background:var(--panel); border:1px solid var(--edge); font-size:13px; text-align:center; pointer-events:none}
 #jump,#jump:hover {color:var(--on-accent);background:var(--accent);margin-right:auto}
 #jump:not([hidden]) + #stats {display:none}
-#notice {bottom:auto; top:66px; color:var(--fg);background:var(--panel);border:1px solid var(--edge); font-size:13px; max-width:95vw; white-space:normal; text-align:center}
 @media (max-width:650px) {
   .wide,.brand {display:none}
   header,footer {gap:2px;padding:6px 8px}
   button {padding:6px 8px; min-width:36px}
   #status {margin-right:5px}
   #log {padding-inline:7px}
-  article {padding-left:12px;padding-right:42px}
-  .actions {flex-direction:column}
+  article {padding-left:12px;padding-right:84px;min-height:64px}
+  .actions {grid-template-columns:36px 44px}
   .actions button {min-height:31px}
   #prefs {top:50px}
   #jump {font-size:12px;padding-inline:6px}
@@ -91,10 +103,11 @@ p {margin:0 0 14px}
 }
 @media (max-height:340px) {
   header,footer {padding-block:2px}
+  #notice {bottom:44px; padding-block:4px}
   #empty {margin-top:8px}
   #empty svg {display:none}
-  #log:not(:empty) {padding-block:4px 12px}
-
+  article {padding-block:.25em}
+  article:first-child:before {top:.4em;bottom:.4em}
 }
 </style>
 </head>
@@ -119,9 +132,18 @@ p {margin:0 0 14px}
   <input id="size" type="range" min="14" max="60" step="1">
   <label for="leading">Line spacing <output id="leadingOut"></output></label>
   <input id="leading" type="range" min="1.2" max="2.4" step="0.05">
+  <label for="topMargin">Top margin <output id="topMarginOut"></output></label>
+  <input id="topMargin" type="range" min="0" max="400" step="4">
   <label>Typeface <select id="face"><option value="sans">Sans serif</option><option value="serif">Serif</option></select></label>
   <label>Line width <select id="measure"><option value="23">Narrow</option><option value="32">Standard</option><option value="44">Wide</option></select></label>
   <label>Theme <select id="theme"><option value="ink">Ink</option><option value="paper">Paper</option><option value="black">Black</option></select></label>
+  <label>DeepL language <select id="target">
+    <option value="EN-US">English (US)</option><option value="EN-GB">English (UK)</option>
+    <option value="DE">Deutsch</option><option value="ES">Español</option><option value="FR">Français</option>
+    <option value="IT">Italiano</option><option value="KO">한국어</option><option value="PT-BR">Português (BR)</option>
+    <option value="ZH-HANS">简体中文</option>
+  </select></label>
+  <p id="aidHint">Click a kanji for its reading or あ for the whole line. <span id="deepLMode"></span></p>
   <div class="row"><button id="reset">Reset style</button><button id="clear" disabled>Clear page</button></div>
 </section>
 <main id="reader" tabindex="0" aria-label="Dialogue">
@@ -136,15 +158,19 @@ p {margin:0 0 14px}
   <button id="jump" hidden></button>
   <span id="stats"></span>
   <button id="copy" disabled title="Copy latest line" aria-label="Copy latest line"><svg><use href="#copyIcon"/></svg><span class="wide">Copy latest</span></button>
-  <button id="follow" aria-pressed="true" title="Follow new dialogue (End)">
-    <svg viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M5 21h14"/></svg>Follow
+  <button id="follow" aria-pressed="true" title="Follow new dialogue (Home)">
+    <svg viewBox="0 0 24 24"><path d="M12 21V8m-5 5 5-5 5 5M5 3h14"/></svg>Follow
   </button>
 </footer>
 <div id="notice" role="status" hidden></div>
 <template id="row">
   <article>
     <p class="text" dir="auto"></p>
+    <div class="readings" hidden></div>
+    <div class="translation" dir="auto" role="status" hidden></div>
     <div class="actions">
+      <button class="furigana" aria-pressed="false" title="Toggle furigana for this line" aria-label="Toggle line furigana">あ</button>
+      <button class="translate" aria-label="Translate with DeepL" title="Translate this line with DeepL">DeepL</button>
       <button title="Copy line" aria-label="Copy line"><svg><use href="#copyIcon"/></svg></button>
       <button title="Remove line" aria-label="Remove line"><svg><use href="#removeIcon"/></svg></button>
     </div>
@@ -154,31 +180,26 @@ p {margin:0 0 14px}
 'use strict';
 const $ = id => document.getElementById(id);
 const reader = $('reader'), log = $('log'), root = document.documentElement;
-const defaults = {size:26, leading:1.75, theme:'ink', face:'sans', measure:'32'};
+const defaults = {size:26, leading:1.75, topMargin:12, theme:'ink', face:'sans', measure:'32', target:'EN-US'};
 let following = true, paused = false, unread = 0, chars = 0, last = 0, session = '';
-let pending = [], dropped = 0, noticeTimer, scrollFrame, dragging = false, lookup = false;
+let pending = [], dropped = 0, noticeTimer, dragging = false, lookup = false;
+let scrollRemainder = 0;
 function notice(message) {
   $('notice').textContent = message;
   $('notice').hidden = false;
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => $('notice').hidden = true, 2500);
 }
-function bottom() { return reader.scrollHeight - reader.scrollTop - reader.clientHeight < 4; }
 function follow(on) {
   following = on;
   $('follow').setAttribute('aria-pressed', String(on));
   if (on) {
     unread = 0;
-    reader.scrollTop = reader.scrollHeight;
+    scrollRemainder = 0;
+    reader.scrollTop = 0;
   }
   $('jump').hidden = on || paused || !log.childElementCount;
-  $('jump').textContent = unread ? unread + ' new · Jump to latest ↓' : 'Jump to latest ↓';
-}
-function move() {
-  if (!scrollFrame) scrollFrame = requestAnimationFrame(() => {
-    scrollFrame = 0;
-    if (following && !paused && !selecting()) follow(true);
-  });
+  $('jump').textContent = unread ? unread + ' new · Jump to latest ↑' : 'Jump to latest ↑';
 }
 function applyStyle() {
   const values = {};
@@ -186,12 +207,14 @@ function applyStyle() {
   root.dataset.theme = values.theme;
   root.style.setProperty('--size', values.size + 'px');
   root.style.setProperty('--leading', values.leading);
+  root.style.setProperty('--top', values.topMargin + 'px');
   root.style.setProperty('--face', 'var(--' + values.face + ')');
   root.style.setProperty('--measure', values.measure + 'em');
   $('sizeOut').textContent = values.size + ' px';
   $('leadingOut').textContent = values.leading;
+  $('topMarginOut').textContent = values.topMargin + ' px';
+  for (const layer of log.querySelectorAll('.readings:not([hidden])')) positionReadings(layer.parentElement);
   try { localStorage.setItem('novelty.reader',JSON.stringify(values)); } catch {}
-  move();
 }
 function loadStyle(prefs) {
   for (const [id,value] of Object.entries(defaults)) {
@@ -214,14 +237,164 @@ $('close').onclick = () => { settings(false); $('appearance').focus(); };
 document.addEventListener('pointerdown', e => {
   if (!e.target.closest('#prefs,#appearance')) settings(false);
 });
+let socket, inlineDeepL = false;
+function setDeepLMode(enabled) {
+  inlineDeepL = enabled;
+  $('deepLMode').textContent = enabled
+    ? 'DeepL sends the chosen line for inline translation using your API quota.'
+    : 'DeepL opens the chosen line in a new tab. The URL may appear in browser history.';
+  for (const row of log.children) updateTranslationMode(row);
+}
+function updateTranslationMode(row) {
+  const button = row.querySelector('.translate');
+  button.title = inlineDeepL ? 'Translate this line with DeepL' : 'Open this line in DeepL (new tab)';
+  if (inlineDeepL) button.setAttribute('aria-pressed', String(!row.querySelector('.translation').hidden));
+  else {
+    row.querySelector('.translation').hidden = true;
+    button.removeAttribute('aria-pressed');
+  }
+}
+function requestAid(row, aid, target = '') {
+  if (socket.readyState !== WebSocket.OPEN) return notice('Wait for the reader to reconnect.');
+  const button = row.querySelector('.' + aid);
+  if (button.disabled) return;
+  button.disabled = true;
+  button.setAttribute('aria-busy','true');
+  socket.send(JSON.stringify({aid, session, id:Number(row.dataset.id), target}));
+}
+function receiveAid(data) {
+  if (!Number.isSafeInteger(data.id) || !['translate','furigana'].includes(data.aid)) return;
+  const row = log.querySelector('article[data-id="' + data.id + '"]');
+  if (!row) return;
+  const button = row.querySelector('.' + data.aid);
+  button.disabled = false;
+  button.removeAttribute('aria-busy');
+  if (data.error) return notice(data.error);
+  if (data.aid === 'translate') {
+    row.translations.set(data.target, data.value);
+    if (data.target === $('target').value) toggleTranslation(row, data.target);
+  } else {
+    let start = 0;
+    row.words = [];
+    for (const [base,kana] of data.value) {
+      const end = start + base.length;
+      if (kana) row.words.push({start, end, kana, visible:false});
+      start = end;
+    }
+    if (!selecting()) toggleReadings(row, row.clickedOffset);
+  }
+}
+// Find the character under the pointer before the async lookup. Keep the
+// untouched sentence as a single text node for dictionary extensions.
+function kanjiAt(text, event) {
+  const range = document.createRange();
+  for (const match of text.textContent.matchAll(/[\p{Script=Han}々]/gu)) {
+    range.setStart(text.firstChild, match.index);
+    range.setEnd(text.firstChild, match.index + match[0].length);
+    const rect = range.getBoundingClientRect();
+    if (event.clientX >= rect.left && event.clientX <= rect.right &&
+        event.clientY >= rect.top && event.clientY <= rect.bottom) return match.index;
+  }
+  return -1;
+}
+// Measure the original text directly, including after a font or width change.
+function positionReadings(row) {
+  const layer = row.querySelector('.readings');
+  const bounds = row.getBoundingClientRect();
+  const text = row.firstElementChild.firstChild;
+  const range = document.createRange();
+  const style = getComputedStyle(row);
+  const size = parseFloat(style.fontSize);
+  const leading = parseFloat(style.lineHeight);
+  const firstLine = row.firstElementChild.getBoundingClientRect().top + leading;
+  const kanaSize = size * .46;
+  const labels = [];
+  for (const word of row.words) {
+    if (!word.visible) continue;
+    range.setStart(text, word.start);
+    range.setEnd(text, word.end);
+    // If a word wraps, keep its reading over the first fragment.
+    const rect = range.getClientRects()[0];
+    if (!rect) continue;
+    const label = document.createElement('span');
+    label.textContent = word.kana;
+    label.style.left = rect.left - bounds.left + rect.width / 2 + 'px';
+    const center = rect.top + rect.height / 2;
+    const bottom = center - bounds.top - Math.min(size * .55, leading * .4);
+    label.style.top = bottom + 'px';
+    // Fit tight line spacing without drawing over the previous line.
+    const space = center < firstLine ? bottom : leading - size * .96;
+    const x = Math.min(1, rect.width / (word.kana.length * kanaSize));
+    const y = Math.min(1, space / kanaSize);
+    label.style.transform = 'translate(-50%,-100%) scale(' + x + ',' + y + ')';
+    labels.push(label);
+  }
+  layer.replaceChildren(...labels);
+}
+const readingObserver = new ResizeObserver(entries => {
+  for (const {target} of entries) positionReadings(target.parentElement);
+});
+function toggleReadings(row, offset) {
+  if (!row.words) {
+    row.clickedOffset = offset;
+    return requestAid(row, 'furigana');
+  }
+  const chosen = offset === undefined ? row.words :
+    row.words.filter(word => word.start <= offset && offset < word.end);
+  if (!chosen.length) return notice('No reading found.');
+  const show = chosen.some(word => !word.visible);
+  for (const word of chosen) word.visible = show;
+  const layer = row.querySelector('.readings');
+  layer.hidden = !row.words.some(word => word.visible);
+  if (layer.hidden) {
+    readingObserver.unobserve(row.firstElementChild);
+    layer.replaceChildren();
+  } else {
+    positionReadings(row);
+    readingObserver.observe(row.firstElementChild);
+  }
+  row.querySelector('.furigana').setAttribute('aria-pressed',String(row.words.every(word => word.visible)));
+}
+function toggleTranslation(row, target) {
+  if (!inlineDeepL) {
+    const language = target.split('-')[0].toLowerCase();
+    const url = 'https://www.deepl.com/translator#ja/' + language + '/' + encodeURIComponent(row.original);
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  const box = row.querySelector('.translation');
+  const button = row.querySelector('.translate');
+  if (!box.hidden && box.lang === target) {
+    box.hidden = true;
+    button.setAttribute('aria-pressed','false');
+    return;
+  }
+  if (row.translations.has(target)) box.textContent = row.translations.get(target);
+  else return requestAid(row, 'translate', target);
+  box.lang = target;
+  box.hidden = false;
+  button.setAttribute('aria-pressed','true');
+}
+function setupAids(row) {
+  const text = row.firstElementChild;
+  row.translations = new Map();
+  updateTranslationMode(row);
+  row.querySelector('.translate').onclick = () => toggleTranslation(row, $('target').value);
+  row.querySelector('.furigana').onclick = () => toggleReadings(row);
+  text.onclick = event => {
+    if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || selecting() || event.detail > 1) return;
+    const offset = kanjiAt(text, event);
+    if (offset >= 0) toggleReadings(row, offset);
+  };
+}
 async function copyLine(row) {
   if (!row) return;
   try {
-    await navigator.clipboard.writeText(row.firstElementChild.textContent);
+    await navigator.clipboard.writeText(row.original);
     notice('Copied');
   } catch { notice('Copy unavailable. Select the text and copy it manually.'); }
 }
-$('copy').onclick = () => copyLine(log.lastElementChild);
+$('copy').onclick = () => copyLine(log.firstElementChild);
 function stats() {
   const count = log.childElementCount;
   $('empty').hidden = count > 0;
@@ -233,11 +406,15 @@ function stats() {
 }
 function remove(row) {
   chars -= Number(row.dataset.chars);
+  readingObserver.unobserve(row.firstElementChild);
   row.remove();
 }
-function append({id,text}) {
+function makeRow({id,text}) {
   const row = $('row').content.firstElementChild.cloneNode(true);
+  row.original = text;
+  row.dataset.id = id;
   row.firstElementChild.textContent = text;
+  setupAids(row);
   row.dataset.chars = Array.from(text.replace(/\s/gu,'')).length;
   chars += Number(row.dataset.chars);
   row.querySelector('[aria-label="Copy line"]').onclick = () => copyLine(row);
@@ -247,8 +424,22 @@ function append({id,text}) {
     remove(row);
     stats();
   };
-  log.append(row);
-  while (log.childElementCount > 500) remove(log.firstElementChild);
+  return row;
+}
+function pushLines(records) {
+  // Replay and paused batches arrive oldest first. Preserve the visible
+  // passage when inserting above it, including browsers without scroll anchoring.
+  const anchor = following ? null : log.firstElementChild;
+  const before = anchor?.getBoundingClientRect().top;
+  log.prepend(...records.map(makeRow).reverse());
+  while (log.childElementCount > 500) remove(log.lastElementChild);
+  if (anchor?.isConnected) {
+    // Fractional row heights otherwise accumulate visible drift over a burst.
+    const target = reader.scrollTop + anchor.getBoundingClientRect().top - before + scrollRemainder;
+    reader.scrollTop = target;
+    const difference = target - reader.scrollTop;
+    scrollRemainder = Math.abs(difference) < 1 ? difference : 0;
+  }
 }
 function selecting() {
   const selection = getSelection();
@@ -258,22 +449,22 @@ function receive(record) {
   if (paused || selecting()) {
     if (pending.length === 500) { pending.shift(); dropped++; }
     pending.push(record);
-  } else append(record);
+  } else pushLines([record]);
   stats();
   if (paused) return;
-  if (!following || selecting()) unread++;
-  if (following && !selecting()) move();
-  else follow(false);
+  if (!following || selecting()) {
+    unread++;
+    follow(false);
+  }
 }
 function drain() {
   if (paused || selecting() || !pending.length) return;
-  pending.forEach(append);
+  pushLines(pending);
   pending = [];
   if (dropped) notice(dropped + ' older lines skipped while paused');
   dropped = 0;
   stats();
-  if (following) move();
-  else follow(false);
+  if (!following) follow(false);
 }
 // Keep only opaque cursors in this tab. Dialogue stays in memory.
 let removed = new Set(), clearedThrough = 0;
@@ -285,6 +476,7 @@ function saveHidden() {
   } catch {}
 }
 function resetLog() {
+  readingObserver.disconnect();
   log.replaceChildren();
   pending = [];
   chars = unread = dropped = 0;
@@ -318,9 +510,8 @@ $('pause').onclick = () => {
   }
   follow(following);
 };
-reader.addEventListener('wheel',e => { if (e.deltaY < 0 && reader.scrollTop > 0) follow(false); },{passive:true});
 reader.addEventListener('scroll',() => {
-  if (following && !scrollFrame && !bottom() && !paused) follow(false);
+  if (following && reader.scrollTop > 0) follow(false);
 });
 log.addEventListener('pointerdown', e => { dragging = e.target.closest('.text') !== null; });
 for (const name of ['pointerup','pointercancel','blur']) window.addEventListener(name,() => { dragging = false; drain(); });
@@ -331,12 +522,11 @@ window.addEventListener('keyup', e => {
   if (e.key === 'Shift') { lookup = false; drain(); }
 });
 window.addEventListener('blur', () => { lookup = false; drain(); });
-window.addEventListener('resize',move);
 document.addEventListener('keydown',e => {
   if (e.key === 'Shift' && log.matches(':hover')) lookup = true;
   if (e.key === 'Escape') { settings(false); return; }
   if (e.target.closest('button,input,select') || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
-  if (e.key === 'End') { e.preventDefault(); latest(); }
+  if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); latest(); }
   if (e.code === 'Space') {
     e.preventDefault();
     if (!e.repeat) $('pause').click();
@@ -344,11 +534,13 @@ document.addEventListener('keydown',e => {
 });
 let retry = 500;
 function connect() {
-  const socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/reader');
+  socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/reader');
   socket.onmessage = event => {
     let data;
     try { data = JSON.parse(event.data); } catch { socket.close(); return; }
     if (!data || typeof data !== 'object') { socket.close(); return; }
+    if (typeof data.deepL === 'boolean') setDeepLMode(data.deepL);
+    if (data.aid) { receiveAid(data); return; }
     if (data.session) {
       if (session !== data.session) {
         session = data.session;
@@ -377,6 +569,10 @@ function connect() {
     }
   };
   socket.onclose = () => {
+    for (const button of log.querySelectorAll('[aria-busy]')) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    }
     $('status').textContent = 'Reconnecting…';
     $('status').dataset.live = false;
     setTimeout(connect,retry);

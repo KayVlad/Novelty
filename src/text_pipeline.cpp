@@ -89,13 +89,12 @@ QString quotedRedraw(const QString &text) {
     return open + previous;
 }
 
+const QRegularExpression marked(R"(%([lI|])([^%;:\n]{1,128})[;:]([^%\n]{1,128})%\1[;:])");
+const QRegularExpression eruby(R"tag(\[eruby\s+text="([^"]*)"\s+str="([^"]*)"\])tag");
+const QRegularExpression aozora(R"([｜|]([^｜|《》\n]{1,128})《([^《》\n]{1,128})》)");
 QString stripRuby(QString text) {
-    // Keep the written form of marked spans. Avoid removing ordinary brackets.
-    static const QRegularExpression marked(R"(%([lI|])([^%;:\n]{1,128})[;:]([^%\n]{1,128})%\1[;:])");
     static const QRegularExpression ruby(R"(\[ruby\s+text=[^\]\n]+\])");
-    static const QRegularExpression eruby(R"tag(\[eruby\s+text="[^"]*"\s+str="([^"]*)"\])tag");
-    static const QRegularExpression aozora(R"([｜|]([^｜|《》\n]{1,128})《[^《》\n]{1,128}》)");
-    return text.replace(marked, "\\2").replace(ruby, "").replace(eruby, "\\1").replace(aozora, "\\1");
+    return text.replace(marked, "\\2").replace(ruby, "").replace(eruby, "\\2").replace(aozora, "\\1");
 }
 
 QString stripCyclicPhraseRepeats(const QString &text) {
@@ -121,6 +120,25 @@ QString stripCyclicPhraseRepeats(const QString &text) {
     return text;
 }
 } // namespace
+
+QJsonObject hookReadings(const QString &raw, const QString &processed) {
+    QJsonObject readings;
+    // Filtering may have removed, replaced or duplicated a span. Only use
+    // explicit readings whose written form is still unambiguous in the line.
+    auto collect = [&](const QRegularExpression &pattern, int baseGroup, int kanaGroup) {
+        auto it = pattern.globalMatch(raw);
+        while (it.hasNext() && readings.size() < 128) {
+            const auto match = it.next();
+            const auto base = match.captured(baseGroup), kana = match.captured(kanaGroup);
+            if (!base.isEmpty() && !kana.isEmpty() && base.size() <= 128 && kana.size() <= 128 &&
+                processed.count(base) == 1) readings.insert(base, kana);
+        }
+    };
+    if (raw.contains(u'《')) collect(aozora, 1, 2);
+    if (raw.contains("[eruby")) collect(eruby, 2, 1);
+    if (raw.contains(u'%')) collect(marked, 2, 3);
+    return readings;
+}
 
 QString cleanHookText(const QString &raw, bool cleanRepeats) {
     HookFilters filters;

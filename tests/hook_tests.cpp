@@ -79,6 +79,10 @@ void pipelineAndWebSocketTest() {
     check(processHookText("「%l砂撒き;砂撒き%l;を確認。……%l粘着;粘着%l;力」", {}) == "「砂撒きを確認。……粘着力」",
           "KiriKiri annotated dialogue");
     check(processHookText("｜春《はる》の[ruby text=\"かぜ\"]風", {}) == "春の風", "ruby annotations");
+    const QString ruby = "｜七海《ななみ》と[eruby text=\"そら\" str=\"空\"]";
+    check(processHookText(ruby, {}) == "七海と空" &&
+          hookReadings(ruby, "七海と空") == QJsonObject{{"七海","ななみ"},{"空","そら"}}, "game readings");
+    check(hookReadings(ruby, "七海と七海").isEmpty(), "ignore ambiguous or removed bases");
     HookFilters filters;
     filters.find = "^(.*)！$"; filters.regex = true; filters.replacement = "\\1。";
     check(processHookText("こんにちは！", filters) == "こんにちは。", "regex capture replacement");
@@ -201,6 +205,12 @@ void inspectorTest(const QString &root) {
 
     HookInspector view(root, "one", "Fixture", nullptr);
     check(view.webSocketPort() == freePort, "inspector started WebSocket server");
+    auto *deepL = view.findChild<QPushButton *>("hookDeepL");
+    check(deepL && deepL->isEnabled(), "DeepL available for browser session");
+    deepL->click();
+    auto *dialog = view.findChild<QDialog *>();
+    check(dialog && dialog->findChild<QLineEdit *>()->echoMode() == QLineEdit::Password, "DeepL masks the key");
+    dialog->reject();
     auto request=readJson(hookDirectory(view.session())+"/request.json");
     auto streams=view.findChild<QListWidget *>("hookStreams");
     auto latest=view.findChild<QPlainTextEdit *>("hookLatest");

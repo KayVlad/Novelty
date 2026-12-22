@@ -2,13 +2,49 @@
 #include "text_websocket.h"
 #include <QtCore/qcoreapplication.h>
 #include <QtCore/qtimer.h>
+#include <QtCore/qjsondocument.h>
+#include <QtCore/qjsonarray.h>
+#include <QtNetwork/qnetworkreply.h>
 #include <poll.h>
 #include <unistd.h>
 #include <cstdio>
+#include <algorithm>
+
+// Never contact a translation service in tests, even on a developer's machine.
+class TestReply : public QNetworkReply {
+    QByteArray data_ = R"({"translations":[{"text":"The moon lights the sea."}]})";
+public:
+    TestReply(int status, QObject *parent) : QNetworkReply(parent) {
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
+        open(ReadOnly);
+        QTimer::singleShot(20, this, [this] { setFinished(true); emit finished(); });
+    }
+    void abort() override { setFinished(true); emit finished(); }
+    qint64 readData(char *dest, qint64 size) override {
+        if (data_.isEmpty()) return -1;
+        const auto n = std::min<qint64>(size, data_.size());
+        std::copy_n(data_.constData(), n, dest);
+        data_.remove(0, n);
+        return n;
+    }
+};
+
+class TestNetwork : public QNetworkAccessManager {
+    QNetworkReply *createRequest(Operation op, const QNetworkRequest &request, QIODevice *out) override {
+        const auto body = QJsonDocument::fromJson(out->readAll()).object();
+        if (op != PostOperation || request.url() != QUrl("https://api-free.deepl.com/v2/translate") ||
+            request.rawHeader("Authorization") != "DeepL-Auth-Key fake:fx" ||
+            body["source_lang"] != "JA" || body["text"].toArray() != QJsonArray{"月が海を照らす。"}) {
+            qFatal("Unexpected translation request");
+        }
+        return new TestReply(body["target_lang"] == "EN-US" ? 200 : 456, this);
+    }
+};
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
-    novelty::TextWebSocketServer server;
+    TestNetwork network;
+    novelty::TextWebSocketServer server(nullptr, &network);
     if (!server.start(0, nullptr, "夏の便り")) return 1;
     std::printf("%d\n", server.port());
     std::fflush(stdout);
@@ -28,7 +64,9 @@ int main(int argc, char **argv) {
             if (line == "/new") {
                 const auto port = server.port();
                 if (!server.start(port, nullptr, "New session")) app.exit(1);
-            } else server.broadcast(QString::fromUtf8(line));
+            } else if (line == "/deepl") server.setDeepLKey("fake:fx");
+            else if (line == "/ruby") server.broadcast("七海", {{"七海","ななみ"}});
+            else server.broadcast(QString::fromUtf8(line));
         }
     });
     return app.exec();

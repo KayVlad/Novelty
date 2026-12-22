@@ -15,16 +15,38 @@ Close or hide the selector to keep reading in another app. Use **Ctrl+Shift+P** 
 
 Choose **Open texthooker** once and leave the tab beside the game. The tab shows the game title and a **Live** indicator when the local connection is ready. Select a stream in Novelty and advance the game. If the current line appeared before you selected the stream, click **Send latest**.
 
-- Use **Aa** to adjust text size, line spacing, typeface, column width and theme. The browser remembers the style on this address.
-- Scroll up to read back. Select text or hold Shift over a word for a dictionary lookup. **Jump to latest** or **End** resumes following the dialogue.
+- New dialogue appears at the top, beside the accent bar. Scroll down to read older lines. **Jump to latest**, **Home** or **End** resumes following the dialogue.
+- Use **Aa → Top margin** to set the space above the newest line. The margin shrinks automatically when the window gets short and returns when there's room. The browser remembers your preferred margin, text size, line spacing, typeface, column width and theme for this address.
+- Select text or hold Shift over a word for a dictionary lookup. The reader holds incoming lines until you finish.
 - **Pause** or **Space** in the reader holds up to 500 incoming lines. Resume to see them. Pausing in the inspector itself stops output to all readers.
 - Hover a line to copy or remove it. **Aa → Clear page** asks for confirmation. Clearing or removing lines affects this tab only.
 
 The page displays up to 500 lines. During a session the server keeps up to 200 recent lines or 512 KiB in memory, whichever comes first. This lets a newly opened or reconnecting tab catch up. The tab stores only display preferences and line identifiers in browser storage. Starting a new session resets the page. Other WebSocket readers still receive new plain-text lines only.
 
+## Readings and translation
+
+Click a kanji to toggle the word's furigana or click **あ** to toggle readings for the whole line. You can still select text and use Shift for dictionary lookups. **Copy latest** and **Copy line** always copy the original text. Readings are generated locally when requested. With **Strip ruby markup** enabled, the reader prefers explicit game readings for unambiguous spans. Dictionary guesses can be wrong, especially for names.
+
+For dictionary readings, install [SudachiPy](https://worksapplications.github.io/sudachi.rs/python/api/sudachipy.html) and [SudachiDict Core](https://github.com/WorksApplications/SudachiDict) once. With [uv](https://docs.astral.sh/uv/) installed, run these commands for the desktop installer. For a source build, set `data=build/data` from the checkout instead. For a manually extracted archive, use its `bin/data` directory.
+
+```sh
+data="${XDG_DATA_HOME:-$HOME/.local/share}/novelty-launcher/bin/data"
+uv venv "$data/tools/furigana"
+uv pip install --python "$data/tools/furigana/bin/python3" sudachipy==0.7.0 sudachidict_core==20261015
+```
+
+The dictionary takes about 193 MiB installed. The reader falls back to system Python 3 when the environment is absent. Without the dictionary, only explicit game readings are available.
+
+Choose **Aa → DeepL language** to change the translation language. English (US) is the default.
+
+- **Website** — Click **DeepL** beside a line to open it directly in a new tab. The URL includes the text and may appear in browser history.
+- **Inline** — In the LunaHook window, click **DeepL…** and enter a [DeepL API key](https://developers.deepl.com/docs/getting-started/quickstart). The reader updates immediately. Click **DeepL** beside a line to send it for translation and display the result below it. Click again to hide it. Requests can count against the key's quota. The launcher keeps the key in memory for the reader session. Enter a blank key to return to the website, or stop the reader to discard the key.
+
+New dialogue never triggers a translation automatically. Local lookups and inline translations use the server's recent history and accept lines up to 4,096 UTF-16 code units. Results are cached in memory. An older line may still be visible after it leaves the server's history.
+
 ## Try the experimental direct backend
 
-On this branch, start a source build with `NOVELTY_LUNAHOST=direct ./run.sh` and use **Play with hook** as usual. Novelty verifies a separate copy of the pinned LunaTranslator tools on first use. Both modes use the same stream picker, presets, processing and reader.
+Start a source build with `NOVELTY_LUNAHOST=direct ./run.sh` and use **Play with hook** as usual. Novelty verifies a separate copy of the pinned LunaTranslator tools on first use. Both modes use the same stream picker, presets, processing and reader.
 
 The direct companion receives text and stream events through LunaHost callbacks. It uses the LunaTranslator 12.1.4.1 interfaces. Close the game and start Novelty normally to return to the default Kimochi helper. Tool installation and removal apply to whichever backend you started.
 
@@ -64,4 +86,4 @@ cmake --build build --target novelty_reader_driver
 node tests/reader_browser.cjs ./build/novelty_reader_driver
 ```
 
-The driver binds an ephemeral loopback port and uses sample lines. It doesn't need a game or an active LunaHook session.
+Set `READER_SUDACHI=1` to also exercise the installed dictionary. The driver uses a simulated DeepL service, binds an ephemeral loopback port and uses sample lines. It doesn't need a game or an active LunaHook session.

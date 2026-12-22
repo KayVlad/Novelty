@@ -43,7 +43,7 @@ private:
     void flushStream(const QString &key);
     void flushAllPending();
     void commitLine(const QString &key, const QString &rawLine);
-    void dispatchOutput(const QString &line);
+    void dispatchOutput(const QString &line, const QString &raw);
     void queueOutput(const QString &key, const QString &line);
     void flushCombined();
     void setCombinedStreams(const QStringList &keys);
@@ -70,7 +70,8 @@ private:
     QString codePath_, insertedCode_, restoreCode_, lastCombined_;
     QJsonArray preferred_;
     QStringList combined_;
-    QHash<QString, QString> collected_;
+    struct CollectedLine { QString text, raw; };
+    QHash<QString, CollectedLine> collected_;
     HookFilters filters_;
     QTcpServer *server_;
     QTcpSocket *client_ = nullptr;
@@ -82,7 +83,7 @@ private:
     QPlainTextEdit *latest_, *history_;
     QCheckBox *autoCopyBox_, *wsBox_, *pauseBox_, *dedupeBox_, *cleanRepeatsBox_, *onTopBox_, *hideEmptyBox_;
     QCheckBox *combineBox_, *rawBox_;
-    QPushButton *openBrowserBtn_, *copyWsBtn_, *savePresetBtn_, *forgetBtn_, *insertBtn_, *pcHooksBtn_, *copyCodeBtn_;
+    QPushButton *openBrowserBtn_, *copyWsBtn_, *deepLBtn_, *savePresetBtn_, *forgetBtn_, *insertBtn_, *pcHooksBtn_, *copyCodeBtn_;
     QComboBox *flushBox_, *codePageBox_, *separatorBox_;
     QLineEdit *codeEdit_, *search_;
     QTimer *flushTimer_, *combineTimer_;

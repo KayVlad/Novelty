@@ -1,6 +1,7 @@
 #pragma once
 #include <QtCore/qstring.h>
 #include <QtCore/qstringlist.h>
+#include <QtCore/qjsonobject.h>
 
 namespace novelty {
 struct HookFilters {
@@ -9,6 +10,7 @@ struct HookFilters {
     QString find, replacement;
 };
 QString processHookText(const QString &raw, const HookFilters &filters, QString *error = nullptr);
+QJsonObject hookReadings(const QString &raw, const QString &processed);
 
 // Normalize hooked VN text (newlines, control chars) and optionally strip
 // uniform character repetition (e.g. "ここんんににちちはは") and cyclic phrase repeats.
